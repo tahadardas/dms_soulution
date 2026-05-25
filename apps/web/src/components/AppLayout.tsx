@@ -106,7 +106,7 @@ export const AppLayout: React.FC = () => {
                                 <span className="app-sidebar__username">{user.username}</span>
                                 <span className="app-sidebar__role">{user.role}</span>
                             </div>
-                            <Button variant="ghost" size="sm" onClick={logout}>
+                            <Button variant="ghost" size="sm" onClick={() => logout()}>
                                 {t('nav.topbar.signOut')}
                             </Button>
                         </div>
@@ -145,7 +145,7 @@ export const AppLayout: React.FC = () => {
                                     {t('nav.topbar.launchPos')}
                                 </Button>
                             </Can>
-                            <Button variant="ghost" size="sm" onClick={logout} className="ml-2">
+                            <Button variant="ghost" size="sm" onClick={() => logout()} className="ml-2">
                                 🚪 {t('nav.topbar.signOut')}
                             </Button>
                         </div>

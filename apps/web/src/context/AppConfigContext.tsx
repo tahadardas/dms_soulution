@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { normalizeApiBase } from '../lib/api';
+import { getDefaultApiBaseUrl } from '../config/apiConfig';
 
 interface AppConfig {
     apiUrl: string;
@@ -13,10 +14,12 @@ interface AppConfigContextValue extends AppConfig {
     isLoading: boolean;
 }
 
-const DEFAULT_CONFIG: AppConfig = {
-    apiUrl: 'http://127.0.0.1:4780',
+const createDefaultConfig = (): AppConfig => ({
+    apiUrl: getDefaultApiBaseUrl(),
     kioskMode: false
-};
+});
+
+const DEFAULT_CONFIG: AppConfig = createDefaultConfig();
 
 const AppConfigContext = createContext<AppConfigContextValue | undefined>(undefined);
 
@@ -31,22 +34,29 @@ export const AppConfigProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             try {
                 if ((window as any).electronAPI?.getConfig) {
                     const stored = await (window as any).electronAPI.getConfig();
+                    const fallback = getDefaultApiBaseUrl('electron');
                     setConfig({
-                        apiUrl: normalizeApiBase(stored?.apiUrl || DEFAULT_CONFIG.apiUrl),
+                        apiUrl: normalizeApiBase(stored?.apiUrl || fallback),
                         kioskMode: Boolean(stored?.kioskMode)
                     });
                 } else {
                     const stored = localStorage.getItem(STORAGE_KEY);
+                    const fallback = getDefaultApiBaseUrl('browser');
                     if (stored) {
                         const parsed = JSON.parse(stored) as Partial<AppConfig>;
                         setConfig({
-                            apiUrl: normalizeApiBase(parsed.apiUrl || DEFAULT_CONFIG.apiUrl),
+                            apiUrl: normalizeApiBase(parsed.apiUrl || fallback),
                             kioskMode: Boolean(parsed.kioskMode)
+                        });
+                    } else {
+                        setConfig({
+                            apiUrl: normalizeApiBase(fallback),
+                            kioskMode: false
                         });
                     }
                 }
             } catch {
-                setConfig(DEFAULT_CONFIG);
+                setConfig(createDefaultConfig());
             } finally {
                 setIsLoading(false);
             }
@@ -59,8 +69,9 @@ export const AppConfigProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const api = (window as any).electronAPI;
         if (!api?.onConfigUpdated) return;
         const unsubscribe = api.onConfigUpdated((next: Partial<AppConfig>) => {
+            const fallback = getDefaultApiBaseUrl('electron');
             setConfig({
-                apiUrl: normalizeApiBase(next?.apiUrl || DEFAULT_CONFIG.apiUrl),
+                apiUrl: normalizeApiBase(next?.apiUrl || fallback),
                 kioskMode: Boolean(next?.kioskMode)
             });
         });

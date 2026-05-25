@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import '../styles/LoginPage.css';
 
 const LoginPage: React.FC = () => {
-    const { login, isLoading } = useAuth();
+    const { login, isLoading, sessionMessage, clearSessionMessage } = useAuth();
     const toast = useToast();
     const { t } = useTranslation();
     const [username, setUsername] = useState('');
@@ -16,6 +16,7 @@ const LoginPage: React.FC = () => {
 
     const handleSubmit = async (event: React.FormEvent) => {
         event.preventDefault();
+        clearSessionMessage();
         setError('');
         try {
             await login(username, password);
@@ -55,6 +56,7 @@ const LoginPage: React.FC = () => {
                             autoComplete="current-password"
                             placeholder={t('common.login.passwordPlaceholder')}
                         />
+                        {sessionMessage && <div className="login-error">{sessionMessage}</div>}
                         {error && <div className="login-error">{error}</div>}
                         <Button type="submit" size="lg" isLoading={isLoading} disabled={!canSubmit}>
                             {t('common.login.signIn')}
