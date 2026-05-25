@@ -1,4 +1,5 @@
 import { FastifyInstance } from 'fastify';
+import z from 'zod';
 import { POSService } from '../services/pos.service';
 import { getDB } from '../database';
 import { authenticate } from '../middleware/auth';
@@ -6,6 +7,93 @@ import { requireAnyPermission, requirePermission } from '../middleware/rbac';
 import { auditAction } from '../middleware/audit';
 import { AuditService } from '../services/audit';
 import { PERMISSIONS } from '../config/permissions';
+import { parseBody } from './validation';
+
+const idSchema = z.union([z.string().min(1), z.coerce.number()]);
+const optionalNumberSchema = z.preprocess(
+    value => value === '' || value === null || value === undefined ? undefined : value,
+    z.coerce.number().optional()
+);
+const nullableNumberSchema = z.preprocess(
+    value => value === '' || value === undefined ? undefined : value,
+    z.union([z.coerce.number(), z.null()]).optional()
+);
+const optionalTextSchema = z.preprocess(
+    value => value === null ? undefined : value,
+    z.string().optional()
+);
+
+const OpenSessionBodySchema = z.object({
+    userId: optionalNumberSchema,
+    branchId: nullableNumberSchema,
+    openingCash: z.coerce.number().min(0).default(0),
+    stationId: optionalTextSchema
+}).passthrough();
+
+const CloseSessionBodySchema = z.object({
+    sessionId: idSchema,
+    closingCash: z.coerce.number(),
+    notes: optionalTextSchema,
+    managerUsername: optionalTextSchema,
+    managerPassword: optionalTextSchema,
+    reason: optionalTextSchema
+}).passthrough();
+
+const PosOrderBodySchema = z.object({
+    userId: optionalNumberSchema,
+    sessionId: idSchema,
+    items: z.array(z.object({
+        productId: z.coerce.number().int().positive(),
+        quantity: z.coerce.number().positive(),
+        note: optionalTextSchema,
+        unitPrice: optionalNumberSchema
+    }).passthrough()).min(1),
+    notes: z.array(z.string()).optional()
+}).passthrough();
+
+const ReturnBodySchema = z.object({
+    userId: optionalNumberSchema,
+    orderId: idSchema,
+    reason: optionalTextSchema,
+    items: z.array(z.object({
+        orderLineId: z.coerce.number().int().positive(),
+        quantity: z.coerce.number().positive()
+    }).passthrough()).min(1),
+    managerUsername: optionalTextSchema,
+    managerPassword: optionalTextSchema,
+    sessionId: optionalTextSchema
+}).passthrough();
+
+const CashMovementBodySchema = z.object({
+    sessionId: idSchema,
+    amount: z.coerce.number().positive(),
+    reason: optionalTextSchema,
+    method: z.string().optional().default('CASH'),
+    managerUsername: optionalTextSchema,
+    managerPassword: optionalTextSchema
+}).passthrough();
+
+const DeliveryCollectionBodySchema = z.object({
+    amount: z.coerce.number().positive(),
+    paymentMethod: z.string().optional().default('CASH'),
+    notes: optionalTextSchema,
+    sessionId: optionalTextSchema
+}).passthrough();
+
+const ManagerActionBodySchema = z.object({
+    reason: optionalTextSchema,
+    managerUsername: optionalTextSchema,
+    managerPassword: optionalTextSchema
+}).passthrough();
+
+const LineNoteBodySchema = z.object({
+    note: z.string().optional().nullable()
+}).passthrough();
+
+const PrintOrderBodySchema = z.object({
+    types: z.array(z.enum(['RECEIPT', 'KOT'])).optional(),
+    processNow: z.coerce.boolean().optional()
+}).passthrough();
 
 export async function posRoutes(fastify: FastifyInstance) {
     const db = getDB();
@@ -20,13 +108,14 @@ export async function posRoutes(fastify: FastifyInstance) {
     fastify.post('/pos/sessions/open', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SALE), auditAction('POS.OpenSession')]
     }, async (request, reply) => {
-        const body = request.body as any;
+        const body = parseBody(OpenSessionBodySchema, request.body, reply);
+        if (!body) return;
         const userId = (request as any).user?.userId || body.userId;
         if (!userId) {
             reply.status(400).send({ error: 'User is required to open a session.' });
             return;
         }
-        const openingCash = Number(body.openingCash ?? 0);
+        const openingCash = body.openingCash;
         if (Number.isNaN(openingCash)) {
             reply.status(400).send({ error: 'Opening cash must be a number.' });
             return;
@@ -67,12 +156,13 @@ export async function posRoutes(fastify: FastifyInstance) {
     fastify.post('/pos/sessions/close', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_CLOSE_SESSION), auditAction('POS.CloseSession')]
     }, async (request, reply) => {
-        const body = request.body as any;
+        const body = parseBody(CloseSessionBodySchema, request.body, reply);
+        if (!body) return;
         const userId = (request as any).user?.userId;
         try {
             return await service.closeSession({
-                sessionId: body.sessionId,
-                closingCash: Number(body.closingCash),
+                sessionId: String(body.sessionId),
+                closingCash: body.closingCash,
                 notes: body.notes,
                 managerUsername: body.managerUsername,
                 managerPassword: body.managerPassword,
@@ -87,10 +177,14 @@ export async function posRoutes(fastify: FastifyInstance) {
     fastify.post('/pos/orders', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SALE), auditAction('POS.CreateOrder')]
     }, async (request, reply) => {
-        const body = request.body as any;
+        const body = parseBody(PosOrderBodySchema, request.body, reply);
+        if (!body) return;
         const userId = (request as any).user?.userId || body.userId;
         try {
-            const result = await service.submitOrder(body, userId);
+            const result = await service.submitOrder({
+                ...body,
+                sessionId: String(body.sessionId)
+            }, userId);
             AuditService.log({
                 userId,
                 action: 'POS.ORDER_CREATE',
@@ -106,10 +200,15 @@ export async function posRoutes(fastify: FastifyInstance) {
     fastify.post('/pos/returns', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_RETURN_CREATE), auditAction('POS.Return')]
     }, async (request, reply) => {
-        const body = request.body as any;
+        const body = parseBody(ReturnBodySchema, request.body, reply);
+        if (!body) return;
         const userId = (request as any).user?.userId || body.userId;
         try {
-            const result = await service.createReturn(body, userId);
+            const result = await service.createReturn({
+                ...body,
+                orderId: String(body.orderId),
+                reason: body.reason || ''
+            }, userId);
             AuditService.log({
                 userId,
                 action: 'POS.RETURN_CREATE',
@@ -141,7 +240,8 @@ export async function posRoutes(fastify: FastifyInstance) {
     fastify.post('/pos/cash-in', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_CASH_IN), auditAction('POS.CashIn')]
     }, async (request, reply) => {
-        const body = request.body as any;
+        const body = parseBody(CashMovementBodySchema, request.body, reply);
+        if (!body) return;
         const userId = (request as any).user?.userId;
         if (!userId) {
             reply.status(400).send({ error: 'User is required.' });
@@ -149,10 +249,10 @@ export async function posRoutes(fastify: FastifyInstance) {
         }
         try {
             return await service.cashIn({
-                sessionId: body.sessionId,
-                amount: Number(body.amount),
-                reason: body.reason,
-                method: body.method || 'CASH'
+                sessionId: String(body.sessionId),
+                amount: body.amount,
+                reason: body.reason || '',
+                method: 'CASH'
             }, userId);
         } catch (err: any) {
             reply.status(400).send({ error: err.message });
@@ -162,7 +262,8 @@ export async function posRoutes(fastify: FastifyInstance) {
     fastify.post('/pos/cash-out', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_CASH_OUT), auditAction('POS.CashOut')]
     }, async (request, reply) => {
-        const body = request.body as any;
+        const body = parseBody(CashMovementBodySchema, request.body, reply);
+        if (!body) return;
         const userId = (request as any).user?.userId;
         if (!userId) {
             reply.status(400).send({ error: 'User is required.' });
@@ -170,10 +271,10 @@ export async function posRoutes(fastify: FastifyInstance) {
         }
         try {
             return await service.cashOut({
-                sessionId: body.sessionId,
-                amount: Number(body.amount),
-                reason: body.reason,
-                method: body.method || 'CASH',
+                sessionId: String(body.sessionId),
+                amount: body.amount,
+                reason: body.reason || '',
+                method: 'CASH',
                 managerUsername: body.managerUsername,
                 managerPassword: body.managerPassword
             }, userId);
@@ -217,7 +318,8 @@ export async function posRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SALE), auditAction('POS.UpdateLineNote')]
     }, async (request, reply) => {
         const params = request.params as { orderId: string; lineId: string };
-        const body = request.body as { note?: string };
+        const body = parseBody(LineNoteBodySchema, request.body, reply);
+        if (!body) return;
         const userId = (request as any).user?.userId;
 
         const orderId = params.orderId;
@@ -256,7 +358,8 @@ export async function posRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_DELIVERY_COLLECT), auditAction('POS.CollectDelivery')]
     }, async (request, reply) => {
         const { orderId } = request.params as { orderId: string };
-        const body = request.body as any;
+        const body = parseBody(DeliveryCollectionBodySchema, request.body, reply);
+        if (!body) return;
         const userId = (request as any).user?.userId;
         if (!userId) {
             reply.status(400).send({ error: 'User is required.' });
@@ -264,7 +367,7 @@ export async function posRoutes(fastify: FastifyInstance) {
         }
         try {
             const result = await service.collectDeliveryOrder(orderId, {
-                amount: Number(body.amount),
+                amount: body.amount,
                 paymentMethod: body.paymentMethod || 'CASH',
                 notes: body.notes,
                 sessionId: body.sessionId
@@ -285,12 +388,13 @@ export async function posRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_ORDER_VOID), auditAction('POS.VoidOrder')]
     }, async (request, reply) => {
         const { orderId } = request.params as { orderId: string };
-        const body = request.body as any;
+        const body = parseBody(ManagerActionBodySchema, request.body, reply);
+        if (!body) return;
         const userId = (request as any).user?.userId;
         try {
             return await service.voidOrder({
                 orderId,
-                reason: body.reason,
+                reason: body.reason || '',
                 managerUsername: body.managerUsername,
                 managerPassword: body.managerPassword
             }, userId);
@@ -303,7 +407,8 @@ export async function posRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_ORDER_REPRINT), auditAction('POS.ReprintOrder')]
     }, async (request, reply) => {
         const { orderId } = request.params as { orderId: string };
-        const body = request.body as any;
+        const body = parseBody(ManagerActionBodySchema, request.body, reply);
+        if (!body) return;
         const userId = (request as any).user?.userId;
         try {
             return await service.reprintReceipt({
@@ -321,7 +426,8 @@ export async function posRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_ORDER_PRINT), auditAction('POS.PrintOrder')]
     }, async (request, reply) => {
         const { orderId } = request.params as { orderId: string };
-        const body = request.body as any;
+        const body = parseBody(PrintOrderBodySchema, request.body, reply);
+        if (!body) return;
         const rawTypes = Array.isArray(body.types) && body.types.length > 0 ? body.types : ['RECEIPT'];
         const types = rawTypes.filter((type: string) => type === 'RECEIPT' || type === 'KOT') as Array<'RECEIPT' | 'KOT'>;
         if (types.length !== rawTypes.length) {

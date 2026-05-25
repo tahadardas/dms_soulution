@@ -1,10 +1,79 @@
 import { FastifyInstance } from 'fastify';
+import z from 'zod';
 import { AccountingService } from '../services/accountingService';
 import { getDB } from '../database';
 import { authenticate } from '../middleware/auth';
 import { requirePermission } from '../middleware/rbac';
 import { auditAction } from '../middleware/audit';
 import { PERMISSIONS } from '../config/permissions';
+import { parseBody } from './validation';
+
+const optionalTextSchema = z.preprocess(
+    value => value === null ? undefined : value,
+    z.string().optional()
+);
+const nullableNumberSchema = z.preprocess(
+    value => value === '' || value === undefined ? undefined : value,
+    z.union([z.coerce.number(), z.null()]).optional()
+);
+const optionalActiveSchema = z.preprocess(
+    value => value === '' || value === null || value === undefined ? undefined : value,
+    z.union([z.coerce.number(), z.boolean()]).optional()
+);
+
+const AccountTypeSchema = z.enum(['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE']);
+const SourceTypeSchema = z.enum([
+    'POS_SALES',
+    'POS_RETURNS',
+    'POS_DELIVERY_COLLECTION',
+    'INVENTORY',
+    'PURCHASE_INVOICE',
+    'PURCHASE_RETURN',
+    'SALES_INVOICE',
+    'SALES_RETURN',
+    'MANUAL',
+    'SYSTEM',
+    'REVERSAL',
+    'SUPPLIER_PAYMENT',
+    'CUSTOMER_RECEIPT'
+]);
+
+const AccountCreateSchema = z.object({
+    code: z.string().trim().min(1),
+    name: z.string().trim().min(1),
+    type: AccountTypeSchema,
+    parent_id: nullableNumberSchema,
+    is_active: optionalActiveSchema,
+    branch_id: nullableNumberSchema
+}).passthrough();
+
+const AccountUpdateSchema = AccountCreateSchema.omit({ branch_id: true }).partial().passthrough();
+
+const JournalLineBodySchema = z.object({
+    account_id: z.coerce.number().int().positive(),
+    debit: z.coerce.number().min(0).default(0),
+    credit: z.coerce.number().min(0).default(0),
+    description: optionalTextSchema
+}).passthrough();
+
+const JournalEntryBodySchema = z.object({
+    date: z.string().min(1),
+    description: z.string().min(1),
+    source_type: SourceTypeSchema.optional().default('MANUAL'),
+    source_id: optionalTextSchema,
+    allowUnbalanced: z.coerce.boolean().optional(),
+    unbalancedReason: optionalTextSchema,
+    unbalanced_reason: optionalTextSchema,
+    lines: z.array(JournalLineBodySchema).min(2)
+}).passthrough();
+
+const JournalEntryUpdateBodySchema = z.object({
+    date: z.string().min(1),
+    description: z.string().min(1),
+    unbalancedReason: optionalTextSchema,
+    unbalanced_reason: optionalTextSchema,
+    lines: z.array(JournalLineBodySchema).min(2)
+}).passthrough();
 
 export async function accountingRoutes(fastify: FastifyInstance) {
     const db = getDB();
@@ -13,8 +82,9 @@ export async function accountingRoutes(fastify: FastifyInstance) {
     fastify.post('/accounting/accounts', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.ACC_EDIT_COA)]
     }, async (request, reply) => {
+        const body = parseBody(AccountCreateSchema, request.body, reply);
+        if (!body) return;
         try {
-            const body = request.body as any;
             return accountingService.createAccount({
                 code: body.code,
                 name: body.name,
@@ -40,7 +110,8 @@ export async function accountingRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.ACC_EDIT_COA)]
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
-        const body = request.body as any;
+        const body = parseBody(AccountUpdateSchema, request.body, reply);
+        if (!body) return;
         try {
             return accountingService.updateAccount(Number(id), {
                 code: body.code,
@@ -68,8 +139,9 @@ export async function accountingRoutes(fastify: FastifyInstance) {
     fastify.post('/accounting/entries', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.ACC_CREATE_JOURNAL), auditAction('Accounting.CreateEntry')]
     }, async (request, reply) => {
+        const body = parseBody(JournalEntryBodySchema, request.body, reply);
+        if (!body) return;
         try {
-            const body = request.body as any;
             const user = request.user;
             if (!body.lines || body.lines.length < 2) {
                 reply.status(400).send({ error: 'At least two lines are required.' });
@@ -174,7 +246,8 @@ export async function accountingRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.ACC_CREATE_JOURNAL), auditAction('Accounting.UpdateEntry')]
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
-        const body = request.body as any;
+        const body = parseBody(JournalEntryUpdateBodySchema, request.body, reply);
+        if (!body) return;
         try {
             if (!body.lines || body.lines.length < 2) {
                 reply.status(400).send({ error: 'At least two lines are required.' });
