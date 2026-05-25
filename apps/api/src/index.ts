@@ -19,6 +19,7 @@ import { userSettingsRoutes } from './routes/userSettings.routes';
 import { settingsRoutes } from './routes/settings.routes';
 import { documentRoutes } from './routes/documents.routes';
 import { getCorsOrigins } from './config/security';
+import { resolveDbPath } from './db/connection';
 
 const fastify = Fastify({
     logger: true
@@ -50,7 +51,8 @@ const registerRoutes = async (instance: FastifyInstance) => {
     instance.register(printingRoutes, { prefix: '/printing' });
 };
 
-// Register for both root and /api prefix for compatibility
+// /api is the official API prefix. Root route registration is kept temporarily
+// for older desktop/web clients and startup scripts that still call root paths.
 fastify.register(registerRoutes);
 fastify.register(registerRoutes, { prefix: '/api' });
 
@@ -58,9 +60,30 @@ fastify.get('/', async () => {
     return { hello: 'world' };
 });
 
-fastify.get('/health', async () => {
+const healthResponse = () => {
     return {
         status: 'ok',
+        timestamp: new Date().toISOString()
+    };
+};
+
+const maskPath = (value: string) => {
+    if (!value || value === ':memory:') return value;
+    const parts = value.split(/[\\/]+/).filter(Boolean);
+    const fileName = parts[parts.length - 1] || 'database';
+    return `***${fileName ? `/${fileName}` : ''}`;
+};
+
+fastify.get('/health', async () => healthResponse());
+fastify.get('/api/health', async () => healthResponse());
+
+fastify.get('/api/meta', async () => {
+    return {
+        appName: 'DMS Soulution',
+        version: process.env.DMS_APP_VERSION || process.env.npm_package_version || '0.0.1',
+        apiVersion: 'v1',
+        environment: process.env.NODE_ENV || 'development',
+        dbPath: maskPath(resolveDbPath()),
         timestamp: new Date().toISOString()
     };
 });
