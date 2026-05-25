@@ -18,7 +18,9 @@ export const authenticate = async (request: FastifyRequest, reply: FastifyReply)
         }
 
         const decoded = jwt.verify(token, SECRET_KEY) as TokenPayload;
-        if (decoded.mustChangePassword && !request.url.startsWith('/auth/change-password')) {
+        const path = request.url.split('?')[0];
+        const isChangePasswordRoute = path.endsWith('/auth/change-password');
+        if (decoded.mustChangePassword && !isChangePasswordRoute) {
             return reply.code(403).send({ message: 'Password change required', mustChangePassword: true });
         }
         request.user = decoded;

@@ -54,10 +54,10 @@ export const migration: Migration = {
         ensureColumn(db, 'customers', 'tax_number', 'TEXT');
         ensureColumn(db, 'customers', 'is_active', 'INTEGER NOT NULL DEFAULT 1');
 
-        db.exec(`
-            DROP TRIGGER IF EXISTS prevent_inventory_update;
-            DROP TRIGGER IF EXISTS prevent_inventory_delete;
+        db.prepare('DROP TRIGGER IF EXISTS prevent_inventory_update').run();
+        db.prepare('DROP TRIGGER IF EXISTS prevent_inventory_delete').run();
 
+        db.exec(`
             UPDATE products SET base_unit_id = unit_id WHERE base_unit_id IS NULL;
             UPDATE inventory_movements
             SET source_type = COALESCE(source_type, type),

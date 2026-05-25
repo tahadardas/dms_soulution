@@ -53,10 +53,10 @@ export const migration: Migration = {
     version: '0028',
     name: 'document_model_and_currency_foundation',
     up(db: Database): void {
-        db.exec(`
-            DROP TRIGGER IF EXISTS prevent_inventory_update;
-            DROP TRIGGER IF EXISTS prevent_inventory_delete;
+        db.prepare('DROP TRIGGER IF EXISTS prevent_inventory_update').run();
+        db.prepare('DROP TRIGGER IF EXISTS prevent_inventory_delete').run();
 
+        db.exec(`
             CREATE TABLE IF NOT EXISTS currencies (
                 code TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
