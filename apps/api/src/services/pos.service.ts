@@ -100,6 +100,9 @@ type PreparedReturn = {
     totalCogs: number;
 };
 
+type PaymentMethod = 'CASH' | 'CARD' | 'TRANSFER' | 'CREDIT';
+type DeliveryAccountingPolicy = 'RECOGNIZE_ON_ORDER' | 'RECOGNIZE_ON_COLLECTION' | 'RECOGNIZE_ON_DELIVERY';
+
 export class POSService {
     private inventoryService: InventoryService;
     private accountingService: AccountingService;
@@ -334,6 +337,37 @@ export class POSService {
               AND status = 'COMPLETED'
         `).get(sessionId) as { total: number };
 
+        const paymentsByMethod = this.db.prepare(`
+            SELECT p.method, SUM(p.amount) as total
+            FROM payments p
+            LEFT JOIN orders o ON o.id = p.order_id
+            WHERE COALESCE(p.session_id, o.session_id) = ?
+              AND p.status = 'COMPLETED'
+            GROUP BY p.method
+        `).all(sessionId) as Array<{ method: string; total: number }>;
+
+        const paymentSummary = paymentsByMethod.reduce((summary, row) => {
+            summary[String(row.method || '').toLowerCase()] = Number(row.total || 0);
+            return summary;
+        }, {} as Record<string, number>);
+
+        const pendingDelivery = this.db.prepare(`
+            SELECT COUNT(*) as count, SUM(total_amount) as total
+            FROM orders
+            WHERE session_id = ?
+              AND status = 'PENDING_DELIVERY'
+              AND payment_status = 'UNPAID'
+        `).get(sessionId) as { count: number; total: number };
+
+        const cogs = this.db.prepare(`
+            SELECT SUM(ol.quantity * COALESCE(ol.cost_at_time, p.cost, 0)) as total
+            FROM order_lines ol
+            JOIN orders o ON o.id = ol.order_id
+            JOIN products p ON p.id = ol.product_id
+            WHERE o.session_id = ?
+              AND o.status IN ('COMPLETED', 'RETURNED')
+        `).get(sessionId) as { total: number };
+
         const totalSales = sales?.total || 0;
         const totalReturns = returns?.total || 0;
         const totalDiscounts = sales?.total_discounts || 0;
@@ -356,7 +390,26 @@ export class POSService {
             cashIn: cashInTotal,
             cashOut: cashOutTotal,
             netCashFlow,
-            expectedCash
+            expectedCash,
+            cashPayments: paymentSummary.cash || 0,
+            cardPayments: paymentSummary.card || 0,
+            transferPayments: paymentSummary.transfer || 0,
+            creditPayments: paymentSummary.credit || 0,
+            pendingDeliveryCount: pendingDelivery?.count || 0,
+            pendingDeliveryAmount: pendingDelivery?.total || 0,
+            cogs: cogs?.total || 0,
+            grossMargin: netAmount - (cogs?.total || 0),
+            closeReport: {
+                cash: paymentSummary.cash || 0,
+                card: paymentSummary.card || 0,
+                transfer: paymentSummary.transfer || 0,
+                credit: paymentSummary.credit || 0,
+                pendingDelivery: pendingDelivery?.total || 0,
+                returns: totalReturns,
+                discounts: totalDiscounts,
+                cogs: cogs?.total || 0,
+                grossMargin: netAmount - (cogs?.total || 0)
+            }
         };
     }
 
@@ -466,7 +519,8 @@ export class POSService {
             serviceCharge: '4300',
             tipsPayable: '2300',
             inventory: '1200',
-            cogs: '5100'
+            cogs: '5100',
+            deliveryReceivable: '1110'
         };
 
         const getAccountId = (code: string, required = true) => {
@@ -487,8 +541,125 @@ export class POSService {
             discountsId: getAccountId(mapping.discounts || '4200', false),
             serviceChargeId: getAccountId(mapping.serviceCharge || '4300', false),
             tipsPayableId: getAccountId(mapping.tipsPayable || '2300', false),
+            deliveryReceivableId: getAccountId(mapping.deliveryReceivable || mapping.receivables || '1110', false),
             postingPolicy: accountingSettings.postingPolicy || 'IMMEDIATE'
         };
+    }
+
+    private getDeliveryAccountingPolicy(): DeliveryAccountingPolicy {
+        const posSettings = this.settingsService.getSettings('pos') || {};
+        const policy = posSettings.deliveryAccountingPolicy;
+        if (
+            policy === 'RECOGNIZE_ON_ORDER' ||
+            policy === 'RECOGNIZE_ON_COLLECTION' ||
+            policy === 'RECOGNIZE_ON_DELIVERY'
+        ) {
+            return policy;
+        }
+        return 'RECOGNIZE_ON_COLLECTION';
+    }
+
+    private resolveDeliveryReceivableAccountId(customerId: number | null | undefined, accounts: ReturnType<POSService['getAccountIds']>) {
+        if (customerId) {
+            const customer = this.db.prepare('SELECT receivable_account_id FROM customers WHERE id = ?')
+                .get(customerId) as { receivable_account_id?: number | null } | undefined;
+            if (customer?.receivable_account_id) {
+                return customer.receivable_account_id;
+            }
+        }
+        if (!accounts.deliveryReceivableId) {
+            throw new Error('Delivery receivable account code 1110 not found.');
+        }
+        return accounts.deliveryReceivableId;
+    }
+
+    private hasInventoryDeduction(orderId: string) {
+        const row = this.db.prepare(`
+            SELECT 1
+            FROM inventory_movements
+            WHERE reference_id = ?
+              AND quantity < 0
+            LIMIT 1
+        `).get(orderId);
+        return Boolean(row);
+    }
+
+    private getOrderSubtotal(orderId: string) {
+        const row = this.db.prepare(`
+            SELECT SUM(total_price) as total
+            FROM order_lines
+            WHERE order_id = ?
+        `).get(orderId) as { total?: number | null } | undefined;
+        return Number(row?.total || 0);
+    }
+
+    private hasSalesRevenueRecognition(orderId: string, salesAccountId: number) {
+        const row = this.db.prepare(`
+            SELECT 1
+            FROM journal_entries je
+            JOIN journal_lines jl ON jl.entry_id = je.id
+            WHERE je.source_id = ?
+              AND jl.account_id = ?
+              AND jl.credit > 0
+            LIMIT 1
+        `).get(orderId, salesAccountId);
+        return Boolean(row);
+    }
+
+    private buildPosSaleJournalLines(accounts: ReturnType<POSService['getAccountIds']>, input: {
+        paymentAccountId: number;
+        paymentDescription: string;
+        finalAmount: number;
+        discountAmount: number;
+        subtotal: number;
+        serviceCharge: number;
+        tipsAmount: number;
+        totalCogs: number;
+    }) {
+        return [
+            { account_id: input.paymentAccountId, debit: input.finalAmount, credit: 0, description: input.paymentDescription },
+            ...(input.discountAmount > 0 && accounts.discountsId ? [{ account_id: accounts.discountsId, debit: input.discountAmount, credit: 0, description: 'Sale discount' }] : []),
+            { account_id: accounts.salesId!, debit: 0, credit: input.subtotal, description: 'Sales revenue' },
+            ...(input.serviceCharge > 0 && accounts.serviceChargeId ? [{ account_id: accounts.serviceChargeId, debit: 0, credit: input.serviceCharge, description: 'Service charge' }] : []),
+            ...(input.tipsAmount > 0 && accounts.tipsPayableId ? [{ account_id: accounts.tipsPayableId, debit: 0, credit: input.tipsAmount, description: 'Tips payable' }] : []),
+            { account_id: accounts.cogsId!, debit: input.totalCogs, credit: 0, description: 'COGS' },
+            { account_id: accounts.inventoryId!, debit: 0, credit: input.totalCogs, description: 'Inventory reduction' }
+        ].filter(line => line.account_id !== null && line.account_id !== undefined);
+    }
+
+    private recognizeDeliveryInventory(order: any, userId: number) {
+        if (this.hasInventoryDeduction(order.id)) {
+            const row = this.db.prepare(`
+                SELECT ABS(SUM(quantity * unit_cost)) as total
+                FROM inventory_movements
+                WHERE reference_id = ?
+                  AND quantity < 0
+            `).get(order.id) as { total?: number | null } | undefined;
+            return Number(row?.total || 0);
+        }
+
+        const inventorySettings = this.settingsService.getSettings('inventory') || {};
+        const lines = this.db.prepare(`
+            SELECT id, product_id, quantity
+            FROM order_lines
+            WHERE order_id = ?
+        `).all(order.id) as Array<{ id: number; product_id: number; quantity: number }>;
+
+        let totalCogs = 0;
+        for (const line of lines) {
+            const stockResult = this.inventoryService.processSale(
+                line.product_id,
+                line.quantity,
+                order.id,
+                order.effective_branch_id ?? order.branch_id ?? null,
+                userId,
+                inventorySettings.allowNegativeStock === true
+            );
+            totalCogs += stockResult.totalCost;
+            this.db.prepare('UPDATE order_lines SET cost_at_time = ? WHERE id = ?')
+                .run(stockResult.unitCost, line.id);
+        }
+        return totalCogs;
     }
 
     private getSequenceDateKey(now = new Date()): string {
@@ -584,7 +755,10 @@ export class POSService {
             // 1. Determine order type and delivery status
             const orderType = data.orderType || 'DINE_IN';
             const isDeliveryPending = orderType === 'DELIVERY' && data.paymentMode === 'PAY_LATER';
-            const paymentMethod = isDeliveryPending ? 'CASH' : (data.paymentMethod || 'CASH');
+            const deliveryAccountingPolicy = this.getDeliveryAccountingPolicy();
+            const recognizePendingDeliveryOnOrder = isDeliveryPending && deliveryAccountingPolicy === 'RECOGNIZE_ON_ORDER';
+            const shouldDeductInventoryNow = !isDeliveryPending || recognizePendingDeliveryOnOrder;
+            const paymentMethod = (isDeliveryPending ? 'CASH' : (data.paymentMethod || 'CASH')) as PaymentMethod;
             if (!['CASH', 'CARD', 'TRANSFER', 'CREDIT'].includes(paymentMethod)) {
                 throw new Error('Unsupported payment method.');
             }
@@ -672,7 +846,7 @@ export class POSService {
                 const lineTotal = unitPrice * item.quantity;
                 let lineUnitCost = product.cost || 0;
                 totalAmount += lineTotal;
-                if (autoDeduct) {
+                if (autoDeduct && shouldDeductInventoryNow) {
                     const stockResult = this.inventoryService.processSale(
                         item.productId, 
                         item.quantity, 
@@ -684,7 +858,11 @@ export class POSService {
                     lineUnitCost = stockResult.unitCost;
                     totalCogs += stockResult.totalCost;
                 } else {
-                    totalCogs += lineUnitCost * item.quantity;
+                    const stock = this.inventoryService.getStockLevel({ branchId, productId: item.productId });
+                    lineUnitCost = stock.averageCost || lineUnitCost;
+                    if (shouldDeductInventoryNow) {
+                        totalCogs += lineUnitCost * item.quantity;
+                    }
                 }
                 insertLine.run(orderId, item.productId, item.quantity, unitPrice, lineUnitCost, lineTotal, item.note || null);
             }
@@ -794,20 +972,26 @@ export class POSService {
                     postedBy: accounts.postingPolicy === 'IMMEDIATE' ? userId : null,
                     createdBy: userId
                 });
-            } else {
-                // Pending delivery — only COGS/inventory, NO cash entry
+            } else if (recognizePendingDeliveryOnOrder) {
+                const deliveryReceivableId = this.resolveDeliveryReceivableAccountId(data.customerId, accounts);
                 const entry = this.accountingService.createJournalEntry({
                     date: new Date().toISOString(),
-                    description: `POS Delivery (Pending) ${orderNumber}`,
+                    description: `POS Delivery Sale ${orderNumber}`,
                     source_type: 'POS_SALES',
                     source_id: orderId,
                     branch_id: branchId,
-                    lines: [
-                        { account_id: accounts.cogsId!, debit: totalCogs, credit: 0, description: 'COGS' },
-                        { account_id: accounts.inventoryId!, debit: 0, credit: totalCogs, description: 'Inventory reduction' }
-                    ]
+                    lines: this.buildPosSaleJournalLines(accounts, {
+                        paymentAccountId: deliveryReceivableId,
+                        paymentDescription: 'Delivery receivable',
+                        finalAmount,
+                        discountAmount: actualDiscount,
+                        subtotal: totalAmount,
+                        serviceCharge,
+                        tipsAmount,
+                        totalCogs
+                    })
                 });
-                if (accounts.postingPolicy === 'IMMEDIATE' && totalCogs > 0) {
+                if (accounts.postingPolicy === 'IMMEDIATE') {
                     this.accountingService.postEntry(entry.id!);
                 }
                 this.db.prepare('UPDATE orders SET journal_entry_id = ? WHERE id = ?').run(entry.id, orderId);
@@ -816,12 +1000,25 @@ export class POSService {
                     orderId,
                     orderNumber,
                     branchId,
-                    status: accounts.postingPolicy === 'IMMEDIATE' && totalCogs > 0 ? 'POSTED' : 'DRAFT',
+                    status: accounts.postingPolicy === 'IMMEDIATE' ? 'POSTED' : 'DRAFT',
                     totalBeforeDiscount: totalAmount,
                     discountAmount: actualDiscount,
                     totalAmount: finalAmount,
                     journalEntryId: entry.id ?? null,
-                    postedBy: accounts.postingPolicy === 'IMMEDIATE' && totalCogs > 0 ? userId : null,
+                    postedBy: accounts.postingPolicy === 'IMMEDIATE' ? userId : null,
+                    createdBy: userId
+                });
+            } else {
+                this.syncPosOrderDocument({
+                    orderId,
+                    orderNumber,
+                    branchId,
+                    status: 'DRAFT',
+                    totalBeforeDiscount: totalAmount,
+                    discountAmount: actualDiscount,
+                    totalAmount: finalAmount,
+                    journalEntryId: null,
+                    postedBy: null,
                     createdBy: userId
                 });
             }
@@ -1084,10 +1281,16 @@ export class POSService {
             params.push(categoryId);
         }
 
-        if (search && search.length >= 2) {
-            const query = search.split(/\s+/).map(term => `${term}*`).join(' ');
-            clauses.push('products_fts MATCH ?');
-            params.push(query);
+        if (search && search.trim().length >= 2) {
+            // Sanitize: remove characters that have special meaning in FTS5 syntax
+            // to prevent crashes, then add wildcard to each term.
+            const sanitized = search.replace(/[*\-"'()]/g, ' ').trim();
+            const query = sanitized.split(/\s+/).filter(t => t.length > 0).map(term => `${term}*`).join(' ');
+            
+            if (query) {
+                clauses.push('products_fts MATCH ?');
+                params.push(query);
+            }
 
             const countRow = this.db.prepare(`
                 SELECT COUNT(*) as count
@@ -1491,20 +1694,64 @@ export class POSService {
             // 6. Create accounting entry
             const accounts = this.getAccountIds();
             const paymentAccountId = paymentMethod === 'CASH' ? accounts.cashId! : accounts.bankId!;
+            const hasRecognizedRevenue = this.hasSalesRevenueRecognition(orderId, accounts.salesId!);
+            const totalCogs = hasRecognizedRevenue ? 0 : this.recognizeDeliveryInventory(order, userId);
+            const subtotal = this.getOrderSubtotal(orderId);
+            const discountAmount = Number(order.discount_amount || 0);
+            const serviceCharge = Number(order.service_charge || 0);
+            const tipsAmount = Number(order.tips_amount || 0);
+            const effectiveBranchId = Number(order.effective_branch_id ?? order.branch_id ?? 1);
+            const lines = hasRecognizedRevenue
+                ? [
+                    {
+                        account_id: paymentAccountId,
+                        debit: payload.amount,
+                        credit: 0,
+                        description: paymentMethod === 'CASH' ? 'Delivery cash collected' : 'Delivery non-cash collected'
+                    },
+                    {
+                        account_id: this.resolveDeliveryReceivableAccountId(order.customer_id, accounts),
+                        debit: 0,
+                        credit: payload.amount,
+                        description: 'Delivery receivable collected'
+                    }
+                ]
+                : this.buildPosSaleJournalLines(accounts, {
+                    paymentAccountId,
+                    paymentDescription: paymentMethod === 'CASH' ? 'Delivery cash collected' : 'Delivery non-cash collected',
+                    finalAmount: Number(order.total_amount || payload.amount),
+                    discountAmount,
+                    subtotal,
+                    serviceCharge,
+                    tipsAmount,
+                    totalCogs
+                });
             const entry = this.accountingService.createJournalEntry({
                 date: new Date().toISOString(),
                 description: `Delivery Collection ${order.order_number}`,
                 source_type: 'POS_DELIVERY_COLLECTION',
                 source_id: orderId,
                 branch_id: order.effective_branch_id ?? null,
-                lines: [
-                    { account_id: paymentAccountId, debit: payload.amount, credit: 0, description: paymentMethod === 'CASH' ? 'Delivery cash collected' : 'Delivery non-cash collected' },
-                    { account_id: accounts.salesId!, debit: 0, credit: payload.amount, description: 'Delivery revenue recognized' }
-                ]
+                lines
             });
             if (accounts.postingPolicy === 'IMMEDIATE') {
                 this.accountingService.postEntry(entry.id!);
             }
+            if (!order.journal_entry_id && !hasRecognizedRevenue) {
+                this.db.prepare('UPDATE orders SET journal_entry_id = ? WHERE id = ?').run(entry.id, orderId);
+            }
+            this.syncPosOrderDocument({
+                orderId,
+                orderNumber: order.order_number,
+                branchId: effectiveBranchId,
+                status: accounts.postingPolicy === 'IMMEDIATE' ? 'POSTED' : 'DRAFT',
+                totalBeforeDiscount: subtotal,
+                discountAmount,
+                totalAmount: Number(order.total_amount || payload.amount),
+                journalEntryId: order.journal_entry_id || entry.id || null,
+                postedBy: accounts.postingPolicy === 'IMMEDIATE' ? userId : null,
+                createdBy: userId
+            });
 
             return {
                 success: true,
@@ -1579,15 +1826,17 @@ export class POSService {
 
             this.db.prepare("UPDATE payments SET status = 'VOID' WHERE order_id = ?").run(data.orderId);
 
-            for (const line of lines) {
-                this.inventoryService.processReturn(
-                    line.product_id,
-                    line.quantity,
-                    `VOID-${data.orderId}`,
-                    order.branch_id ?? null,
-                    userId,
-                    line.cost_at_time
-                );
+            if (this.hasInventoryDeduction(data.orderId)) {
+                for (const line of lines) {
+                    this.inventoryService.processReturn(
+                        line.product_id,
+                        line.quantity,
+                        `VOID-${data.orderId}`,
+                        order.branch_id ?? null,
+                        userId,
+                        line.cost_at_time
+                    );
+                }
             }
 
             const entries = this.db.prepare(`

@@ -42,6 +42,10 @@ test('sales invoice posts AR, revenue, VAT, COGS, inventory, and metadata', () =
     assert.equal(stock.quantity_on_hand, 8);
     const totals = db.prepare('SELECT SUM(debit) as debit, SUM(credit) as credit FROM journal_lines WHERE entry_id = ?').get(result.journal_entry_id);
     assert.equal(totals.debit, totals.credit);
+    const discountAccount = db.prepare("SELECT id FROM accounts WHERE code = '4200'").get();
+    const discountLine = db.prepare('SELECT debit, credit FROM journal_lines WHERE entry_id = ? AND account_id = ?').get(result.journal_entry_id, discountAccount.id);
+    assert.equal(discountLine.debit, 2);
+    assert.equal(discountLine.credit, 0);
     assert.throws(() => service.postSalesInvoice(invoice.id, 1), /Only draft invoices can be posted/i);
     db.close();
 });

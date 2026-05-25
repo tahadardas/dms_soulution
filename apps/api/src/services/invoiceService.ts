@@ -188,6 +188,47 @@ export class InvoiceService {
         return lines.reduce((sum, line) => sum + Number(line.discount_amount || 0), 0);
     }
 
+    private allocateLandedCosts(
+        lineAmounts: Array<{ net: number; landedCostAmount: number }>,
+        totalLandedCost: number
+    ): number[] {
+        if (totalLandedCost <= 0) {
+            return lineAmounts.map(() => 0);
+        }
+
+        const explicitTotal = lineAmounts.reduce((sum, line) => sum + Number(line.landedCostAmount || 0), 0);
+        if (explicitTotal > 0 && Math.abs(explicitTotal - totalLandedCost) < 0.001) {
+            return lineAmounts.map(line => Number(line.landedCostAmount || 0));
+        }
+
+        const basisTotal = lineAmounts.reduce((sum, line) => sum + Number(line.net || 0), 0);
+        return this.allocateByLineNet(lineAmounts, totalLandedCost, basisTotal);
+    }
+
+    private allocateByLineNet(
+        lineAmounts: Array<{ net: number }>,
+        totalAmount: number,
+        basisTotal = lineAmounts.reduce((sum, line) => sum + Number(line.net || 0), 0)
+    ): number[] {
+        if (totalAmount <= 0) {
+            return lineAmounts.map(() => 0);
+        }
+        if (basisTotal <= 0) {
+            const evenShare = totalAmount / lineAmounts.length;
+            return lineAmounts.map(() => evenShare);
+        }
+
+        let allocated = 0;
+        return lineAmounts.map((line, index) => {
+            if (index === lineAmounts.length - 1) {
+                return totalAmount - allocated;
+            }
+            const amount = totalAmount * (Number(line.net || 0) / basisTotal);
+            allocated += amount;
+            return amount;
+        });
+    }
+
     // --- Suppliers ---
 
     createSupplier(data: { 
@@ -607,6 +648,8 @@ export class InvoiceService {
                 Number(input.landed_cost_amount ?? lineAmounts.reduce((sum, line) => sum + line.landedCostAmount, 0)),
                 'landed_cost_amount'
             );
+            const landedCostAllocations = this.allocateLandedCosts(lineAmounts, landedCostAmount);
+            const invoiceDiscountAllocations = this.allocateByLineNet(lineAmounts, invoiceDiscount);
 
             this.db.prepare(`
                 INSERT INTO purchase_invoices (
@@ -646,11 +689,11 @@ export class InvoiceService {
                     product_id: line.product_id,
                     quantity: amounts.quantity,
                     unit_price: amounts.unitPrice,
-                    total_price: amounts.net,
+                    total_price: amounts.net - invoiceDiscountAllocations[index],
                     tax_amount: amounts.taxAmount,
                     discount_amount: amounts.discountAmount,
                     discount_rate: amounts.discountRate,
-                    landed_cost_amount: amounts.landedCostAmount
+                    landed_cost_amount: landedCostAllocations[index]
                 });
             }
 
@@ -691,6 +734,8 @@ export class InvoiceService {
                 Number(input.landed_cost_amount ?? lineAmounts.reduce((sum, line) => sum + line.landedCostAmount, 0)),
                 'landed_cost_amount'
             );
+            const landedCostAllocations = this.allocateLandedCosts(lineAmounts, landedCostAmount);
+            const invoiceDiscountAllocations = this.allocateByLineNet(lineAmounts, invoiceDiscount);
 
             this.db.prepare(`
                 UPDATE purchase_invoices 
@@ -728,11 +773,11 @@ export class InvoiceService {
                     product_id: line.product_id,
                     quantity: amounts.quantity,
                     unit_price: amounts.unitPrice,
-                    total_price: amounts.net,
+                    total_price: amounts.net - invoiceDiscountAllocations[index],
                     tax_amount: amounts.taxAmount,
                     discount_amount: amounts.discountAmount,
                     discount_rate: amounts.discountRate,
-                    landed_cost_amount: amounts.landedCostAmount
+                    landed_cost_amount: landedCostAllocations[index]
                 });
             }
 
@@ -1116,6 +1161,8 @@ export class InvoiceService {
             const vatOutputAccount = this.getAccountBySystemRole('VAT_OUTPUT');
             const cogsAccount = this.getAccountBySystemRole('COGS');
             const inventoryAccount = this.getAccountBySystemRole('INVENTORY');
+            const totalDiscount = Number(invoice.discount_amount || 0) + this.calculateStoredLineDiscountTotal(invoice.lines || []);
+            const grossSalesAmount = Number(invoice.total_amount || 0) + totalDiscount;
 
             if (!customer.receivable_account_id) {
                 throw new Error('Customer does not have a linked receivable account');
@@ -1125,6 +1172,11 @@ export class InvoiceService {
                 throw new Error('Required accounting roles (Sales, COGS, or Inventory) not found');
             }
 
+            const discountAccount = totalDiscount > 0 ? this.getAccountByCode('4200') : undefined;
+            if (totalDiscount > 0 && !discountAccount) {
+                throw new Error('Sales discount account code 4200 not found');
+            }
+
             const journalLines = [
                 { 
                     account_id: customer.receivable_account_id, 
@@ -1132,10 +1184,16 @@ export class InvoiceService {
                     credit: 0, 
                     description: `Receivable from ${customer.name} - Inv ${invoice.invoice_number}` 
                 },
+                ...(totalDiscount > 0 ? [{
+                    account_id: discountAccount!.id,
+                    debit: totalDiscount,
+                    credit: 0,
+                    description: `Sales Discount - Inv ${invoice.invoice_number}`
+                }] : []),
                 { 
                     account_id: salesAccount.id, 
                     debit: 0, 
-                    credit: invoice.total_amount, 
+                    credit: grossSalesAmount, 
                     description: `Sales Revenue - Inv ${invoice.invoice_number}` 
                 },
                 { 

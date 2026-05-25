@@ -7,6 +7,7 @@ const { initDB } = require('../src/database');
 const { POSService } = require('../src/services/pos.service');
 const { AccountingService } = require('../src/services/accountingService');
 const { InventoryService } = require('../src/services/inventoryService');
+const { InvoiceService } = require('../src/services/invoiceService');
 
 const createDb = () => {
     const db = initDB();
@@ -25,6 +26,14 @@ const seedProductStock = (db, productId, quantity, unitCost) => {
         referenceId: `TEST-OPENING-${productId}`
     });
 };
+
+const getJournalTotals = (db, sourceId, sourceType) => db.prepare(`
+    SELECT SUM(jl.debit) as debit, SUM(jl.credit) as credit
+    FROM journal_lines jl
+    JOIN journal_entries je ON je.id = jl.entry_id
+    WHERE je.source_id = ?
+      AND je.source_type = ?
+`).get(sourceId, sourceType);
 
 test('open session flow', () => {
     const { db, admin } = createDb();
@@ -211,6 +220,54 @@ test('card payment does not increase expected cash', () => {
     db.close();
 });
 
+test('transfer and credit payments post balanced non-cash POS journals', () => {
+    const { db, admin } = createDb();
+    const posService = new POSService(db);
+    const invoiceService = new InvoiceService(db);
+    const customer = invoiceService.createCustomer({ name: 'Credit Customer', phone: '0999000010' });
+
+    const transferProductId = db.prepare(
+        'INSERT INTO products (name, sku, type, price, cost, stock_quantity, min_stock_level) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run('Transfer Juice', 'SKU-TRANSFER-JUICE', 'FINISHED_GOOD', 9, 3, 20, 5).lastInsertRowid;
+    const creditProductId = db.prepare(
+        'INSERT INTO products (name, sku, type, price, cost, stock_quantity, min_stock_level) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run('Credit Meal', 'SKU-CREDIT-MEAL', 'FINISHED_GOOD', 11, 4, 20, 5).lastInsertRowid;
+    seedProductStock(db, transferProductId, 20, 3);
+    seedProductStock(db, creditProductId, 20, 4);
+
+    const session = posService.openSession({
+        userId: admin.id,
+        branchId: 1,
+        openingCash: 40
+    });
+
+    const transfer = posService.createOrder({
+        sessionId: session.id,
+        items: [{ productId: Number(transferProductId), quantity: 1 }],
+        paymentMethod: 'TRANSFER'
+    }, admin.id);
+    const credit = posService.createOrder({
+        sessionId: session.id,
+        customerId: customer.id,
+        items: [{ productId: Number(creditProductId), quantity: 1 }],
+        paymentMethod: 'CREDIT'
+    }, admin.id);
+
+    assert.equal(posService.getSessionStats(session.id).expectedCash, 40);
+
+    for (const order of [transfer, credit]) {
+        const totals = getJournalTotals(db, order.orderId, 'POS_SALES');
+        assert.equal(totals.debit, totals.credit);
+    }
+
+    const transferPayment = db.prepare('SELECT method FROM payments WHERE order_id = ?').get(transfer.orderId);
+    assert.equal(transferPayment.method, 'TRANSFER');
+    const creditPayment = db.prepare('SELECT method FROM payments WHERE order_id = ?').get(credit.orderId);
+    assert.equal(creditPayment.method, 'CREDIT');
+
+    db.close();
+});
+
 test('cash in and cash out affect expected cash', async () => {
     const { db, admin } = createDb();
     const posService = new POSService(db);
@@ -274,6 +331,8 @@ test('pending delivery cash is counted in collection session only', async () => 
         items: [{ productId: Number(productId), quantity: 1 }]
     }, admin.id);
 
+    assert.equal(db.prepare('SELECT quantity_on_hand FROM inventory_stock WHERE product_id = ?').get(productId).quantity_on_hand, 20);
+    assert.equal(db.prepare('SELECT COUNT(*) as count FROM journal_entries WHERE source_id = ?').get(order.orderId).count, 0);
     assert.equal(posService.getSessionStats(sourceSession.id).expectedCash, 20);
 
     const collectionSession = posService.openSession({
@@ -290,6 +349,7 @@ test('pending delivery cash is counted in collection session only', async () => 
 
     assert.equal(posService.getSessionStats(sourceSession.id).expectedCash, 20);
     assert.equal(posService.getSessionStats(collectionSession.id).expectedCash, 17);
+    assert.equal(db.prepare('SELECT quantity_on_hand FROM inventory_stock WHERE product_id = ?').get(productId).quantity_on_hand, 19);
 
     const collectionPayment = db.prepare(`
         SELECT type, method, session_id, amount
@@ -299,6 +359,61 @@ test('pending delivery cash is counted in collection session only', async () => 
     assert.equal(collectionPayment.method, 'CASH');
     assert.equal(collectionPayment.session_id, collectionSession.id);
     assert.equal(collectionPayment.amount, 12);
+    const totals = getJournalTotals(db, order.orderId, 'POS_DELIVERY_COLLECTION');
+    assert.equal(totals.debit, totals.credit);
+
+    db.close();
+});
+
+test('delivery recognize-on-order policy uses receivable until collection', async () => {
+    const { db, admin } = createDb();
+    const posService = new POSService(db);
+    const posSettings = JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'pos'").get().value);
+    posSettings.deliveryAccountingPolicy = 'RECOGNIZE_ON_ORDER';
+    db.prepare("UPDATE settings SET value = ? WHERE key = 'pos'").run(JSON.stringify(posSettings));
+
+    const productId = db.prepare(
+        'INSERT INTO products (name, sku, type, price, cost, stock_quantity, min_stock_level) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run('Delivery Posted Meal', 'SKU-DEL-POSTED', 'FINISHED_GOOD', 15, 5, 10, 2).lastInsertRowid;
+    seedProductStock(db, productId, 10, 5);
+
+    const session = posService.openSession({
+        userId: admin.id,
+        branchId: 1,
+        openingCash: 0
+    });
+
+    const order = posService.createOrder({
+        sessionId: session.id,
+        orderType: 'DELIVERY',
+        paymentMode: 'PAY_LATER',
+        items: [{ productId: Number(productId), quantity: 1 }]
+    }, admin.id);
+
+    assert.equal(db.prepare('SELECT quantity_on_hand FROM inventory_stock WHERE product_id = ?').get(productId).quantity_on_hand, 9);
+    const saleTotals = getJournalTotals(db, order.orderId, 'POS_SALES');
+    assert.equal(saleTotals.debit, saleTotals.credit);
+
+    await posService.collectDeliveryOrder(order.orderId, {
+        amount: 15,
+        paymentMethod: 'CASH',
+        sessionId: session.id
+    }, admin.id);
+
+    assert.equal(posService.getSessionStats(session.id).expectedCash, 15);
+    const collectionTotals = getJournalTotals(db, order.orderId, 'POS_DELIVERY_COLLECTION');
+    assert.equal(collectionTotals.debit, collectionTotals.credit);
+    const salesAccount = db.prepare("SELECT id FROM accounts WHERE code = '4100'").get();
+    const collectionRevenue = db.prepare(`
+        SELECT COUNT(*) as count
+        FROM journal_lines jl
+        JOIN journal_entries je ON je.id = jl.entry_id
+        WHERE je.source_id = ?
+          AND je.source_type = 'POS_DELIVERY_COLLECTION'
+          AND jl.account_id = ?
+          AND jl.credit > 0
+    `).get(order.orderId, salesAccount.id);
+    assert.equal(collectionRevenue.count, 0);
 
     db.close();
 });
@@ -390,6 +505,8 @@ test('pending delivery non-cash collection posts to bank and keeps expected cash
         items: [{ productId: Number(productId), quantity: 1 }]
     }, admin.id);
 
+    assert.equal(db.prepare('SELECT quantity_on_hand FROM inventory_stock WHERE product_id = ?').get(productId).quantity_on_hand, 20);
+
     await posService.collectDeliveryOrder(order.orderId, {
         amount: 18,
         paymentMethod: 'CARD',
@@ -397,6 +514,7 @@ test('pending delivery non-cash collection posts to bank and keeps expected cash
     }, admin.id);
 
     assert.equal(posService.getSessionStats(session.id).expectedCash, 30);
+    assert.equal(db.prepare('SELECT quantity_on_hand FROM inventory_stock WHERE product_id = ?').get(productId).quantity_on_hand, 19);
 
     const payment = db.prepare(`
         SELECT type, method, session_id, amount
@@ -422,7 +540,7 @@ test('pending delivery non-cash collection posts to bank and keeps expected cash
     db.close();
 });
 
-test('void pending delivery restores stock and reverses posted journals', async () => {
+test('void pending delivery before collection keeps stock unchanged', async () => {
     const { db, admin } = createDb();
     const posService = new POSService(db);
 
@@ -444,7 +562,7 @@ test('void pending delivery restores stock and reverses posted journals', async 
         items: [{ productId: Number(productId), quantity: 2 }]
     }, admin.id);
 
-    assert.equal(db.prepare('SELECT quantity_on_hand FROM inventory_stock WHERE product_id = ?').get(productId).quantity_on_hand, 8);
+    assert.equal(db.prepare('SELECT quantity_on_hand FROM inventory_stock WHERE product_id = ?').get(productId).quantity_on_hand, 10);
 
     await posService.voidOrder({
         orderId: order.orderId,
@@ -463,7 +581,7 @@ test('void pending delivery restores stock and reverses posted journals', async 
         WHERE source_type = 'REVERSAL'
           AND reversed_of IN (SELECT id FROM journal_entries WHERE source_id = ?)
     `).get(order.orderId);
-    assert.equal(reversals.count, 1);
+    assert.equal(reversals.count, 0);
 
     db.close();
 });
