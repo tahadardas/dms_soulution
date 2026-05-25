@@ -51,7 +51,17 @@ const getApiUrl = () => {
 };
 
 const isDev = !app.isPackaged;
+const isDebugEnabled = process.env.DMS_DEBUG === 'true';
 const apiPort = 4780;
+
+if (!isDev) {
+    // In production on Windows, GUI apps don't have stdout/stderr handles by default.
+    // Writing to them via console.log/error throws an EPIPE broken pipe exception.
+    console.log = () => {};
+    console.error = () => {};
+    console.warn = () => {};
+    console.info = () => {};
+}
 
 const getProductionPaths = () => {
     const baseDir = 'C:\\DMS';
@@ -75,6 +85,40 @@ const ensureDirectoryStructure = () => {
     });
 };
 
+type ProductionSecrets = {
+    jwtSecret: string;
+    refreshSecret: string;
+};
+
+const generateSecret = () => crypto.randomBytes(64).toString('hex');
+
+const loadOrCreateProductionSecrets = (): ProductionSecrets => {
+    const paths = getProductionPaths();
+    fs.mkdirSync(paths.config, { recursive: true });
+    const secretsPath = path.join(paths.config, 'secrets.json');
+
+    try {
+        if (fs.existsSync(secretsPath)) {
+            const parsed = JSON.parse(fs.readFileSync(secretsPath, 'utf8')) as Partial<ProductionSecrets>;
+            if (parsed.jwtSecret && parsed.refreshSecret) {
+                return {
+                    jwtSecret: parsed.jwtSecret,
+                    refreshSecret: parsed.refreshSecret
+                };
+            }
+        }
+    } catch {
+        // Regenerate below if the local secrets file is unreadable or incomplete.
+    }
+
+    const secrets = {
+        jwtSecret: generateSecret(),
+        refreshSecret: generateSecret()
+    };
+    fs.writeFileSync(secretsPath, JSON.stringify(secrets, null, 2), { encoding: 'utf8', mode: 0o600 });
+    return secrets;
+};
+
 const startApiProcess = (): Promise<void> => {
     return new Promise((resolve, reject) => {
         if (isDev) {
@@ -84,6 +128,7 @@ const startApiProcess = (): Promise<void> => {
 
         ensureDirectoryStructure();
         const paths = getProductionPaths();
+        const secrets = loadOrCreateProductionSecrets();
         
         // In production, the API dist should be in resources/api
         const apiPath = path.join(process.resourcesPath, 'api', 'dist', 'index.js');
@@ -103,8 +148,8 @@ const startApiProcess = (): Promise<void> => {
                     path.join(process.resourcesPath, 'app.asar', 'node_modules')
                 ].join(path.delimiter),
                 ELECTRON_RUN_AS_NODE: '1',
-                JWT_SECRET: 'dms_soulution_pos_production_secret_2026_safe',
-                REFRESH_SECRET: 'dms_soulution_pos_production_refresh_secret_2026_safe',
+                JWT_SECRET: secrets.jwtSecret,
+                REFRESH_SECRET: secrets.refreshSecret,
                 DMS_CORS_ORIGINS: 'http://127.0.0.1:4780',
                 DMS_DESKTOP: 'true'
             },
@@ -114,18 +159,20 @@ const startApiProcess = (): Promise<void> => {
         apiProcess.stdout?.pipe(logStream);
         apiProcess.stderr?.pipe(logStream);
 
-        apiProcess.stdout?.on('data', (data) => {
-            console.log(`API STDOUT: ${data}`);
-        });
-        apiProcess.stderr?.on('data', (data) => {
-            console.error(`API STDERR: ${data}`);
-        });
+        if (isDev) {
+            apiProcess.stdout?.on('data', (data) => {
+                console.log(`API STDOUT: ${data}`);
+            });
+            apiProcess.stderr?.on('data', (data) => {
+                console.error(`API STDERR: ${data}`);
+            });
+        }
 
         let resolved = false;
         const checkHealth = async () => {
             if (resolved) return;
             try {
-                const res = await fetch(`http://127.0.0.1:${apiPort}/health`);
+                const res = await fetch(`http://127.0.0.1:${apiPort}/api/health`);
                 if (res.ok) {
                     resolved = true;
                     console.log('API Health Check: Success');
@@ -207,6 +254,21 @@ const buildHeaders = (accessToken?: string, contentType = 'application/json'): R
     return headers;
 };
 
+const API_PATH_PREFIX = '/api';
+
+const buildApiUrl = (apiUrl: string, pathName: string): string => {
+    const base = String(apiUrl || '').trim().replace(/\/+$/, '');
+    const rawPath = String(pathName || '').trim();
+    const normalizedPath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+    const pathWithoutApiPrefix = normalizedPath === API_PATH_PREFIX
+        ? ''
+        : normalizedPath.startsWith(`${API_PATH_PREFIX}/`)
+            ? normalizedPath.slice(API_PATH_PREFIX.length)
+            : normalizedPath;
+    const baseHasApiPrefix = base === API_PATH_PREFIX || base.endsWith(API_PATH_PREFIX);
+    return `${baseHasApiPrefix ? base : `${base}${API_PATH_PREFIX}`}${pathWithoutApiPrefix}`;
+};
+
 const apiFetch = async <T>(
     apiUrl: string,
     pathName: string,
@@ -218,7 +280,7 @@ const apiFetch = async <T>(
     // Ensure body is an object if it's a POST/PUT to avoid Fastify "empty body" error
     const body = options.body !== undefined ? options.body : (isPostOrPut ? {} : undefined);
 
-    const response = await fetch(`${apiUrl.replace(/\/$/, '')}${pathName}`, {
+    const response = await fetch(buildApiUrl(apiUrl, pathName), {
         method,
         headers: buildHeaders(options.accessToken),
         body: body !== undefined ? JSON.stringify(body) : undefined
@@ -373,6 +435,7 @@ const applyKioskMode = (win: BrowserWindow, enabled: boolean) => {
 function createWindow() {
     const apiUrl = getApiUrl();
     const isKiosk = store.get('kioskMode', false) as boolean;
+    const allowDevTools = isDev || isDebugEnabled;
 
     const win = new BrowserWindow({
         width: 1200,
@@ -383,11 +446,11 @@ function createWindow() {
         webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,
-            sandbox: false, // Disable sandbox for debugging
-            webSecurity: false, // Relax security for file:// protocol debugging
+            sandbox: false,
+            webSecurity: isDev ? false : true,
             nodeIntegrationInSubFrames: false,
             webviewTag: false,
-            devTools: true,
+            devTools: allowDevTools,
             preload: path.join(__dirname, 'preload.js'),
         },
         icon: path.join(__dirname, '..', 'build', 'icon.png'),
@@ -398,7 +461,9 @@ function createWindow() {
     const renderer = resolveRendererPath();
     if (renderer.type === 'url') {
         win.loadURL(renderer.target);
-        win.webContents.openDevTools();
+        if (allowDevTools) {
+            win.webContents.openDevTools();
+        }
     } else {
         win.loadFile(renderer.target).catch(err => {
             console.error('Failed to load index.html:', err);
@@ -410,9 +475,9 @@ function createWindow() {
         console.error(`Failed to load URL: ${validatedURL}, Error: ${errorDescription} (${errorCode})`);
     });
 
-    // Allow opening DevTools in production for debugging via Ctrl+Shift+I
+    // DevTools are available in production only when DMS_DEBUG=true.
     win.webContents.on('before-input-event', (event, input) => {
-        if (input.control && input.shift && input.key.toLowerCase() === 'i') {
+        if (allowDevTools && input.control && input.shift && input.key.toLowerCase() === 'i') {
             win.webContents.openDevTools();
         }
     });
@@ -423,7 +488,7 @@ function createWindow() {
         applyKioskMode(win, !current);
         store.set('kioskMode', !current);
         win.webContents.send('config-updated', {
-            apiUrl: store.get('apiUrl', apiUrl),
+            apiUrl: getApiUrl(),
             kioskMode: !current
         });
     });
@@ -440,7 +505,12 @@ ipcMain.handle('get-config', () => {
 });
 
 ipcMain.handle('save-config', (event, config) => {
-    store.set('apiUrl', config.apiUrl);
+    const nextApiUrl = app.isPackaged ? getApiUrl() : config.apiUrl;
+    if (app.isPackaged) {
+        store.delete('apiUrl');
+    } else {
+        store.set('apiUrl', nextApiUrl);
+    }
     store.set('kioskMode', config.kioskMode);
     if (config.language) {
         store.set('language', config.language);
@@ -450,7 +520,7 @@ ipcMain.handle('save-config', (event, config) => {
         applyKioskMode(win, Boolean(config.kioskMode));
     }
     event.sender.send('config-updated', {
-        apiUrl: config.apiUrl,
+        apiUrl: nextApiUrl,
         kioskMode: config.kioskMode,
         language: store.get('language', 'en')
     });

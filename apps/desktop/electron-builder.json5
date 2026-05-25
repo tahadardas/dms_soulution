@@ -6,8 +6,7 @@
   "npmRebuild": true,
   "asar": true,
   "asarUnpack": [
-    "**/node_modules/better-sqlite3/**/*",
-    "**/node_modules/bindings/**/*"
+    "**/node_modules/**/*"
   ],
   "directories": {
     "output": "release"
