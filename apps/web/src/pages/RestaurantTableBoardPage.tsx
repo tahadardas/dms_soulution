@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Card, CardContent, CardHeader, CardTitle, PageHeader, StatusBadge } from '@dms/ui';
 import { BackButton } from '../components/BackButton';
 import { useApi } from '../hooks/useApi';
+import { useRealtimeEvents, RealtimeEvent } from '../hooks/useRealtimeEvents';
 import '../styles/InventoryPage.css';
 import '../styles/RestaurantTableBoardPage.css';
 
@@ -70,6 +71,14 @@ export const RestaurantTableBoardPage: React.FC = () => {
     useEffect(() => {
         loadBoard();
     }, [loadBoard]);
+
+    const handleRealtimeEvent = useCallback((event: RealtimeEvent) => {
+        if (event.type === 'table.status.changed' || event.type === 'order.updated' || event.type === 'order.voided') {
+            loadBoard();
+        }
+    }, [loadBoard]);
+
+    useRealtimeEvents('/events', ['table.status.changed', 'order.updated', 'order.voided'], handleRealtimeEvent);
 
     const allTables = useMemo(
         () => [...board.areas.flatMap(area => area.tables), ...board.unassignedTables],

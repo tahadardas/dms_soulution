@@ -2240,6 +2240,8 @@ export class POSService {
 
             this.recalculateOrderTotal(data.orderId);
             this.recalculateOrderTotal(newOrderId);
+            this.kdsService.createTicketsForOrder(newOrderId);
+
             this.policyService.writeAuditLog({
                 userId,
                 action: 'POS.ORDER_SPLIT',
@@ -2277,6 +2279,8 @@ export class POSService {
                     SET status = 'VOID', payment_status = 'VOID', total_amount = 0, merged_into_order_id = ?
                     WHERE id = ?
                 `).run(data.targetOrderId, sourceId);
+                this.kdsService.cancelOpenTicketsForOrder(sourceId);
+                this.kdsService.createTicketsForOrder(data.targetOrderId);
             }
 
             this.recalculateOrderTotal(data.targetOrderId);
@@ -2395,9 +2399,7 @@ export class POSService {
 
             this.kdsService.cancelOpenTicketsForOrder(data.orderId);
 
-            if (this.autoFreeTableAfterPaymentEnabled()) {
-                this.releaseManagedTableForOrder(data.orderId, userId, 'تحرير تلقائي للطاولة بعد إلغاء الطلب');
-            }
+            this.releaseManagedTableForOrder(data.orderId, userId, 'تحرير الطاولة بعد إلغاء الطلب');
         });
 
         txn();

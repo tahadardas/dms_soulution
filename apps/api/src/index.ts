@@ -85,7 +85,9 @@ const registerRoutes = async (instance: FastifyInstance) => {
 
 // /api is the official API prefix. Root route registration is controlled by
 // DMS_ENABLE_LEGACY_ROOT_ROUTES for backward compatibility.
-const enableLegacyRootRoutes = process.env.DMS_ENABLE_LEGACY_ROOT_ROUTES !== 'false';
+// Default: false in production, true in development.
+const isDev = process.env.NODE_ENV === 'development' || process.env.NODE_ENV === undefined;
+const enableLegacyRootRoutes = process.env.DMS_ENABLE_LEGACY_ROOT_ROUTES === 'true' || (isDev && process.env.DMS_ENABLE_LEGACY_ROOT_ROUTES !== 'false');
 if (enableLegacyRootRoutes) {
     fastify.register(registerRoutes);
 }
