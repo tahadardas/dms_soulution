@@ -63,6 +63,72 @@ export const APP_ROUTES: AppRouteMeta[] = [
         component: lazy(() => import('./pages/DeliveryCouriersPage'))
     },
     {
+        id: 'restaurant-table-board',
+        path: '/restaurant/table-board',
+        titleKey: 'nav.routes.restaurantTableBoard.title',
+        subtitleKey: 'nav.routes.restaurantTableBoard.subtitle',
+        navLabelKey: 'nav.routes.restaurantTableBoard.navLabel',
+        navSectionKey: 'nav.sections.operations',
+        permissions: [PERMISSIONS.REST_TABLE_VIEW],
+        layout: 'admin',
+        component: lazy(() => import('./pages/RestaurantTableBoardPage'))
+    },
+    {
+        id: 'restaurant-tables',
+        path: '/restaurant/tables',
+        titleKey: 'nav.routes.restaurantTables.title',
+        subtitleKey: 'nav.routes.restaurantTables.subtitle',
+        navLabelKey: 'nav.routes.restaurantTables.navLabel',
+        navSectionKey: 'nav.sections.operations',
+        permissions: [PERMISSIONS.REST_TABLE_MANAGE],
+        layout: 'admin',
+        component: lazy(() => import('./pages/RestaurantTablesPage'))
+    },
+    {
+        id: 'kds',
+        path: '/kds',
+        titleKey: 'nav.routes.kds.title',
+        subtitleKey: 'nav.routes.kds.subtitle',
+        navLabelKey: 'nav.routes.kds.navLabel',
+        navSectionKey: 'nav.sections.operations',
+        permissions: [PERMISSIONS.KDS_VIEW],
+        layout: 'admin',
+        component: lazy(() => import('./pages/KDSPage'))
+    },
+    {
+        id: 'kitchen-stations',
+        path: '/settings/kitchen-stations',
+        titleKey: 'nav.routes.kitchenStations.title',
+        subtitleKey: 'nav.routes.kitchenStations.subtitle',
+        navLabelKey: 'nav.routes.kitchenStations.navLabel',
+        navSectionKey: 'nav.sections.settings',
+        permissions: [PERMISSIONS.KDS_MANAGE_STATIONS],
+        layout: 'admin',
+        component: lazy(() => import('./pages/KitchenStationsPage'))
+    },
+    {
+        id: 'discount-rules',
+        path: '/settings/discount-rules',
+        titleKey: 'nav.routes.discountRules.title',
+        subtitleKey: 'nav.routes.discountRules.subtitle',
+        navLabelKey: 'nav.routes.discountRules.navLabel',
+        navSectionKey: 'nav.sections.settings',
+        permissions: [PERMISSIONS.SET_MANAGE_DISCOUNTS],
+        layout: 'admin',
+        component: lazy(() => import('./pages/DiscountRulesPage'))
+    },
+    {
+        id: 'coupons',
+        path: '/settings/coupons',
+        titleKey: 'nav.routes.coupons.title',
+        subtitleKey: 'nav.routes.coupons.subtitle',
+        navLabelKey: 'nav.routes.coupons.navLabel',
+        navSectionKey: 'nav.sections.settings',
+        permissions: [PERMISSIONS.SET_MANAGE_DISCOUNTS],
+        layout: 'admin',
+        component: lazy(() => import('./pages/DiscountRulesPage'))
+    },
+    {
         id: 'products',
         path: '/products',
         titleKey: 'nav.routes.products.title',
@@ -115,6 +181,30 @@ export const APP_ROUTES: AppRouteMeta[] = [
         permissions: [PERMISSIONS.INV_VIEW],
         layout: 'admin',
         component: lazy(() => import('./pages/InventoryMovementsPage'))
+    },
+    {
+        id: 'inventory-waste',
+        path: '/inventory/waste',
+        titleKey: 'nav.routes.inventoryWaste.title',
+        subtitleKey: 'nav.routes.inventoryWaste.subtitle',
+        navLabelKey: 'nav.routes.inventoryWaste.navLabel',
+        navSectionKey: 'nav.sections.inventory',
+        parentId: 'inventory',
+        permissions: [PERMISSIONS.INV_WASTE_VIEW],
+        layout: 'admin',
+        component: lazy(() => import('./pages/InventoryWastePage'))
+    },
+    {
+        id: 'inventory-low-stock-alerts',
+        path: '/inventory/low-stock-alerts',
+        titleKey: 'nav.routes.inventoryLowStockAlerts.title',
+        subtitleKey: 'nav.routes.inventoryLowStockAlerts.subtitle',
+        navLabelKey: 'nav.routes.inventoryLowStockAlerts.navLabel',
+        navSectionKey: 'nav.sections.inventory',
+        parentId: 'inventory',
+        permissions: [PERMISSIONS.INV_VIEW],
+        layout: 'admin',
+        component: lazy(() => import('./pages/InventoryLowStockAlertsPage'))
     },
     {
         id: 'inventory-adjust',
@@ -366,6 +456,17 @@ export const APP_ROUTES: AppRouteMeta[] = [
         component: lazy(() => import('./pages/ReportsSalesPage'))
     },
     {
+        id: 'reports-waste',
+        path: '/reports/waste',
+        titleKey: 'nav.routes.reportsWaste.title',
+        subtitleKey: 'nav.routes.reportsWaste.subtitle',
+        navLabelKey: 'nav.routes.reportsWaste.navLabel',
+        navSectionKey: 'nav.sections.reports',
+        permissions: [PERMISSIONS.RPT_WASTE_VIEW],
+        layout: 'admin',
+        component: lazy(() => import('./pages/ReportsWastePage'))
+    },
+    {
         id: 'reports-sessions-z',
         path: '/reports/sessions-z',
         titleKey: 'nav.routes.reportsSessionsZ.title',
@@ -506,6 +607,18 @@ export const APP_ROUTES: AppRouteMeta[] = [
         parentId: 'settings',
         layout: 'admin',
         component: lazy(() => import('./pages/AuditLogsPage'))
+    },
+    {
+        id: 'manager-approvals',
+        path: '/settings/manager-approvals',
+        titleKey: 'nav.routes.managerApprovals.title',
+        subtitleKey: 'nav.routes.managerApprovals.subtitle',
+        navLabelKey: 'nav.routes.managerApprovals.navLabel',
+        navSectionKey: 'nav.sections.administration',
+        permissions: [PERMISSIONS.MANAGER_APPROVAL],
+        parentId: 'settings',
+        layout: 'admin',
+        component: lazy(() => import('./pages/ManagerApprovalsPage'))
     },
     {
         id: 'login',

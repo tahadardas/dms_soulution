@@ -5,6 +5,7 @@ process.env.DMS_DB_PATH = ':memory:';
 
 const { resetDB, getDB } = require('../src/database');
 const { AuthService } = require('../src/services/auth');
+const { authenticate } = require('../src/middleware/auth');
 const { getCorsOrigins, getJwtSecret } = require('../src/config/security');
 
 const freshSingletonDb = () => {
@@ -31,6 +32,34 @@ test('login lockout is applied after repeated failed attempts', async () => {
         await assert.rejects(() => AuthService.login('admin', 'wrong-password'), /Invalid credentials/);
     }
     await assert.rejects(() => AuthService.login('admin', 'admin123'), /temporarily locked/i);
+    resetDB();
+});
+
+test('old access token is rejected after password change increments token_version', async () => {
+    const db = freshSingletonDb();
+    const login = await AuthService.login('admin', 'admin123');
+    const oldAccessToken = login.accessToken;
+
+    await AuthService.changePassword(login.user.id, 'admin123', 'AnotherStrongPassword123!');
+
+    let statusCode = 200;
+    const request = {
+        headers: { authorization: `Bearer ${oldAccessToken}` },
+        url: '/api/protected'
+    };
+    const reply = {
+        code(code) {
+            statusCode = code;
+            return this;
+        },
+        send(payload) {
+            this.payload = payload;
+            return this;
+        }
+    };
+
+    await authenticate(request, reply);
+    assert.equal(statusCode, 401);
     resetDB();
 });
 

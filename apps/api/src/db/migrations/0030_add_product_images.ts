@@ -7,5 +7,8 @@ export const migration: Migration = {
     name: 'add_product_images',
     up(db: Database): void {
         ensureColumn(db, 'products', 'image_url', 'TEXT');
+        ensureColumn(db, 'products', 'image_path', 'TEXT');
+        ensureColumn(db, 'products', 'thumbnail_url', 'TEXT');
+        ensureColumn(db, 'products', 'image_updated_at', 'TEXT');
     }
 };

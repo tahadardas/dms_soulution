@@ -23,9 +23,9 @@ export const CartPanel: React.FC<CartPanelProps> = ({
     const { t } = useTranslation();
     const { 
         cart, notes, removeFromCart, updateQuantity, addNote, removeNote, 
-        activeTable, setTable, orderType, submitOrder,
+        orderType, submitOrder,
         discount, setDiscount, serviceCharge, setServiceCharge, tipsAmount, setTipsAmount,
-        paymentMethod, setPaymentMethod, customerId
+        paymentMethod, setPaymentMethod, customerId, couponCode, setCouponCode
     } = usePOS();
     const { formatCurrency } = useCurrencyFormatter();
     const [noteInput, setNoteInput] = useState('');
@@ -93,14 +93,14 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                     <div className="pos-cart__empty">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
                         <span className="pos-cart__empty-title">{t('pos.selectItems')}</span>
-                        <span className="pos-cart__empty-text">{t('pos.selectItemsHint', 'Click on products to add them')}</span>
+                        <span className="pos-cart__empty-text">{t('pos.selectItemsHint', 'اختر الأصناف لإضافتها إلى السلة')}</span>
                     </div>
                 ) : (
                     cart.map((item: CartItem) => (
                         <div key={item.id} className="pos-cart-item">
                             <div className="pos-cart-item__info">
                                 <span className="pos-cart-item__name">{item.name}</span>
-                                {item.note && <span className="pos-cart-item__notes">📝 {item.note}</span>}
+                                {item.note && <span className="pos-cart-item__notes">ملاحظة: {item.note}</span>}
                                 <span className="pos-cart-item__unit-price">{formatCurrency(item.price)}</span>
                             </div>
                             <div className="pos-cart-item__actions">
@@ -144,50 +144,26 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                             </div>
                         </div>
 
-                        {(posSettings.tablesEnabled || orderType === 'DINE_IN') && (
-                            <div className="pos-cart__section">
-                                <div className="pos-cart__section-header">
-                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 8h16M4 16h16"/></svg>
-                                    {t('pos.tableTicket') || 'Table'}
-                                </div>
-                                <div className="pos-cart__section-body" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                                    <input
-                                        className="pos-cart__notes-input"
-                                        placeholder={t('pos.tables.customPlaceholder') || 'Table number'}
-                                        value={activeTable || ''}
-                                        onChange={(e) => setTable(e.target.value || null)}
-                                        style={{ flex: 1 }}
-                                    />
-                                    {activeTable && (
-                                        <button className="pos-cart__section-btn" onClick={() => setTable(null)}>
-                                            {t('common.clear', 'Clear')}
-                                        </button>
-                                    )}
-                                </div>
-                            </div>
-                        )}
-
                         <div className="pos-cart__section">
                             <div className="pos-cart__section-header">
                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
                                 {t('pos.orderNotes')}
                             </div>
                             <div className="pos-cart__section-body">
-                                <div style={{ display: 'flex', gap: 6 }}>
+                                <div className="pos-cart__notes-wrap">
                                     <input
                                         className="pos-cart__notes-input"
                                         placeholder={t('pos.orderNotesPlaceholder')}
                                         value={noteInput}
                                         onChange={(e) => setNoteInput(e.target.value)}
                                         onKeyDown={(e) => { if (e.key === 'Enter') handleAddNote(); }}
-                                        style={{ flex: 1 }}
                                     />
                                     <button className="pos-cart__section-btn" onClick={handleAddNote} disabled={!noteInput.trim()}>
                                         {t('pos.addNote')}
                                     </button>
                                 </div>
                                 {notes.length > 0 && (
-                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
+                                    <div className="pos-cart__chips-wrap">
                                         {notes.map((note: string, index: number) => (
                                             <span key={`${note}-${index}`} className="pos-cart__note-chip">
                                                 {note}
@@ -206,26 +182,25 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                                     onClick={() => setPricingExpanded(!pricingExpanded)}
                                 >
                                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-                                    {t('pos.pricing', 'Pricing')}
+                                    {t('pos.pricing', 'التسعير')}
                                     <svg
                                         width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"
-                                        style={{ marginLeft: 'auto', transform: pricingExpanded ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }}
+                                        className={`pos-cart__pricing-chevron ${pricingExpanded ? 'pos-cart__pricing-chevron--open' : ''}`}
                                     ><polyline points="6 9 12 15 18 9"/></svg>
                                 </button>
                                 {pricingExpanded && (
-                                    <div className="pos-cart__section-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                                    <div className="pos-cart__section-body pos-cart__section-body--col">
                                         <div className="pos-cart__pricing-row">
                                             <span className="pos-cart__pricing-label">{t('pos.discount')}</span>
                                             <div className="pos-cart__pricing-input-group">
                                                 <input
-                                                    className="pos-cart__notes-input"
                                                     type="number"
                                                     min={0}
                                                     max={discount.type === 'PERCENTAGE' && posSettings.maxDiscountPercentage ? posSettings.maxDiscountPercentage : undefined}
                                                     value={discount.amount || ''}
                                                     onChange={(e) => handleDiscountChange(e.target.value)}
                                                     placeholder="0"
-                                                    style={{ width: 80, textAlign: 'center' }}
+                                                    className="pos-cart__notes-input pos-cart__pricing-input"
                                                 />
                                                 <button
                                                     className={`pos-cart__pricing-toggle ${discount.type === 'PERCENTAGE' ? 'active' : ''}`}
@@ -241,31 +216,38 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                                                 </button>
                                             </div>
                                         </div>
+                                        <div className="pos-cart__pricing-row">
+                                            <span className="pos-cart__pricing-label">كوبون</span>
+                                            <input
+                                                value={couponCode}
+                                                onChange={(e) => setCouponCode(e.target.value)}
+                                                placeholder="رمز الكوبون"
+                                                className="pos-cart__notes-input pos-cart__pricing-input--wide"
+                                            />
+                                        </div>
                                         {posSettings.serviceChargePercentage !== undefined && (
                                             <div className="pos-cart__pricing-row">
-                                                <span className="pos-cart__pricing-label">{t('pos.serviceCharge') || 'Service'}</span>
+                                                <span className="pos-cart__pricing-label">{t('pos.serviceCharge', 'رسم الخدمة')}</span>
                                                 <input
-                                                    className="pos-cart__notes-input"
                                                     type="number"
                                                     min={0}
                                                     value={serviceCharge || ''}
                                                     onChange={(e) => setServiceCharge(parseFloat(e.target.value) || 0)}
                                                     placeholder="0"
-                                                    style={{ width: 120, textAlign: 'center' }}
+                                                    className="pos-cart__notes-input pos-cart__pricing-input--wide"
                                                 />
                                             </div>
                                         )}
                                         {posSettings.tipsEnabled && (
                                             <div className="pos-cart__pricing-row">
-                                                <span className="pos-cart__pricing-label">{t('pos.tips') || 'Tips'}</span>
+                                                <span className="pos-cart__pricing-label">{t('pos.tips', 'الإكرامية')}</span>
                                                 <input
-                                                    className="pos-cart__notes-input"
                                                     type="number"
                                                     min={0}
                                                     value={tipsAmount || ''}
                                                     onChange={(e) => setTipsAmount(parseFloat(e.target.value) || 0)}
                                                     placeholder="0"
-                                                    style={{ width: 120, textAlign: 'center' }}
+                                                    className="pos-cart__notes-input pos-cart__pricing-input--wide"
                                                 />
                                             </div>
                                         )}
@@ -307,13 +289,13 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                     )}
                     {serviceCharge > 0 && (
                         <div className="pos-cart__summary-row">
-                            <span>{t('pos.serviceCharge') || 'Service'}</span>
+                            <span>{t('pos.serviceCharge', 'رسم الخدمة')}</span>
                             <span>{formatCurrency(serviceCharge)}</span>
                         </div>
                     )}
                     {tipsAmount > 0 && (
                         <div className="pos-cart__summary-row">
-                            <span>{t('pos.tips') || 'Tips'}</span>
+                            <span>{t('pos.tips', 'الإكرامية')}</span>
                             <span>{formatCurrency(tipsAmount)}</span>
                         </div>
                     )}
@@ -334,7 +316,7 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                         onClick={onSubmit || submitOrder}
                     >
                         {isSubmitting ? (
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" style={{ animation: 'pos-spin 0.8s linear infinite', width: 18, height: 18 }}>
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="pos-cart__submit-spinner">
                                 <circle cx="12" cy="12" r="10" strokeDasharray="30 70"/>
                             </svg>
                         ) : (

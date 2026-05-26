@@ -31,6 +31,8 @@ export interface Product {
     type: string;
     description?: string | null;
     image_url?: string | null;
+    image_path?: string | null;
+    thumbnail_url?: string | null;
     price: number;
     cost?: number;
     stock_quantity?: number;

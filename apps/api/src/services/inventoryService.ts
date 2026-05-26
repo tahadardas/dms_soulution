@@ -32,6 +32,8 @@ export interface ProductInput {
     price: number;
     description?: string | null;
     image_url?: string | null;
+    image_path?: string | null;
+    thumbnail_url?: string | null;
     min_stock_level?: number | null;
     category_id?: number | null;
     unit_id?: number | null;
@@ -220,17 +222,21 @@ export class InventoryService {
         const stmt = this.db.prepare(`
             INSERT INTO products (
                 name, sku, type, description, price, cost, stock_quantity, min_stock_level,
-                category_id, unit_id, base_unit_id, image_url, is_active, created_by, updated_by, updated_at
+                category_id, unit_id, base_unit_id, image_url, image_path, thumbnail_url,
+                is_active, created_by, updated_by, updated_at
             )
             VALUES (
                 @name, @sku, @type, @description, @price, 0, 0, @min_stock_level,
-                @category_id, @unit_id, @base_unit_id, @image_url, @is_active, @created_by, @updated_by, datetime('now')
+                @category_id, @unit_id, @base_unit_id, @image_url, @image_path, @thumbnail_url,
+                @is_active, @created_by, @updated_by, datetime('now')
             )
         `);
         const payload = {
             ...product,
             description: product.description ?? null,
             image_url: product.image_url ?? null,
+            image_path: product.image_path ?? null,
+            thumbnail_url: product.thumbnail_url ?? null,
             min_stock_level: product.min_stock_level ?? null,
             category_id: product.category_id ?? null,
             unit_id: product.unit_id ?? null,
@@ -257,6 +263,8 @@ export class InventoryService {
                 type = @type,
                 description = @description,
                 image_url = @image_url,
+                image_path = @image_path,
+                thumbnail_url = @thumbnail_url,
                 price = @price,
                 min_stock_level = @min_stock_level,
                 category_id = @category_id,
@@ -273,6 +281,8 @@ export class InventoryService {
             type: next.type,
             description: next.description ?? null,
             image_url: next.image_url ?? null,
+            image_path: next.image_path ?? null,
+            thumbnail_url: next.thumbnail_url ?? null,
             price: next.price,
             min_stock_level: next.min_stock_level ?? null,
             category_id: next.category_id ?? null,
@@ -284,10 +294,16 @@ export class InventoryService {
         return this.getProductById(id);
     }
 
-    updateProductImage(id: number, imageUrl: string | null) {
+    updateProductImage(id: number, imageUrl: string | null, imagePath?: string | null, thumbnailUrl?: string | null) {
         this.db.prepare(`
-            UPDATE products SET image_url = ?, updated_at = datetime('now') WHERE id = ?
-        `).run(imageUrl, id);
+            UPDATE products
+            SET image_url = ?,
+                image_path = ?,
+                thumbnail_url = ?,
+                image_updated_at = CASE WHEN ? IS NOT NULL THEN datetime('now') ELSE image_updated_at END,
+                updated_at = datetime('now')
+            WHERE id = ?
+        `).run(imageUrl, imagePath ?? null, thumbnailUrl ?? null, imageUrl, id);
         return this.getProductById(id);
     }
 
@@ -348,6 +364,46 @@ export class InventoryService {
 
         const items = this.db.prepare(`
             SELECT p.*, c.name as category_name, u.name as unit_name, u.abbreviation as unit_abbr
+            FROM products p
+            ${joinSearch}
+            LEFT JOIN categories c ON c.id = p.category_id
+            LEFT JOIN units u ON u.id = p.unit_id
+            ${whereClause}
+            ORDER BY p.name
+            LIMIT ? OFFSET ?
+        `).all(...params, pageSize, offset);
+
+        return { items, total: countRow.count || 0, page, pageSize };
+    }
+
+    getPOSProducts(search: string, page: number, pageSize: number, categoryId?: number) {
+        const offset = (page - 1) * pageSize;
+        const clauses: string[] = ['p.is_active = 1'];
+        const params: any[] = [];
+        const q = (search || '').trim();
+
+        if (q.length >= 2) {
+            const query = q.split(/\s+/).map(term => `${term}*`).join(' ');
+            clauses.push('products_fts MATCH ?');
+            params.push(query);
+        }
+        if (categoryId) {
+            clauses.push('p.category_id = ?');
+            params.push(categoryId);
+        }
+
+        const whereClause = `WHERE ${clauses.join(' AND ')}`;
+        const joinSearch = q.length >= 2 ? 'JOIN products_fts fts ON p.id = fts.rowid' : '';
+
+        const countRow = this.db.prepare(`
+            SELECT COUNT(*) as count FROM products p ${joinSearch} ${whereClause}
+        `).get(...params) as { count: number };
+
+        const items = this.db.prepare(`
+            SELECT p.id, p.name, p.sku, p.type, p.description, p.price, p.cost,
+                   p.stock_quantity, p.min_stock_level, p.category_id, p.unit_id,
+                   p.image_url, p.image_path, p.thumbnail_url,
+                   c.name as category_name, u.name as unit_name, u.abbreviation as unit_abbr
             FROM products p
             ${joinSearch}
             LEFT JOIN categories c ON c.id = p.category_id

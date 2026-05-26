@@ -76,4 +76,37 @@ export async function adminRoutes(fastify: FastifyInstance) {
         // Return without sensitive data
         return db.prepare('SELECT id, username, role_id, branch_id, created_at FROM users').all();
     });
+
+    // GET Manager Approvals
+    fastify.get('/admin/manager-approvals', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.MANAGER_APPROVAL)]
+    }, async (request, reply) => {
+        const { limit, offset, action, entityType } = request.query as any;
+        const db = getDB();
+        let sql = `
+            SELECT 
+                ma.id, ma.action, ma.entity_type, ma.entity_id, 
+                ma.requested_by, ma.approved_by, ma.reason, ma.created_at,
+                req.username AS requested_by_name,
+                app.username AS approved_by_name
+            FROM manager_approvals ma
+            LEFT JOIN users req ON req.id = ma.requested_by
+            LEFT JOIN users app ON app.id = ma.approved_by
+            WHERE 1=1
+        `;
+        const params: any[] = [];
+        if (action) {
+            sql += ' AND ma.action = ?';
+            params.push(action);
+        }
+        if (entityType) {
+            sql += ' AND ma.entity_type = ?';
+            params.push(entityType);
+        }
+        sql += ' ORDER BY ma.created_at DESC LIMIT ? OFFSET ?';
+        params.push(limit ? Number(limit) : 50, offset ? Number(offset) : 0);
+        const rows = db.prepare(sql).all(...params);
+        const countRow = db.prepare('SELECT COUNT(*) as total FROM manager_approvals').get() as { total: number };
+        return { data: rows, total: countRow.total };
+    });
 }

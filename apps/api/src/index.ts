@@ -22,6 +22,11 @@ import { branchesRoutes } from './routes/branches.routes';
 import { userSettingsRoutes } from './routes/userSettings.routes';
 import { settingsRoutes } from './routes/settings.routes';
 import { documentRoutes } from './routes/documents.routes';
+import { tableRoutes } from './routes/table.routes';
+import { kdsRoutes } from './routes/kds.routes';
+import { realtimeRoutes } from './routes/realtime.routes';
+import { wasteRoutes } from './routes/waste.routes';
+import { discountRoutes } from './routes/discount.routes';
 import { getCorsOrigins } from './config/security';
 import { resolveDbPath } from './db/connection';
 
@@ -36,19 +41,20 @@ fastify.register(cors, {
     origin: getCorsOrigins()
 });
 
+const MAX_FILE_SIZE = Number(process.env.MAX_UPLOAD_SIZE_MB || 2) * 1024 * 1024;
 fastify.register(multipart, {
     limits: {
-        fileSize: 5 * 1024 * 1024,
+        fileSize: MAX_FILE_SIZE,
         files: 1
     }
 });
 
-const uploadsDir = path.resolve(__dirname, '..', '..', 'uploads');
-if (!fs.existsSync(uploadsDir)) {
-    fs.mkdirSync(uploadsDir, { recursive: true });
+const dataUploadsDir = path.resolve(__dirname, '..', '..', '..', 'data', 'uploads');
+if (!fs.existsSync(dataUploadsDir)) {
+    fs.mkdirSync(dataUploadsDir, { recursive: true });
 }
 fastify.register(fastifyStatic, {
-    root: uploadsDir,
+    root: dataUploadsDir,
     prefix: '/uploads/',
     decorateReply: false
 });
@@ -69,12 +75,20 @@ const registerRoutes = async (instance: FastifyInstance) => {
     instance.register(branchesRoutes);
     instance.register(settingsRoutes);
     instance.register(documentRoutes);
+    instance.register(tableRoutes);
+    instance.register(kdsRoutes);
+    instance.register(wasteRoutes);
+    instance.register(discountRoutes);
+    instance.register(realtimeRoutes);
     instance.register(printingRoutes, { prefix: '/printing' });
 };
 
-// /api is the official API prefix. Root route registration is kept temporarily
-// for older desktop/web clients and startup scripts that still call root paths.
-fastify.register(registerRoutes);
+// /api is the official API prefix. Root route registration is controlled by
+// DMS_ENABLE_LEGACY_ROOT_ROUTES for backward compatibility.
+const enableLegacyRootRoutes = process.env.DMS_ENABLE_LEGACY_ROOT_ROUTES !== 'false';
+if (enableLegacyRootRoutes) {
+    fastify.register(registerRoutes);
+}
 fastify.register(registerRoutes, { prefix: '/api' });
 
 fastify.get('/', async () => {
@@ -96,7 +110,11 @@ const maskPath = (value: string) => {
 };
 
 fastify.get('/health', async () => healthResponse());
-fastify.get('/api/health', async () => healthResponse());
+if (enableLegacyRootRoutes) {
+    fastify.get('/api/health', async () => healthResponse());
+} else {
+    fastify.get('/api/health', async () => healthResponse());
+}
 
 fastify.get('/api/meta', async () => {
     return {

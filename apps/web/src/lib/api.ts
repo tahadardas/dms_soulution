@@ -184,7 +184,10 @@ const createFetchOptions = (
     const headers = new Headers(requestOptions.headers || {});
 
     if (!headers.has('Content-Type') && (requestOptions.body || isMutation)) {
-        headers.set('Content-Type', 'application/json');
+        const body = requestOptions.body;
+        if (!(body instanceof FormData)) {
+            headers.set('Content-Type', 'application/json');
+        }
     }
     if (token) {
         headers.set('Authorization', `Bearer ${token}`);

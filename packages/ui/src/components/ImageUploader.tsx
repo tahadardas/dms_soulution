@@ -14,8 +14,8 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
     onUpload,
     onRemove,
     uploading = false,
-    accept = 'image/jpeg,image/png,image/webp,image/gif',
-    maxSizeMB = 5
+    accept = 'image/jpeg,image/png,image/webp',
+    maxSizeMB = 2
 }) => {
     const inputRef = useRef<HTMLInputElement>(null);
     const [dragOver, setDragOver] = useState(false);

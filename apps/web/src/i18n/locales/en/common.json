@@ -553,7 +553,9 @@
       "emptyDescription": "No alerts data yet.",
       "emptyTitle": "No Alerts",
       "item": "Item",
+      "lowStock": "Low Stock",
       "onHand": "On Hand",
+      "outOfStock": "Out of Stock",
       "threshold": "Min Threshold",
       "title": "Alerts"
     },
@@ -568,6 +570,18 @@
       "category": "Category"
     },
     "loading": "Loading Inventory...",
+    "lowStockBadge": "Low Stock",
+    "outOfStock": "Out of Stock",
+    "lowStockPage": {
+      "lowStockHint": "Items that need purchasing or production action",
+      "outOfStockHint": "Items blocked by stock policy",
+      "subtitle": "Track items under the minimum threshold without exposing cashier cost data",
+      "summaryTitle": "Risk Summary",
+      "tableTitle": "Items Requiring Action",
+      "thresholdOverride": "Custom Minimum",
+      "thresholdPlaceholder": "Use system default threshold",
+      "title": "Low Stock Alerts"
+    },
     "movements": {
       "empty": "No movements data",
       "filters": {
@@ -730,6 +744,36 @@
         "subtitle": "Manage and track courier commissions",
         "title": "Delivery Couriers"
       },
+      "restaurantTableBoard": {
+        "navLabel": "Table Board",
+        "subtitle": "Track dining room tables and sessions",
+        "title": "Table Board"
+      },
+      "restaurantTables": {
+        "navLabel": "Restaurant Tables",
+        "subtitle": "Manage restaurant areas and tables",
+        "title": "Restaurant Tables"
+      },
+      "kds": {
+        "navLabel": "Kitchen Display",
+        "subtitle": "Track kitchen preparation tickets",
+        "title": "Kitchen Display"
+      },
+      "kitchenStations": {
+        "navLabel": "Kitchen Stations",
+        "subtitle": "Manage order preparation stations",
+        "title": "Kitchen Stations"
+      },
+      "discountRules": {
+        "navLabel": "Discount Rules",
+        "subtitle": "Manage discounts and coupons",
+        "title": "Discount Rules and Coupons"
+      },
+      "coupons": {
+        "navLabel": "Coupons",
+        "subtitle": "Manage coupon codes",
+        "title": "Coupons"
+      },
       "dashboard": {
         "navLabel": "Dashboard",
         "subtitle": "Dashboard",
@@ -739,6 +783,16 @@
         "navLabel": "Inventory",
         "subtitle": "Inventory",
         "title": "Inventory"
+      },
+      "inventoryLowStockAlerts": {
+        "navLabel": "Low Stock Alerts",
+        "subtitle": "Items at or below the minimum stock level",
+        "title": "Low Stock Alerts"
+      },
+      "inventoryWaste": {
+        "navLabel": "Waste and Spoilage",
+        "subtitle": "Record waste as non-sales inventory movements",
+        "title": "Waste and Spoilage"
       },
       "inventoryAdjust": {
         "navLabel": "Inventory Adjustment",
@@ -863,6 +917,11 @@
         "subtitle": "Sales Report",
         "title": "Sales Report"
       },
+      "reportsWaste": {
+        "navLabel": "Waste Report",
+        "subtitle": "Analyze waste and spoilage by date range",
+        "title": "Waste Report"
+      },
       "reportsSessionsZ": {
         "navLabel": "Session Z Report",
         "subtitle": "Session Z Report",
@@ -892,6 +951,11 @@
         "navLabel": "Audit Logs",
         "subtitle": "Track sensitive system operations",
         "title": "Audit Logs"
+      },
+      "managerApprovals": {
+        "navLabel": "Manager Approvals",
+        "subtitle": "Record of manager approvals for sensitive operations",
+        "title": "Manager Approvals"
       },
       "trialBalance": {
         "navLabel": "Trial Balance",
@@ -1011,6 +1075,11 @@
     "discount": "Discount",
     "serviceCharge": "Service Charge",
     "tips": "Tips",
+    "pricing": "Pricing",
+    "tables": {
+      "label": "Select Table",
+      "customPlaceholder": "Manual table number"
+    },
     "currentCash": "Current Cash",
     "netCashFlow": "Net Cash Flow",
     "expectedTotal": "Expected Total",
@@ -1110,7 +1179,8 @@
     "type": {
       "combo": "Combo",
       "recipe": "Recipe"
-    }
+    },
+    "pendingSync": "{{count}} order(s) pending sync"
   },
   "products": {
     "actions": {

@@ -62,7 +62,7 @@ export class ReportingService {
               AND COALESCE(stock.stock_quantity, 0) <= p.min_stock_level
               AND p.type = 'RAW_MATERIAL'
             ORDER BY stock_quantity ASC
-            LIMIT 5
+            LIMIT 10
         `).all();
 
         // Order Count (approx from movements or journals)

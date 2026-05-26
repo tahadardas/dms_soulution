@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../../context/AuthContext';
 import { useApi } from '../../hooks/useApi';
+import { usePOS } from '../../context/POSContext';
 
 interface POSTopBarProps {
     session: { id: string } | null;
@@ -21,6 +22,7 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
     const { t } = useTranslation();
     const { user } = useAuth();
     const api = useApi();
+    const { pendingSyncCount, retryFailedSync } = usePOS();
     const [apiOnline, setApiOnline] = useState<boolean | null>(null);
     const [time, setTime] = useState(new Date());
 
@@ -75,6 +77,13 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
                     <span className={`pos-topbar__server-dot ${apiOnline === false ? 'pos-topbar__server-dot--offline' : ''}`} />
                     {apiOnline ? t('nav.topbar.apiOnline', 'Online') : t('nav.topbar.apiOffline', 'Offline')}
                 </div>
+                {pendingSyncCount > 0 && (
+                    <div className="pos-topbar__sync-status" title={t('pos.pendingSync', { count: pendingSyncCount })}
+                         onClick={retryFailedSync} style={{ cursor: 'pointer' }}>
+                        <span className="pos-topbar__sync-icon">↻</span>
+                        <span>{pendingSyncCount}</span>
+                    </div>
+                )}
                 <div className="pos-topbar__time">
                     {time.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
                 </div>

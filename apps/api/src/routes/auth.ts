@@ -95,4 +95,19 @@ export async function authRoutes(fastify: FastifyInstance) {
             return reply.code(400).send({ message: err.message });
         }
     });
+
+    fastify.post('/auth/logout', {
+        preHandler: [authenticate]
+    }, async (request, reply) => {
+        if (!request.user?.userId) {
+            return reply.code(401).send({ message: 'Unauthorized' });
+        }
+        AuditService.log({
+            userId: request.user.userId,
+            action: 'AUTH.LOGOUT',
+            branchId: request.user?.branchId,
+            details: { ip: request.ip }
+        });
+        return { success: true };
+    });
 }

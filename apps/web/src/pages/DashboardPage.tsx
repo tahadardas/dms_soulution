@@ -276,7 +276,7 @@ export const DashboardPage: React.FC = () => {
                     badgeText={stats ? (stats.lowStockCount ? t('reports.dashboard.kpiBadges.critical') : t('reports.dashboard.kpiBadges.healthy')) : <Skeleton width="50px" height="18px" />}
                     badgeVariant={stats?.lowStockCount ? 'danger' : 'success'}
                     actionLabel={t('reports.dashboard.actions.viewInventory')}
-                    onAction={() => navigate('/inventory')}
+                    onAction={() => navigate('/inventory/low-stock-alerts')}
                 />
             </div>
 
@@ -302,7 +302,7 @@ export const DashboardPage: React.FC = () => {
                         <CardContent>
                             <div className="premium-alerts">
                                 {stats?.lowStockCount ? (
-                                    stats.lowStockItems?.slice(0, 5).map((item) => (
+                                    stats.lowStockItems?.slice(0, 10).map((item) => (
                                         <div key={item.id} className="premium-alert-item warning">
                                             <div className="alert-dot" />
                                             <div className="alert-content">
@@ -318,7 +318,7 @@ export const DashboardPage: React.FC = () => {
                                     </div>
                                 )}
                             </div>
-                            <Button variant="ghost" size="sm" className="full-width-btn" onClick={() => navigate('/inventory')}>
+                            <Button variant="ghost" size="sm" className="full-width-btn" onClick={() => navigate('/inventory/low-stock-alerts')}>
                                 {t('reports.dashboard.actions.viewInventory')}
                             </Button>
                         </CardContent>
@@ -343,4 +343,3 @@ export const DashboardPage: React.FC = () => {
 };
 
 export default DashboardPage;
-

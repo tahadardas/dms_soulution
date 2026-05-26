@@ -1,4 +1,5 @@
 import { FastifyInstance } from 'fastify';
+import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
 import { InventoryService } from '../services/inventoryService';
@@ -170,11 +171,25 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
         }
     });
 
-    fastify.post('/inventory/products/:id/image', {
-        preHandler: [authenticate, requirePermission(PERMISSIONS.PRD_EDIT), auditAction('Inventory.UploadProductImage')]
-    }, async (request, reply) => {
-        const { id } = request.params as { id: string };
-        const productId = Number(id);
+    const ALLOWED_IMAGE_TYPES = ['image/png', 'image/jpg', 'image/jpeg', 'image/webp'];
+    const ALLOWED_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp'];
+    const PRODUCT_IMAGES_DIR = path.resolve(__dirname, '..', '..', '..', '..', 'data', 'uploads', 'products');
+
+    const ensureUploadDir = () => {
+        if (!fs.existsSync(PRODUCT_IMAGES_DIR)) {
+            fs.mkdirSync(PRODUCT_IMAGES_DIR, { recursive: true });
+        }
+    };
+
+    const removeOldImage = (imageUrl: string | null | undefined) => {
+        if (!imageUrl) return;
+        const oldPath = path.resolve(PRODUCT_IMAGES_DIR, path.basename(imageUrl));
+        if (fs.existsSync(oldPath)) {
+            fs.unlinkSync(oldPath);
+        }
+    };
+
+    const handleImageUpload = async (request: any, reply: any, productId: number, replaceExisting: boolean) => {
         const product = inventoryService.getProductById(productId);
         if (!product) {
             reply.status(404).send({ error: 'Product not found' });
@@ -183,22 +198,45 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
         try {
             const data = await request.file();
             if (!data) {
-                reply.status(400).send({ error: 'No file uploaded' });
+                reply.status(404).send({ error: 'No file uploaded' });
                 return;
             }
-            const buffer = await data.toBuffer();
-            const ext = path.extname(data.filename) || '.jpg';
-            const filename = `product_${productId}_${Date.now()}${ext}`;
-            const uploadsDir = path.resolve(__dirname, '..', '..', '..', 'uploads', 'products');
-            if (!fs.existsSync(uploadsDir)) {
-                fs.mkdirSync(uploadsDir, { recursive: true });
+            const mimeType = data.mimetype || data.type || '';
+            if (!ALLOWED_IMAGE_TYPES.includes(mimeType)) {
+                reply.status(400).send({ error: `Unsupported file type: ${mimeType}. Allowed: png, jpg, jpeg, webp` });
+                return;
             }
-            fs.writeFileSync(path.join(uploadsDir, filename), buffer);
-            const imageUrl = `/uploads/products/${filename}`;
-            return inventoryService.updateProductImage(productId, imageUrl);
+            const originalExt = path.extname(data.filename || '.jpg').toLowerCase();
+            const ext = ALLOWED_EXTENSIONS.includes(originalExt) ? originalExt : '.jpg';
+            const buffer = await data.toBuffer();
+            ensureUploadDir();
+            if (replaceExisting) {
+                const current = product as Record<string, unknown>;
+                removeOldImage(current.image_url as string | null);
+            }
+            const secureName = `${crypto.randomUUID()}${ext}`;
+            const filePath = path.join(PRODUCT_IMAGES_DIR, secureName);
+            fs.writeFileSync(filePath, buffer);
+            const imageUrl = `/uploads/products/${secureName}`;
+            const updated = inventoryService.updateProductImage(productId, imageUrl, filePath, imageUrl);
+            reply.status(replaceExisting ? 200 : 201).send(updated);
         } catch (error: any) {
             reply.status(400).send({ error: error.message });
         }
+    };
+
+    fastify.post('/inventory/products/:id/image', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.PRD_EDIT), auditAction('Inventory.UploadProductImage')]
+    }, async (request, reply) => {
+        const { id } = request.params as { id: string };
+        await handleImageUpload(request, reply, Number(id), false);
+    });
+
+    fastify.put('/inventory/products/:id/image', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.PRD_EDIT), auditAction('Inventory.ReplaceProductImage')]
+    }, async (request, reply) => {
+        const { id } = request.params as { id: string };
+        await handleImageUpload(request, reply, Number(id), true);
     });
 
     fastify.delete('/inventory/products/:id/image', {
@@ -212,13 +250,7 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
             return;
         }
         try {
-            const currentUrl = product.image_url as string | undefined;
-            if (currentUrl) {
-                const oldPath = path.resolve(__dirname, '..', '..', '..', currentUrl.replace(/^\//, ''));
-                if (fs.existsSync(oldPath)) {
-                    fs.unlinkSync(oldPath);
-                }
-            }
+            removeOldImage(product.image_url as string | undefined);
             return inventoryService.updateProductImage(productId, null);
         } catch (error: any) {
             reply.status(400).send({ error: error.message });

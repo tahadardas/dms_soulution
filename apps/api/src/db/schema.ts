@@ -46,7 +46,18 @@ export const TABLES = {
     purchaseInvoiceLines: 'purchase_invoice_lines',
     salesInvoices: 'sales_invoices',
     salesInvoiceLines: 'sales_invoice_lines',
-    managerApprovals: 'manager_approvals'
+    managerApprovals: 'manager_approvals',
+    restaurantAreas: 'restaurant_areas',
+    restaurantTables: 'restaurant_tables',
+    tableSessions: 'table_sessions',
+    tableSessionEvents: 'table_session_events',
+    kitchenStations: 'kitchen_stations',
+    kitchenTickets: 'kitchen_tickets',
+    kitchenTicketLines: 'kitchen_ticket_lines',
+    wasteEvents: 'waste_events',
+    discountRules: 'discount_rules',
+    coupons: 'coupons',
+    couponRedemptions: 'coupon_redemptions'
 } as const;
 
 export type TableName = (typeof TABLES)[keyof typeof TABLES];

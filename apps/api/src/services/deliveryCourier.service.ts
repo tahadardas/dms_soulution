@@ -94,6 +94,12 @@ export class DeliveryCourierService {
         return this.getCourierById(id);
     }
 
+    deleteCourier(id: number): void {
+        const current = this.getCourierById(id);
+        if (!current) throw new Error('المندوب غير موجود.');
+        this.db.prepare('DELETE FROM delivery_couriers WHERE id = ?').run(id);
+    }
+
     getCourierById(id: number) {
         const item = this.db.prepare('SELECT * FROM delivery_couriers WHERE id = ?').get(id) as any;
         if (!item) return null;

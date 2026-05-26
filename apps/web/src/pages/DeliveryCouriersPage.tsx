@@ -107,6 +107,19 @@ const DeliveryCouriersPage: React.FC = () => {
         }
     };
 
+    const handleDelete = async (courier: Courier) => {
+        if (!window.confirm(t('delivery.deleteConfirm', 'هل أنت متأكد من حذف مندوب التوصيل؟'))) return;
+        try {
+            await api(`/delivery-couriers/${courier.id}`, {
+                method: 'DELETE'
+            });
+            toast.success(t('delivery.deleteSuccess', 'تم حذف المندوب بنجاح.'));
+            loadData();
+        } catch (err: any) {
+            toast.error(err.message || t('delivery.deleteError', 'خطأ في حذف المندوب'));
+        }
+    };
+
     const handlePayCommission = async (courierId: number) => {
         if (!window.confirm(t('delivery.settleConfirm'))) return;
         try {
@@ -150,6 +163,9 @@ const DeliveryCouriersPage: React.FC = () => {
                 <div style={{ display: 'flex', gap: '8px' }}>
                     <Button variant="secondary" size="sm" onClick={() => handleOpenModal(row)}>
                         {t('common.edit')}
+                    </Button>
+                    <Button variant="danger" size="sm" onClick={() => handleDelete(row)}>
+                        {t('common.delete')}
                     </Button>
                 </div>
             )
@@ -287,6 +303,11 @@ const DeliveryCouriersPage: React.FC = () => {
                         label={t('delivery.phone')}
                         value={formData.phone}
                         onChange={e => setFormData(prev => ({ ...prev, phone: e.target.value }))}
+                    />
+                    <Input 
+                        label={t('delivery.notes', 'ملاحظات')}
+                        value={(formData as any).notes || ''}
+                        onChange={e => setFormData(prev => ({ ...prev, notes: e.target.value }))}
                     />
                     
                     <div style={{ display: 'flex', gap: '1rem' }}>

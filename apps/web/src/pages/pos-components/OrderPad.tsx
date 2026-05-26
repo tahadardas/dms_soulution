@@ -221,7 +221,11 @@ export const OrderPad = ({
                 )}
 
                 {products.map((product) => {
-                    const isOutOfStock = product.stock_quantity != null && product.stock_quantity <= 0;
+                    const isOutOfStock = product.stock_status === 'OUT_OF_STOCK' || (product.stock_quantity != null && product.stock_quantity <= 0);
+                    const isLowStock = !isOutOfStock && (
+                        product.min_stock_warning === true ||
+                        (product.stock_quantity != null && product.min_stock_level != null && product.stock_quantity <= product.min_stock_level)
+                    );
                     const isRecipe = product.type === 'RECIPE' || product.type === 'COMBO';
                     const imageUrl = getImageUrl(product);
                     const inCart = cartProductIds.has(product.id);
@@ -263,7 +267,12 @@ export const OrderPad = ({
                             )}
                             {isOutOfStock && (
                                 <span className="pos-product-tile__badge" style={{ background: 'var(--pos-danger-light)', color: 'var(--pos-danger)' }}>
-                                    {t('inventory.outOfStock', 'Out of Stock')}
+                                    {t('inventory.outOfStock', 'غير متوفر')}
+                                </span>
+                            )}
+                            {isLowStock && (
+                                <span className="pos-product-tile__badge" style={{ background: 'var(--pos-warning-light)', color: 'var(--pos-warning)' }}>
+                                    {t('inventory.lowStockBadge', 'مخزون منخفض')}
                                 </span>
                             )}
                             {inCart && (

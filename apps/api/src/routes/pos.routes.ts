@@ -1,5 +1,6 @@
 import { FastifyInstance } from 'fastify';
 import z from 'zod';
+import { CreatePOSOrderSchema } from '@dms/shared';
 import { POSService } from '../services/pos.service';
 import { getDB } from '../database';
 import { authenticate } from '../middleware/auth';
@@ -28,7 +29,7 @@ const OpenSessionBodySchema = z.object({
     branchId: nullableNumberSchema,
     openingCash: z.coerce.number().min(0).default(0),
     stationId: optionalTextSchema
-}).passthrough();
+}).strict();
 
 const CloseSessionBodySchema = z.object({
     sessionId: idSchema,
@@ -37,19 +38,7 @@ const CloseSessionBodySchema = z.object({
     managerUsername: optionalTextSchema,
     managerPassword: optionalTextSchema,
     reason: optionalTextSchema
-}).passthrough();
-
-const PosOrderBodySchema = z.object({
-    userId: optionalNumberSchema,
-    sessionId: idSchema,
-    items: z.array(z.object({
-        productId: z.coerce.number().int().positive(),
-        quantity: z.coerce.number().positive(),
-        note: optionalTextSchema,
-        unitPrice: optionalNumberSchema
-    }).passthrough()).min(1),
-    notes: z.array(z.string()).optional()
-}).passthrough();
+}).strict();
 
 const ReturnBodySchema = z.object({
     userId: optionalNumberSchema,
@@ -58,11 +47,11 @@ const ReturnBodySchema = z.object({
     items: z.array(z.object({
         orderLineId: z.coerce.number().int().positive(),
         quantity: z.coerce.number().positive()
-    }).passthrough()).min(1),
+    }).strict()).min(1),
     managerUsername: optionalTextSchema,
     managerPassword: optionalTextSchema,
     sessionId: optionalTextSchema
-}).passthrough();
+}).strict();
 
 const CashMovementBodySchema = z.object({
     sessionId: idSchema,
@@ -71,29 +60,48 @@ const CashMovementBodySchema = z.object({
     method: z.string().optional().default('CASH'),
     managerUsername: optionalTextSchema,
     managerPassword: optionalTextSchema
-}).passthrough();
+}).strict();
 
 const DeliveryCollectionBodySchema = z.object({
     amount: z.coerce.number().positive(),
     paymentMethod: z.string().optional().default('CASH'),
     notes: optionalTextSchema,
     sessionId: optionalTextSchema
-}).passthrough();
+}).strict();
 
 const ManagerActionBodySchema = z.object({
     reason: optionalTextSchema,
     managerUsername: optionalTextSchema,
     managerPassword: optionalTextSchema
-}).passthrough();
+}).strict();
+
+const SplitOrderBodySchema = z.object({
+    lines: z.array(z.object({
+        orderLineId: z.coerce.number().int().positive(),
+        quantity: z.coerce.number().positive()
+    }).strict()).min(1),
+    reason: optionalTextSchema
+}).strict();
+
+const MergeOrdersBodySchema = z.object({
+    targetOrderId: z.string().min(1),
+    sourceOrderIds: z.array(z.string().min(1)).min(1),
+    reason: optionalTextSchema
+}).strict();
+
+const TransferOrderTableBodySchema = z.object({
+    tableId: z.coerce.number().int().positive(),
+    notes: optionalTextSchema
+}).strict();
 
 const LineNoteBodySchema = z.object({
     note: z.string().optional().nullable()
-}).passthrough();
+}).strict();
 
 const PrintOrderBodySchema = z.object({
     types: z.array(z.enum(['RECEIPT', 'KOT'])).optional(),
     processNow: z.coerce.boolean().optional()
-}).passthrough();
+}).strict();
 
 export async function posRoutes(fastify: FastifyInstance) {
     const db = getDB();
@@ -177,9 +185,13 @@ export async function posRoutes(fastify: FastifyInstance) {
     fastify.post('/pos/orders', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SALE), auditAction('POS.CreateOrder')]
     }, async (request, reply) => {
-        const body = parseBody(PosOrderBodySchema, request.body, reply);
+        const body = parseBody(CreatePOSOrderSchema, request.body, reply);
         if (!body) return;
-        const userId = (request as any).user?.userId || body.userId;
+        const userId = (request as any).user?.userId;
+        if (!userId) {
+            reply.status(401).send({ message: 'غير مصرح بتنفيذ العملية.' });
+            return;
+        }
         try {
             const result = await service.submitOrder({
                 ...body,
@@ -192,6 +204,50 @@ export async function posRoutes(fastify: FastifyInstance) {
                 details: { orderId: result.orderId, orderNumber: result.orderNumber, total: result.totalAmount }
             });
             return result;
+        } catch (err: any) {
+            reply.status(400).send({ error: err.message });
+        }
+    });
+
+    fastify.post('/pos/orders/:orderId/split', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_ORDER_SPLIT), auditAction('POS.SplitOrder')]
+    }, async (request, reply) => {
+        const { orderId } = request.params as { orderId: string };
+        const body = parseBody(SplitOrderBodySchema, request.body, reply);
+        if (!body) return;
+        const userId = (request as any).user?.userId;
+        if (!userId) return reply.status(401).send({ error: 'غير مصرح بتنفيذ العملية.' });
+        try {
+            return service.splitOrder({ orderId, lines: body.lines, reason: body.reason }, userId);
+        } catch (err: any) {
+            reply.status(400).send({ error: err.message });
+        }
+    });
+
+    fastify.post('/pos/orders/merge', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_ORDER_MERGE), auditAction('POS.MergeOrders')]
+    }, async (request, reply) => {
+        const body = parseBody(MergeOrdersBodySchema, request.body, reply);
+        if (!body) return;
+        const userId = (request as any).user?.userId;
+        if (!userId) return reply.status(401).send({ error: 'غير مصرح بتنفيذ العملية.' });
+        try {
+            return service.mergeOrders(body, userId);
+        } catch (err: any) {
+            reply.status(400).send({ error: err.message });
+        }
+    });
+
+    fastify.post('/pos/orders/:orderId/transfer-table', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_ORDER_TRANSFER_TABLE), auditAction('POS.TransferOrderTable')]
+    }, async (request, reply) => {
+        const { orderId } = request.params as { orderId: string };
+        const body = parseBody(TransferOrderTableBodySchema, request.body, reply);
+        if (!body) return;
+        const userId = (request as any).user?.userId;
+        if (!userId) return reply.status(401).send({ error: 'غير مصرح بتنفيذ العملية.' });
+        try {
+            return service.transferOrderTable(orderId, body.tableId, userId, body.notes);
         } catch (err: any) {
             reply.status(400).send({ error: err.message });
         }

@@ -7,6 +7,11 @@ import { PrintingService } from './printingService';
 import { PolicyService } from './policy.service';
 import { DeliveryCourierService } from './deliveryCourier.service';
 import { DocumentService, DocumentStatus } from './documentService';
+import { KDSService } from './kds.service';
+import { RealtimeService } from './realtime.service';
+import { TableService } from './table.service';
+import { DiscountService } from './discount.service';
+import { PERMISSIONS } from '../config/permissions';
 
 interface OpenSessionDTO {
     userId: number;
@@ -30,6 +35,7 @@ interface CreateOrderDTO {
     customerId?: number;
     items: { productId: number; quantity: number; note?: string }[];
     notes?: string[];
+    tableId?: number;
     tableNumber?: string;
     orderType?: 'DINE_IN' | 'TAKEAWAY' | 'DELIVERY';
     paymentMode?: 'PAY_NOW' | 'PAY_LATER';
@@ -53,6 +59,21 @@ interface CreateOrderDTO {
     managerUsername?: string;
     managerPassword?: string;
     discountReason?: string;
+    couponCode?: string;
+    clientOrderUuid?: string;
+    clientSubmittedAt?: string;
+}
+
+interface SplitOrderDTO {
+    orderId: string;
+    lines: { orderLineId: number; quantity: number }[];
+    reason?: string;
+}
+
+interface MergeOrdersDTO {
+    targetOrderId: string;
+    sourceOrderIds: string[];
+    reason?: string;
 }
 
 interface CreateReturnDTO {
@@ -102,6 +123,25 @@ type PreparedReturn = {
 
 type PaymentMethod = 'CASH' | 'CARD' | 'TRANSFER' | 'CREDIT';
 type DeliveryAccountingPolicy = 'RECOGNIZE_ON_ORDER' | 'RECOGNIZE_ON_COLLECTION' | 'RECOGNIZE_ON_DELIVERY';
+type POSProductStockStatus = 'IN_STOCK' | 'LOW_STOCK' | 'OUT_OF_STOCK';
+
+type POSProductDTO = {
+    id: number;
+    name: string;
+    sku: string;
+    price: number;
+    description?: string | null;
+    image_url?: string | null;
+    thumbnail_url?: string | null;
+    category_id?: number | null;
+    category_name?: string | null;
+    is_active: number;
+    type?: string | null;
+    stock_quantity: number;
+    min_stock_level?: number | null;
+    stock_status: POSProductStockStatus;
+    min_stock_warning: boolean;
+};
 
 export class POSService {
     private inventoryService: InventoryService;
@@ -111,6 +151,8 @@ export class POSService {
     private policyService: PolicyService;
     private deliveryCourierService: DeliveryCourierService;
     private documentService: DocumentService;
+    private kdsService: KDSService;
+    private discountService: DiscountService;
 
     constructor(private db: Database) {
         this.inventoryService = new InventoryService(db);
@@ -120,6 +162,230 @@ export class POSService {
         this.policyService = new PolicyService(db);
         this.deliveryCourierService = new DeliveryCourierService(db);
         this.documentService = new DocumentService(db);
+        this.kdsService = new KDSService(db);
+        this.discountService = new DiscountService(db);
+    }
+
+    private trimmedText(value?: string | null): string {
+        return String(value || '').trim();
+    }
+
+    private validateCreateOrderContract(data: CreateOrderDTO): void {
+        const orderType = data.orderType || 'DINE_IN';
+        const paymentMode = data.paymentMode || 'PAY_NOW';
+        const paymentMethod = data.paymentMethod || 'CASH';
+
+        if (!['DINE_IN', 'TAKEAWAY', 'DELIVERY'].includes(orderType)) {
+            throw new Error('نوع الطلب غير صحيح.');
+        }
+        if (!['PAY_NOW', 'PAY_LATER'].includes(paymentMode)) {
+            throw new Error('طريقة السداد غير صحيحة.');
+        }
+        if (!['CASH', 'CARD', 'TRANSFER', 'CREDIT'].includes(paymentMethod)) {
+            throw new Error('وسيلة الدفع غير صحيحة.');
+        }
+        if (paymentMethod === 'CREDIT' && !data.customerId) {
+            throw new Error('اختيار العميل مطلوب عند البيع على الحساب.');
+        }
+        if (Number(data.discountAmount || 0) < 0) {
+            throw new Error('قيمة الخصم لا يمكن أن تكون سالبة.');
+        }
+        if (Number(data.serviceCharge || 0) < 0) {
+            throw new Error('رسم الخدمة لا يمكن أن يكون سالباً.');
+        }
+        if (Number(data.tipsAmount || 0) < 0) {
+            throw new Error('قيمة الإكرامية لا يمكن أن تكون سالبة.');
+        }
+
+        const posSettings = this.settingsService.getSettings('pos') || {};
+        if (data.orderType === 'DINE_IN' && posSettings.tablesEnabled !== false && !data.tableId && !this.trimmedText(data.tableNumber)) {
+            throw new Error('رقم الطاولة مطلوب لطلبات الصالة.');
+        }
+
+        if (orderType === 'DELIVERY') {
+            if (!this.trimmedText(data.deliveryAddress)) {
+                throw new Error('عنوان التوصيل مطلوب لطلبات التوصيل.');
+            }
+            if (!this.trimmedText(data.deliveryPhone)) {
+                throw new Error('رقم هاتف التوصيل مطلوب لطلبات التوصيل.');
+            }
+            if (!data.deliveryCourierId && !this.trimmedText(data.deliveryPersonName)) {
+                throw new Error('اسم مندوب التوصيل أو اختياره من القائمة مطلوب.');
+            }
+        }
+    }
+
+    private toPOSProductDTO(row: any): POSProductDTO {
+        const stockQuantity = Number(row.stock_quantity || 0);
+        const minStockLevel = row.min_stock_level === null || row.min_stock_level === undefined
+            ? null
+            : Number(row.min_stock_level);
+        const minStockWarning = minStockLevel !== null && stockQuantity <= minStockLevel;
+        const stockStatus: POSProductStockStatus = stockQuantity <= 0
+            ? 'OUT_OF_STOCK'
+            : minStockWarning
+                ? 'LOW_STOCK'
+                : 'IN_STOCK';
+
+        return {
+            id: Number(row.id),
+            name: row.name,
+            sku: row.sku,
+            price: Number(row.price || 0),
+            description: row.description ?? null,
+            image_url: row.image_url ?? null,
+            thumbnail_url: row.thumbnail_url ?? null,
+            category_id: row.category_id ?? null,
+            category_name: row.category_name ?? null,
+            is_active: Number(row.is_active ?? 1),
+            type: row.type ?? null,
+            stock_quantity: stockQuantity,
+            min_stock_level: minStockLevel,
+            stock_status: stockStatus,
+            min_stock_warning: minStockWarning
+        };
+    }
+
+    private getManagedTableByNumber(tableNumber?: string | null): any {
+        const normalized = this.trimmedText(tableNumber);
+        if (!normalized) return null;
+        return this.db.prepare(`
+            SELECT *
+            FROM restaurant_tables
+            WHERE table_number = ?
+              AND is_active = 1
+            ORDER BY area_id IS NULL, area_id, id
+            LIMIT 1
+        `).get(normalized);
+    }
+
+    private getManagedTableById(tableId?: number | null): any {
+        if (!tableId) return null;
+        return this.db.prepare(`
+            SELECT *
+            FROM restaurant_tables
+            WHERE id = ?
+              AND is_active = 1
+            LIMIT 1
+        `).get(tableId);
+    }
+
+    private getManagedTable(tableId?: number | null, tableNumber?: string | null): any {
+        return this.getManagedTableById(tableId) || this.getManagedTableByNumber(tableNumber);
+    }
+
+    private recordTableSessionEvent(input: {
+        tableSessionId: string;
+        eventType: 'OPEN' | 'CLOSE' | 'TRANSFER' | 'MERGE' | 'SPLIT' | 'CLEANING' | 'RESERVE';
+        oldTableId?: number | null;
+        newTableId?: number | null;
+        orderId?: string | null;
+        userId?: number | null;
+        notes?: string | null;
+    }): void {
+        this.db.prepare(`
+            INSERT INTO table_session_events (
+                table_session_id, event_type, old_table_id, new_table_id, order_id, user_id, notes
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        `).run(
+            input.tableSessionId,
+            input.eventType,
+            input.oldTableId || null,
+            input.newTableId || null,
+            input.orderId || null,
+            input.userId || null,
+            input.notes || null
+        );
+    }
+
+    private attachOrderToManagedTable(orderId: string, tableId: number | undefined | null, tableNumber: string | undefined | null, userId: number): void {
+        const table = this.getManagedTable(tableId, tableNumber);
+        if (!table) return;
+        this.db.prepare('UPDATE orders SET table_number = ? WHERE id = ?').run(table.table_number, orderId);
+        if (table.status === 'DISABLED') {
+            throw new Error('لا يمكن ربط الطلب بطاولة معطلة.');
+        }
+
+        const openSession = this.db.prepare(`
+            SELECT *
+            FROM table_sessions
+            WHERE table_id = ? AND status = 'OPEN'
+        `).get(table.id) as any;
+
+        if (openSession) {
+            if (openSession.order_id && openSession.order_id !== orderId) {
+                throw new Error('الطاولة مشغولة بطلب آخر.');
+            }
+            this.db.prepare('UPDATE table_sessions SET order_id = ? WHERE id = ?').run(orderId, openSession.id);
+            this.recordTableSessionEvent({
+                tableSessionId: openSession.id,
+                eventType: 'OPEN',
+                newTableId: table.id,
+                orderId,
+                userId,
+                notes: 'ربط طلب POS بجلسة طاولة مفتوحة'
+            });
+        } else {
+            if (table.status === 'OCCUPIED') {
+                throw new Error('الطاولة مشغولة ولا توجد جلسة مفتوحة صالحة لها.');
+            }
+            const tableSessionId = randomUUID();
+            this.db.prepare(`
+                INSERT INTO table_sessions (id, table_id, order_id, status, opened_by)
+                VALUES (?, ?, ?, 'OPEN', ?)
+            `).run(tableSessionId, table.id, orderId, userId || null);
+            this.recordTableSessionEvent({
+                tableSessionId,
+                eventType: 'OPEN',
+                newTableId: table.id,
+                orderId,
+                userId,
+                notes: 'فتح جلسة طاولة من طلب POS'
+            });
+        }
+
+        this.db.prepare(`
+            UPDATE restaurant_tables
+            SET status = 'OCCUPIED', updated_at = datetime('now')
+            WHERE id = ?
+        `).run(table.id);
+    }
+
+    private autoFreeTableAfterPaymentEnabled(): boolean {
+        const posSettings = this.settingsService.getSettings('pos') || {};
+        return posSettings.autoFreeTableAfterPayment === true;
+    }
+
+    private releaseManagedTableForOrder(orderId: string, userId: number, notes: string): void {
+        const session = this.db.prepare(`
+            SELECT *
+            FROM table_sessions
+            WHERE order_id = ? AND status = 'OPEN'
+            ORDER BY opened_at DESC
+            LIMIT 1
+        `).get(orderId) as any;
+        if (!session) return;
+
+        this.db.prepare(`
+            UPDATE table_sessions
+            SET status = 'CLOSED', closed_by = ?, closed_at = datetime('now'),
+                notes = COALESCE(?, notes)
+            WHERE id = ? AND status = 'OPEN'
+        `).run(userId || null, notes || null, session.id);
+        this.db.prepare(`
+            UPDATE restaurant_tables
+            SET status = 'FREE', updated_at = datetime('now')
+            WHERE id = ?
+        `).run(session.table_id);
+        this.recordTableSessionEvent({
+            tableSessionId: session.id,
+            eventType: 'CLOSE',
+            oldTableId: session.table_id,
+            orderId,
+            userId,
+            notes
+        });
     }
 
     private syncPosOrderDocument(input: {
@@ -593,6 +859,21 @@ export class POSService {
         return Number(row?.total || 0);
     }
 
+    private recalculateOrderTotal(orderId: string): number {
+        const order = this.db.prepare(`
+            SELECT discount_amount, service_charge, tips_amount
+            FROM orders
+            WHERE id = ?
+        `).get(orderId) as { discount_amount?: number; service_charge?: number; tips_amount?: number } | undefined;
+        if (!order) throw new Error('الطلب غير موجود.');
+        const subtotal = this.getOrderSubtotal(orderId);
+        const discountAmount = Math.min(Number(order.discount_amount || 0), subtotal);
+        const total = subtotal - discountAmount + Number(order.service_charge || 0) + Number(order.tips_amount || 0);
+        this.db.prepare('UPDATE orders SET discount_amount = ?, total_amount = ? WHERE id = ?')
+            .run(discountAmount, total, orderId);
+        return total;
+    }
+
     private hasSalesRevenueRecognition(orderId: string, salesAccountId: number) {
         const row = this.db.prepare(`
             SELECT 1
@@ -711,23 +992,44 @@ export class POSService {
 
     createOrder(data: CreateOrderDTO, userId: number) {
         if (!data.items || data.items.length === 0) {
-            throw new Error('Order must include at least one item');
+            throw new Error('يجب إضافة صنف واحد على الأقل إلى الطلب.');
+        }
+        this.validateCreateOrderContract(data);
+
+        // Idempotency check: if clientOrderUuid is provided and order exists, return it
+        if (data.clientOrderUuid) {
+            const existing = this.db.prepare('SELECT id, order_number, total_amount FROM orders WHERE client_order_uuid = ?').get(data.clientOrderUuid) as { id: string; order_number: string; total_amount: number } | undefined;
+            if (existing) {
+                return {
+                    orderId: existing.id,
+                    orderNumber: existing.order_number,
+                    totalAmount: existing.total_amount,
+                    subtotalAmount: existing.total_amount,
+                    discountAmount: 0,
+                    discountClamped: false,
+                    warnings: [],
+                    orderType: data.orderType || 'DINE_IN',
+                    paymentStatus: 'PAID',
+                    deliveryStatus: null,
+                    idempotent: true
+                };
+            }
         }
 
         const session = this.db.prepare("SELECT id, branch_id, status FROM pos_sessions WHERE id = ?")
             .get(data.sessionId) as { id: string; branch_id?: number | null; status: string } | undefined;
         if (!session) {
-            throw new Error('Session not found');
+            throw new Error('جلسة البيع غير موجودة.');
         }
         if (session.status !== 'OPEN') {
-            throw new Error('Session is not active or already closed');
+            throw new Error('جلسة البيع غير مفتوحة أو تم إغلاقها.');
         }
         if (session.branch_id === null || session.branch_id === undefined) {
-            throw new Error('Session branch is required to generate an order number.');
+            throw new Error('فرع جلسة البيع مطلوب لإنشاء رقم الطلب.');
         }
         const branchId = Number(session.branch_id);
         if (!Number.isInteger(branchId) || branchId <= 0) {
-            throw new Error('Session branch is invalid.');
+            throw new Error('فرع جلسة البيع غير صحيح.');
         }
 
         // --- Policy Validation ---
@@ -748,6 +1050,7 @@ export class POSService {
 
             let totalAmount = 0;
             let totalCogs = 0;
+            const warnings: string[] = [];
             const productStmt = this.db.prepare('SELECT id, price, cost, type FROM products WHERE id = ?');
             const inventorySettings = this.settingsService.getSettings('inventory') || {};
             const autoDeduct = inventorySettings.autoDeductStockOnSale !== false;
@@ -760,18 +1063,18 @@ export class POSService {
             const shouldDeductInventoryNow = !isDeliveryPending || recognizePendingDeliveryOnOrder;
             const paymentMethod = (isDeliveryPending ? 'CASH' : (data.paymentMethod || 'CASH')) as PaymentMethod;
             if (!['CASH', 'CARD', 'TRANSFER', 'CREDIT'].includes(paymentMethod)) {
-                throw new Error('Unsupported payment method.');
+                throw new Error('وسيلة الدفع غير مدعومة.');
             }
 
             // For Credit payments, we MUST have a customer and they MUST have a receivable account
             let customerAccountId: number | null = null;
             if (paymentMethod === 'CREDIT') {
                 if (!data.customerId) {
-                    throw new Error('Customer is required for credit payments.');
+                    throw new Error('اختيار العميل مطلوب عند البيع على الحساب.');
                 }
                 const customer = this.db.prepare('SELECT receivable_account_id FROM customers WHERE id = ?').get(data.customerId) as { receivable_account_id: number } | undefined;
                 if (!customer?.receivable_account_id) {
-                    throw new Error('Selected customer does not have a linked accounting account.');
+                    throw new Error('العميل المحدد غير مرتبط بحساب ذمم محاسبي.');
                 }
                 customerAccountId = customer.receivable_account_id;
             }
@@ -809,9 +1112,10 @@ export class POSService {
                     delivery_courier_id, delivery_courier_name, delivery_courier_phone, 
                     delivery_courier_one_time, delivery_commission_amount, 
                     delivery_commission_type, delivery_commission_status,
-                    source_document_type, source_document_id
+                    source_document_type, source_document_id,
+                    client_order_uuid, client_submitted_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `).run(
                 orderId, data.sessionId, data.customerId || null, branchId, orderNumber, 
                 orderStatus, 0, data.tableNumber || null, paymentMethod, orderType, 
@@ -826,7 +1130,9 @@ export class POSService {
                 deliveryCommissionType,
                 deliveryCommissionStatus,
                 data.sourceDocumentType || null,
-                data.sourceDocumentId || null
+                data.sourceDocumentId || null,
+                data.clientOrderUuid || null,
+                data.clientSubmittedAt || null
             );
 
             const insertLine = this.db.prepare(`
@@ -836,11 +1142,11 @@ export class POSService {
 
             for (const item of data.items) {
                 if (item.quantity <= 0) {
-                    throw new Error('Item quantity must be greater than zero');
+                    throw new Error('كمية الصنف يجب أن تكون أكبر من صفر.');
                 }
                 const product = productStmt.get(item.productId) as { id: number; price: number; cost: number; type: string } | undefined;
                 if (!product) {
-                    throw new Error(`Product ${item.productId} not found`);
+                    throw new Error(`الصنف رقم ${item.productId} غير موجود.`);
                 }
                 const unitPrice = product.price || 0;
                 const lineTotal = unitPrice * item.quantity;
@@ -874,7 +1180,10 @@ export class POSService {
                 } else {
                     actualDiscount = data.discountAmount;
                 }
-                if (actualDiscount > totalAmount) actualDiscount = totalAmount;
+                if (actualDiscount > totalAmount) {
+                    actualDiscount = totalAmount;
+                    warnings.push('تم تخفيض الخصم إلى قيمة إجمالي الأصناف قبل الإضافات.');
+                }
             }
 
             const serviceCharge = Number(data.serviceCharge || 0);
@@ -916,6 +1225,10 @@ export class POSService {
                 for (const note of data.notes) {
                     insertNote.run(orderId, note, userId);
                 }
+            }
+
+            if (orderType === 'DINE_IN' && (data.tableId || data.tableNumber)) {
+                this.attachOrderToManagedTable(orderId, data.tableId, data.tableNumber, userId);
             }
 
             // 3. Accounting Entry — skip cash debit for pending delivery
@@ -1023,8 +1336,24 @@ export class POSService {
                 });
             }
 
+            this.kdsService.createTicketsForOrder(orderId);
 
-            return { orderId, orderNumber, totalAmount, orderType, paymentStatus, deliveryStatus };
+            if (orderType === 'DINE_IN' && paymentStatus === 'PAID' && this.autoFreeTableAfterPaymentEnabled()) {
+                this.releaseManagedTableForOrder(orderId, userId, 'تحرير تلقائي للطاولة بعد الدفع');
+            }
+
+            return {
+                orderId,
+                orderNumber,
+                totalAmount: finalAmount,
+                subtotalAmount: totalAmount,
+                discountAmount: actualDiscount,
+                discountClamped: warnings.length > 0,
+                warnings,
+                orderType,
+                paymentStatus,
+                deliveryStatus
+            };
         });
 
         const result = txn();
@@ -1036,6 +1365,7 @@ export class POSService {
             entityId: result.orderId,
             newValue: result
         });
+        RealtimeService.emit('order.created', { orderId: result.orderId, orderNumber: result.orderNumber });
 
         // Removed automatic printing on order save - printing should be explicit via print endpoint
         // if (data.printNow) {
@@ -1054,6 +1384,14 @@ export class POSService {
             totalRaw += (p?.price || 0) * item.quantity;
         }
 
+        const couponValidation = data.couponCode
+            ? this.discountService.validateCouponForOrder(data.couponCode, totalRaw, data.customerId ?? null)
+            : null;
+        if (couponValidation) {
+            data.discountAmount = couponValidation.discountAmount;
+            data.discountType = 'FIXED';
+        }
+
         let actualDiscount = 0;
         if (data.discountAmount) {
             if (data.discountType === 'PERCENTAGE') {
@@ -1061,6 +1399,9 @@ export class POSService {
             } else {
                 actualDiscount = data.discountAmount;
             }
+        }
+        if (actualDiscount > totalRaw) {
+            actualDiscount = totalRaw;
         }
         
         const discPercent = totalRaw > 0 ? (actualDiscount / totalRaw) * 100 : 0;
@@ -1073,6 +1414,18 @@ export class POSService {
             userId,
             reason: data.discountReason
         });
+        if (couponValidation?.requiresManagerApproval) {
+            await this.policyService.requireManagerApproval(
+                data.managerUsername,
+                data.managerPassword,
+                'POS_COUPON_APPROVAL',
+                'COUPON',
+                String(couponValidation.couponId),
+                userId,
+                data.discountReason || 'تطبيق كوبون يتطلب موافقة مدير',
+                PERMISSIONS.POS_DISCOUNT_APPROVE
+            );
+        }
 
         // Now run the transaction
         const result = this.createOrder(data, userId);
@@ -1080,6 +1433,14 @@ export class POSService {
         if (approvedBy) {
             this.db.prepare('UPDATE orders SET discount_approved_by = ?, discount_reason = ? WHERE id = ?')
                 .run(approvedBy, data.discountReason || null, result.orderId);
+        }
+        if (couponValidation) {
+            const txn = this.db.transaction(() => {
+                this.discountService.redeemCoupon(couponValidation.couponId, result.orderId, data.customerId ?? null, userId);
+                this.db.prepare('UPDATE orders SET coupon_id = ?, coupon_code = ? WHERE id = ?')
+                    .run(couponValidation.couponId, couponValidation.code, result.orderId);
+            });
+            txn();
         }
 
         return result;
@@ -1275,6 +1636,21 @@ export class POSService {
         const offset = (page - 1) * pageSize;
         const clauses: string[] = ['p.is_active = 1'];
         const params: any[] = [];
+        const stockJoin = `
+            LEFT JOIN (
+                SELECT product_id, SUM(quantity_on_hand) as stock_quantity
+                FROM inventory_stock
+                GROUP BY product_id
+            ) stock ON stock.product_id = p.id
+        `;
+        const selectPOSProductColumns = `
+            SELECT p.id, p.name, p.sku, p.type, p.description, p.price,
+                   p.category_id, p.is_active, p.min_stock_level,
+                   p.image_url, p.thumbnail_url,
+                   c.name as category_name,
+                   COALESCE(stock.stock_quantity, p.stock_quantity, 0) as stock_quantity
+            FROM products p
+        `;
 
         if (categoryId) {
             clauses.push('p.category_id = ?');
@@ -1295,26 +1671,39 @@ export class POSService {
             const countRow = this.db.prepare(`
                 SELECT COUNT(*) as count
                 FROM products p
-                JOIN products_fts fts ON p.id = fts.rowid
+                JOIN products_fts ON p.id = products_fts.rowid
                 WHERE ${clauses.join(' AND ')}
             `).get(...params) as { count: number };
 
             const items = this.db.prepare(`
-                SELECT p.*
-                FROM products p
-                JOIN products_fts fts ON p.id = fts.rowid
+                ${selectPOSProductColumns}
+                JOIN products_fts ON p.id = products_fts.rowid
+                LEFT JOIN categories c ON c.id = p.category_id
+                ${stockJoin}
                 WHERE ${clauses.join(' AND ')}
+                ORDER BY p.name
                 LIMIT ? OFFSET ?
-            `).all(...params, pageSize, offset);
+            `).all(...params, pageSize, offset) as any[];
 
-            return { items, total: countRow.count || 0, page, pageSize };
+            return {
+                items: items.map(row => this.toPOSProductDTO(row)),
+                total: countRow.count || 0,
+                page,
+                pageSize
+            };
         }
 
         const whereClause = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
         const countRow = this.db.prepare(`SELECT COUNT(*) as count FROM products p ${whereClause}`).get(...params) as { count: number };
-        const items = this.db.prepare(`SELECT p.* FROM products p ${whereClause} ORDER BY p.name LIMIT ? OFFSET ?`)
-            .all(...params, pageSize, offset);
-        return { items, total: countRow.count || 0, page, pageSize };
+        const items = this.db.prepare(`
+            ${selectPOSProductColumns}
+            LEFT JOIN categories c ON c.id = p.category_id
+            ${stockJoin}
+            ${whereClause}
+            ORDER BY p.name
+            LIMIT ? OFFSET ?
+        `).all(...params, pageSize, offset) as any[];
+        return { items: items.map(row => this.toPOSProductDTO(row)), total: countRow.count || 0, page, pageSize };
     }
 
     private buildOrderPrintPayload(orderId: string) {
@@ -1363,6 +1752,12 @@ export class POSService {
             ? 'طلب ديلفري — غير مدفوع\nيتم التحصيل عند التسليم'
             : '';
 
+        const discountAmount = Number(order.discount_amount || 0);
+        const serviceCharge = Number(order.service_charge || 0);
+        const tipsAmount = Number(order.tips_amount || 0);
+        const totalAmount = Number(order.total_amount || 0);
+        const subtotalBeforeDiscount = totalAmount + discountAmount;
+
         return {
             payload: {
                 restaurant_name: restaurantName,
@@ -1379,10 +1774,12 @@ export class POSService {
                 delivery_address: order.delivery_address || '',
                 items: itemsText,
                 notes: notesText,
-                subtotal: order.total_amount.toFixed(2),
-                discount: '0.00',
+                subtotal: subtotalBeforeDiscount.toFixed(2),
+                discount: discountAmount.toFixed(2),
+                service_charge: serviceCharge.toFixed(2),
+                tips: tipsAmount.toFixed(2),
                 tax: '0.00',
-                total: order.total_amount.toFixed(2),
+                total: totalAmount.toFixed(2),
                 payment_notice: paymentNotice,
                 footer_message: 'شكراً لزيارتكم'
             },
@@ -1775,6 +2172,154 @@ export class POSService {
         return result;
     }
 
+    splitOrder(data: SplitOrderDTO, userId: number) {
+        if (!data.lines?.length) throw new Error('يجب اختيار سطر واحد على الأقل لتقسيم الفاتورة.');
+        const txn = this.db.transaction(() => {
+            const order = this.db.prepare('SELECT * FROM orders WHERE id = ?').get(data.orderId) as any;
+            if (!order) throw new Error('الطلب غير موجود.');
+            if (order.payment_status === 'PAID') throw new Error('لا يمكن تقسيم فاتورة مدفوعة بالكامل.');
+            if (order.status === 'VOID' || order.status === 'RETURNED') throw new Error('حالة الطلب لا تسمح بالتقسيم.');
+
+            const newOrderId = randomUUID();
+            const newOrderNumber = this.nextOrderNumber(order.branch_id);
+            this.db.prepare(`
+                INSERT INTO orders (
+                    id, session_id, customer_id, branch_id, order_number, status, total_amount,
+                    table_number, payment_method, order_type, payment_status, delivery_status,
+                    split_from_order_id
+                )
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
+            `).run(
+                newOrderId,
+                order.session_id,
+                order.customer_id || null,
+                order.branch_id || null,
+                newOrderNumber,
+                order.status,
+                order.table_number || null,
+                order.payment_method || 'CASH',
+                order.order_type || 'DINE_IN',
+                order.payment_status || 'UNPAID',
+                order.delivery_status || null,
+                data.orderId
+            );
+
+            const selected = new Set<number>();
+            for (const item of data.lines) {
+                const lineId = Number(item.orderLineId);
+                const quantity = Number(item.quantity);
+                if (!lineId || quantity <= 0) throw new Error('كمية التقسيم يجب أن تكون أكبر من صفر.');
+                if (selected.has(lineId)) throw new Error('لا يمكن تكرار نفس السطر في عملية التقسيم.');
+                selected.add(lineId);
+
+                const line = this.db.prepare('SELECT * FROM order_lines WHERE id = ? AND order_id = ?').get(lineId, data.orderId) as any;
+                if (!line) throw new Error('سطر الطلب غير موجود.');
+                if (quantity - Number(line.quantity) > 0.000001) throw new Error('كمية التقسيم أكبر من كمية السطر.');
+
+                const unitPrice = Number(line.unit_price || 0);
+                if (Math.abs(quantity - Number(line.quantity)) < 0.000001) {
+                    this.db.prepare('UPDATE order_lines SET order_id = ? WHERE id = ?').run(newOrderId, lineId);
+                } else {
+                    const remaining = Number(line.quantity) - quantity;
+                    this.db.prepare('UPDATE order_lines SET quantity = ?, total_price = ? WHERE id = ?')
+                        .run(remaining, remaining * unitPrice, lineId);
+                    this.db.prepare(`
+                        INSERT INTO order_lines (order_id, product_id, quantity, unit_price, cost_at_time, total_price, notes)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                    `).run(
+                        newOrderId,
+                        line.product_id,
+                        quantity,
+                        unitPrice,
+                        Number(line.cost_at_time || 0),
+                        quantity * unitPrice,
+                        line.notes || null
+                    );
+                }
+            }
+
+            this.recalculateOrderTotal(data.orderId);
+            this.recalculateOrderTotal(newOrderId);
+            this.policyService.writeAuditLog({
+                userId,
+                action: 'POS.ORDER_SPLIT',
+                entityType: 'ORDER',
+                entityId: data.orderId,
+                reason: data.reason,
+                newValue: { splitOrderId: newOrderId, lines: data.lines }
+            });
+            RealtimeService.emit('order.updated', { orderId: data.orderId, operation: 'split', splitOrderId: newOrderId });
+            return { orderId: newOrderId, orderNumber: newOrderNumber };
+        });
+        return txn();
+    }
+
+    mergeOrders(data: MergeOrdersDTO, userId: number) {
+        if (!data.targetOrderId || !data.sourceOrderIds?.length) throw new Error('يجب تحديد الطلبات المراد دمجها.');
+        const txn = this.db.transaction(() => {
+            const target = this.db.prepare('SELECT * FROM orders WHERE id = ?').get(data.targetOrderId) as any;
+            if (!target) throw new Error('الطلب الرئيسي غير موجود.');
+            if (target.payment_status === 'PAID') throw new Error('لا يمكن دمج طلب مدفوع بالكامل.');
+
+            const sourceIds = [...new Set(data.sourceOrderIds.filter(id => id && id !== data.targetOrderId))];
+            if (!sourceIds.length) throw new Error('يجب اختيار طلب إضافي واحد على الأقل للدمج.');
+
+            for (const sourceId of sourceIds) {
+                const source = this.db.prepare('SELECT * FROM orders WHERE id = ?').get(sourceId) as any;
+                if (!source) throw new Error('أحد الطلبات المراد دمجها غير موجود.');
+                if (source.branch_id !== target.branch_id) throw new Error('لا يمكن دمج طلبات من فروع مختلفة.');
+                if (source.payment_status === 'PAID') throw new Error('لا يمكن دمج طلب مدفوع بالكامل.');
+                if (source.status === 'VOID' || source.status === 'RETURNED') throw new Error('حالة أحد الطلبات لا تسمح بالدمج.');
+
+                this.db.prepare('UPDATE order_lines SET order_id = ? WHERE order_id = ?').run(data.targetOrderId, sourceId);
+                this.db.prepare(`
+                    UPDATE orders
+                    SET status = 'VOID', payment_status = 'VOID', total_amount = 0, merged_into_order_id = ?
+                    WHERE id = ?
+                `).run(data.targetOrderId, sourceId);
+            }
+
+            this.recalculateOrderTotal(data.targetOrderId);
+            const tableSessions = this.db.prepare(`
+                SELECT id, order_id
+                FROM table_sessions
+                WHERE order_id IN (${sourceIds.map(() => '?').join(',')}, ?)
+                  AND status = 'OPEN'
+            `).all(...sourceIds, data.targetOrderId) as Array<{ id: string; order_id: string }>;
+            const targetSession = tableSessions.find(session => session.order_id === data.targetOrderId);
+            if (targetSession && tableSessions.length > 1) {
+                const tableService = new TableService(this.db);
+                tableService.mergeSessions(tableSessions.map(session => session.id), targetSession.id, userId, data.reason || 'دمج طلبات مطعم');
+            }
+
+            this.policyService.writeAuditLog({
+                userId,
+                action: 'POS.ORDER_MERGE',
+                entityType: 'ORDER',
+                entityId: data.targetOrderId,
+                reason: data.reason,
+                newValue: { sourceOrderIds: sourceIds }
+            });
+            RealtimeService.emit('order.updated', { orderId: data.targetOrderId, operation: 'merge', sourceOrderIds: sourceIds });
+            return { orderId: data.targetOrderId, mergedOrderIds: sourceIds };
+        });
+        return txn();
+    }
+
+    transferOrderTable(orderId: string, tableId: number, userId: number, notes?: string | null) {
+        const tableService = new TableService(this.db);
+        const result = tableService.assignOrderToTable(orderId, tableId, userId, notes || null);
+        this.policyService.writeAuditLog({
+            userId,
+            action: 'POS.ORDER_TRANSFER_TABLE',
+            entityType: 'ORDER',
+            entityId: orderId,
+            newValue: { tableId, sessionId: result.id }
+        });
+        RealtimeService.emit('order.updated', { orderId, operation: 'transfer-table', tableId });
+        return result;
+    }
+
     async voidOrder(data: { orderId: string, reason: string, managerUsername?: string, managerPassword?: string }, userId: number) {
         const order = this.db.prepare(`
             SELECT o.*, s.branch_id
@@ -1847,6 +2392,12 @@ export class POSService {
             for (const entry of entries) {
                 this.accountingService.reverseEntry(entry.id, userId);
             }
+
+            this.kdsService.cancelOpenTicketsForOrder(data.orderId);
+
+            if (this.autoFreeTableAfterPaymentEnabled()) {
+                this.releaseManagedTableForOrder(data.orderId, userId, 'تحرير تلقائي للطاولة بعد إلغاء الطلب');
+            }
         });
 
         txn();
@@ -1859,6 +2410,7 @@ export class POSService {
             reason: data.reason,
             approvedBy
         });
+        RealtimeService.emit('order.voided', { orderId: data.orderId, reason: data.reason });
 
         return { success: true };
     }

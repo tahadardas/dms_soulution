@@ -11,6 +11,36 @@
         "subtitle": "إدارة وحساب عمولات المناديب",
         "title": "مناديب التوصيل"
       },
+      "restaurantTableBoard": {
+        "navLabel": "لوحة الطاولات",
+        "subtitle": "متابعة حالة الصالة وجلسات الطاولات",
+        "title": "لوحة الطاولات"
+      },
+      "restaurantTables": {
+        "navLabel": "إدارة الطاولات",
+        "subtitle": "تعريف مناطق المطعم والطاولات",
+        "title": "إدارة الطاولات"
+      },
+      "kds": {
+        "navLabel": "شاشة المطبخ",
+        "subtitle": "متابعة تذاكر التحضير في المطبخ",
+        "title": "شاشة المطبخ"
+      },
+      "kitchenStations": {
+        "navLabel": "محطات المطبخ",
+        "subtitle": "إدارة محطات تحضير الطلبات",
+        "title": "محطات المطبخ"
+      },
+      "discountRules": {
+        "navLabel": "قواعد الخصم",
+        "subtitle": "إدارة الخصومات والكوبونات",
+        "title": "قواعد الخصم والكوبونات"
+      },
+      "coupons": {
+        "navLabel": "الكوبونات",
+        "subtitle": "إدارة رموز الخصم",
+        "title": "الكوبونات"
+      },
       "dashboard": {
         "navLabel": "لوحة التحكم",
         "subtitle": "لوحة التحكم",
@@ -20,6 +50,16 @@
         "navLabel": "المخزون",
         "subtitle": "المخزون",
         "title": "المخزون"
+      },
+      "inventoryLowStockAlerts": {
+        "navLabel": "تنبيهات انخفاض المخزون",
+        "subtitle": "متابعة الأصناف التي وصلت إلى الحد الأدنى أو نفدت",
+        "title": "تنبيهات انخفاض المخزون"
+      },
+      "inventoryWaste": {
+        "navLabel": "الهدر والتالف",
+        "subtitle": "تسجيل الهدر والتالف كحركات مخزون مستقلة",
+        "title": "الهدر والتالف"
       },
       "inventoryAdjust": {
         "navLabel": "تعديل المخزون",
@@ -140,6 +180,11 @@
         "subtitle": "تقرير المبيعات",
         "title": "تقرير المبيعات"
       },
+      "reportsWaste": {
+        "navLabel": "تقرير الهدر",
+        "subtitle": "تحليل الهدر والتالف حسب الفترة",
+        "title": "تقرير الهدر"
+      },
       "reportsSessionsZ": {
         "navLabel": "تقرير Z للجلسات",
         "subtitle": "تقرير Z للجلسات",
@@ -169,6 +214,11 @@
         "navLabel": "سجل المراجعة",
         "subtitle": "تتبع العمليات الحساسة في النظام",
         "title": "سجل المراجعة"
+      },
+      "managerApprovals": {
+        "navLabel": "موافقات المديرين",
+        "subtitle": "سجل موافقات المديرين على العمليات الحساسة",
+        "title": "موافقات المديرين"
       },
       "trialBalance": {
         "navLabel": "ميزان المراجعة",
@@ -748,7 +798,9 @@
       "emptyDescription": "لا توجد بيانات التنبيهات بعد.",
       "emptyTitle": "لا توجد بيانات التنبيهات",
       "item": "عنصر",
+      "lowStock": "مخزون منخفض",
       "onHand": "الكمية المتوفرة",
+      "outOfStock": "غير متوفر",
       "threshold": "الحد الأدنى",
       "title": "التنبيهات"
     },
@@ -763,6 +815,18 @@
       "category": "تصنيف"
     },
     "loading": "جاري تحميل المخزون...",
+    "lowStockBadge": "مخزون منخفض",
+    "outOfStock": "غير متوفر",
+    "lowStockPage": {
+      "lowStockHint": "أصناف تحتاج طلب توريد أو تصنيع",
+      "outOfStockHint": "أصناف لا يمكن بيعها حسب سياسة المخزون",
+      "subtitle": "مراقبة الأصناف تحت الحد الأدنى دون كشف التكلفة للكاشير",
+      "summaryTitle": "ملخص المخاطر",
+      "tableTitle": "الأصناف التي تحتاج إجراء",
+      "thresholdOverride": "حد أدنى مخصص",
+      "thresholdPlaceholder": "استخدم حد النظام الافتراضي",
+      "title": "تنبيهات انخفاض المخزون"
+    },
     "movements": {
       "empty": "لا توجد حركات",
       "filters": {
@@ -1005,6 +1069,11 @@
     "discount": "الحسم",
     "serviceCharge": "خدمة صالة",
     "tips": "إكراميات",
+    "pricing": "التسعير",
+    "tables": {
+      "label": "اختيار الطاولة",
+      "customPlaceholder": "رقم طاولة يدوي"
+    },
     "currentCash": "النقد الحالي",
     "netCashFlow": "صافي التدفق النقدي",
     "expectedTotal": "الإجمالي المتوقع",
@@ -1104,7 +1173,8 @@
     "type": {
       "combo": "كومبو",
       "recipe": "وصفة"
-    }
+    },
+    "pendingSync": "لديك {{count}} طلب بانتظار المزامعة"
   },
   "products": {
     "actions": {

@@ -91,6 +91,32 @@
   background: var(--pos-danger);
 }
 
+.pos-topbar__sync-status {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--pos-warning);
+  cursor: pointer;
+  padding: 2px 8px;
+  border-radius: var(--pos-radius-sm);
+  background: var(--pos-warning-light, rgba(255, 193, 7, 0.1));
+}
+
+.pos-topbar__sync-status:hover {
+  background: var(--pos-warning-light, rgba(255, 193, 7, 0.2));
+}
+
+.pos-topbar__sync-icon {
+  font-size: 14px;
+  animation: pos-sync-rotate 2s linear infinite;
+}
+
+@keyframes pos-sync-rotate {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
 .pos-topbar__actions {
   display: flex;
   align-items: center;

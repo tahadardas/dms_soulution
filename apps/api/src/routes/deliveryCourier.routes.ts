@@ -52,6 +52,18 @@ export async function deliveryCourierRoutes(fastify: FastifyInstance) {
         }
     });
 
+    fastify.delete('/delivery-couriers/:id', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.DELIVERY_COURIER_UPDATE), auditAction('Courier.Delete')]
+    }, async (request, reply) => {
+        const { id } = request.params as { id: string };
+        try {
+            service.deleteCourier(Number(id));
+            return { success: true };
+        } catch (err: any) {
+            reply.status(400).send({ error: err.message });
+        }
+    });
+
     fastify.get('/delivery-couriers/stats', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.DELIVERY_COURIER_REPORT)]
     }, async (request, reply) => {

@@ -1,5 +1,57 @@
 import { z } from 'zod';
 
+const requiredFieldMessage = 'هذا الحقل مطلوب.';
+const positiveNumberMessage = 'يجب أن تكون القيمة أكبر من صفر.';
+const nonNegativeNumberMessage = 'يجب ألا تكون القيمة سالبة.';
+
+const emptyToUndefined = (value: unknown) => {
+    if (value === null || value === undefined) return undefined;
+    if (typeof value === 'string' && value.trim() === '') return undefined;
+    return value;
+};
+
+const optionalText = (max = 1000) => z.preprocess((value) => {
+    if (value === null || value === undefined) return undefined;
+    const text = String(value).trim();
+    return text.length > 0 ? text : undefined;
+}, z.string().max(max, `يجب ألا يتجاوز النص ${max} حرفاً.`).optional());
+
+const requiredId = (message = requiredFieldMessage) => z.preprocess(
+    emptyToUndefined,
+    z.union([
+        z.string({ required_error: message }).min(1, message),
+        z.coerce.number({ required_error: message }).int('يجب أن يكون المعرف رقماً صحيحاً.').positive('يجب أن يكون المعرف أكبر من صفر.')
+    ])
+);
+
+const requiredPositiveInt = z.preprocess(
+    emptyToUndefined,
+    z.coerce.number({ required_error: requiredFieldMessage })
+        .int('يجب أن يكون الرقم صحيحاً.')
+        .positive('يجب أن يكون الرقم أكبر من صفر.')
+);
+
+const requiredPositiveNumber = z.preprocess(
+    emptyToUndefined,
+    z.coerce.number({ required_error: requiredFieldMessage })
+        .positive(positiveNumberMessage)
+);
+
+const optionalPositiveInt = z.preprocess(
+    emptyToUndefined,
+    z.coerce.number()
+        .int('يجب أن يكون الرقم صحيحاً.')
+        .positive('يجب أن يكون الرقم أكبر من صفر.')
+        .optional()
+);
+
+const optionalNonNegativeNumber = z.preprocess(
+    emptyToUndefined,
+    z.coerce.number()
+        .min(0, nonNegativeNumberMessage)
+        .default(0)
+);
+
 export const POSSessionStatusEnum = z.enum(['OPEN', 'CLOSED']);
 export type POSSessionStatus = z.infer<typeof POSSessionStatusEnum>;
 
@@ -41,36 +93,116 @@ export type OrderStatus = z.infer<typeof OrderStatusEnum>;
 export const PaymentMethodEnum = z.enum(['CASH', 'CARD', 'TRANSFER', 'CREDIT']);
 export type PaymentMethod = z.infer<typeof PaymentMethodEnum>;
 
-export const POSCartItemSchema = z.object({
-    productId: z.number(),
-    quantity: z.number().min(0.001),
-    note: z.string().optional().nullable(),
-    unitPrice: z.number().optional()
+export const POSOrderTypeEnum = z.enum(['DINE_IN', 'TAKEAWAY', 'DELIVERY'], {
+    required_error: 'نوع الطلب مطلوب.',
+    invalid_type_error: 'نوع الطلب غير صحيح.'
+});
+export type POSOrderType = z.infer<typeof POSOrderTypeEnum>;
+
+export const POSPaymentModeEnum = z.enum(['PAY_NOW', 'PAY_LATER'], {
+    required_error: 'طريقة السداد مطلوبة.',
+    invalid_type_error: 'طريقة السداد غير صحيحة.'
+});
+export type POSPaymentMode = z.infer<typeof POSPaymentModeEnum>;
+
+export const POSPaymentMethodEnum = z.enum(['CASH', 'CARD', 'TRANSFER', 'CREDIT'], {
+    required_error: 'وسيلة الدفع مطلوبة.',
+    invalid_type_error: 'وسيلة الدفع غير صحيحة.'
+});
+export type POSPaymentMethod = z.infer<typeof POSPaymentMethodEnum>;
+
+export const POSDiscountTypeEnum = z.enum(['PERCENTAGE', 'FIXED'], {
+    invalid_type_error: 'نوع الخصم غير صحيح.'
+});
+export type POSDiscountType = z.infer<typeof POSDiscountTypeEnum>;
+
+export const POSDeliveryCommissionTypeEnum = z.enum(['NONE', 'FIXED_PER_ORDER', 'PERCENT_OF_ORDER', 'MANUAL']);
+export type POSDeliveryCommissionType = z.infer<typeof POSDeliveryCommissionTypeEnum>;
+
+export const CreatePOSOrderItemSchema = z.object({
+    productId: requiredPositiveInt,
+    quantity: requiredPositiveNumber,
+    note: optionalText(500)
+}).strict();
+export type CreatePOSOrderItem = z.infer<typeof CreatePOSOrderItemSchema>;
+
+export const POSCartItemSchema = CreatePOSOrderItemSchema.extend({
+    unitPrice: z.coerce.number().optional()
 });
 export type CreateOrderItem = z.infer<typeof POSCartItemSchema>;
 
-export const POSOrderSchema = z.object({
-    sessionId: z.union([z.string(), z.number()]),
-    items: z.array(POSCartItemSchema).min(1, 'Cart cannot be empty'),
-    tableNumber: z.string().optional().nullable(),
-    orderType: z.enum(['DINE_IN', 'TAKEAWAY', 'DELIVERY']),
-    paymentMode: z.enum(['PAY_NOW', 'PAY_LATER']),
-    paymentMethod: PaymentMethodEnum,
-    customerId: z.number().optional().nullable(),
-    discountAmount: z.number().default(0),
-    discountType: z.enum(['PERCENTAGE', 'FIXED']).default('PERCENTAGE'),
-    serviceCharge: z.number().default(0),
-    tipsAmount: z.number().default(0),
-    deliveryPersonName: z.string().optional().nullable(),
-    deliveryPhone: z.string().optional().nullable(),
-    deliveryAddress: z.string().optional().nullable(),
-    deliveryNotes: z.string().optional().nullable(),
-    deliveryCourierId: z.number().optional().nullable(),
-    deliveryCommissionAmount: z.number().optional().nullable(),
-    deliveryCommissionType: z.enum(['NONE', 'FIXED_PER_ORDER', 'PERCENT_OF_ORDER', 'MANUAL']).optional().nullable()
+export const CreatePOSOrderSchema = z.object({
+    sessionId: requiredId('جلسة البيع مطلوبة.'),
+    items: z.array(CreatePOSOrderItemSchema, {
+        required_error: 'يجب إضافة صنف واحد على الأقل إلى الطلب.',
+        invalid_type_error: 'الأصناف يجب أن تكون قائمة.'
+    }).min(1, 'يجب إضافة صنف واحد على الأقل إلى الطلب.'),
+    tableId: optionalPositiveInt,
+    tableNumber: optionalText(50),
+    notes: z.array(z.string().trim().min(1, 'الملاحظة لا يمكن أن تكون فارغة.').max(1000, 'الملاحظة طويلة جداً.')).optional(),
+    orderType: POSOrderTypeEnum,
+    paymentMode: POSPaymentModeEnum,
+    paymentMethod: POSPaymentMethodEnum,
+    customerId: optionalPositiveInt,
+    discountAmount: optionalNonNegativeNumber,
+    discountType: POSDiscountTypeEnum.default('PERCENTAGE'),
+    serviceCharge: optionalNonNegativeNumber,
+    tipsAmount: optionalNonNegativeNumber,
+    deliveryPersonName: optionalText(120),
+    deliveryPhone: optionalText(40),
+    deliveryAddress: optionalText(500),
+    deliveryNotes: optionalText(1000),
+    deliveryCourierId: optionalPositiveInt,
+    deliveryCourierOneTime: z.boolean().optional(),
+    deliveryCommissionAmount: z.preprocess(
+        emptyToUndefined,
+        z.coerce.number().min(0, nonNegativeNumberMessage).optional()
+    ),
+    deliveryCommissionType: POSDeliveryCommissionTypeEnum.optional(),
+    managerUsername: optionalText(120),
+    managerPassword: optionalText(200),
+    discountReason: optionalText(500),
+    couponCode: optionalText(80),
+    clientOrderUuid: z.string().uuid('معرف الطلب الموحد غير صحيح.').optional(),
+    clientSubmittedAt: z.string().optional()
+}).strict().superRefine((data, ctx) => {
+    if (data.paymentMethod === 'CREDIT' && !data.customerId) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['customerId'],
+            message: 'اختيار العميل مطلوب عند البيع على الحساب.'
+        });
+    }
+
+    if (data.orderType === 'DELIVERY') {
+        if (!data.deliveryAddress) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['deliveryAddress'],
+                message: 'عنوان التوصيل مطلوب لطلبات التوصيل.'
+            });
+        }
+        if (!data.deliveryPhone) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['deliveryPhone'],
+                message: 'رقم هاتف التوصيل مطلوب لطلبات التوصيل.'
+            });
+        }
+        if (!data.deliveryCourierId && !data.deliveryPersonName) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['deliveryPersonName'],
+                message: 'اسم مندوب التوصيل أو اختياره من القائمة مطلوب.'
+            });
+        }
+    }
 });
-export type CreateOrder = z.infer<typeof POSOrderSchema>;
-export type POSOrder = CreateOrder; // For backward compatibility
+export type CreatePOSOrder = z.infer<typeof CreatePOSOrderSchema>;
+
+export const POSOrderSchema = CreatePOSOrderSchema;
+export type CreateOrder = CreatePOSOrder;
+export type POSOrder = CreateOrder;
 
 export const OrderLineSchema = z.object({
     id: z.number(),
@@ -97,6 +229,16 @@ export const POSProductSchema = z.object({
     name: z.string(),
     price: z.number(),
     sku: z.string(),
+    description: z.string().optional().nullable(),
+    image_url: z.string().optional().nullable(),
+    thumbnail_url: z.string().optional().nullable(),
+    category_id: z.number().optional().nullable(),
+    category_name: z.string().optional().nullable(),
+    is_active: z.number().optional(),
+    stock_quantity: z.number().optional(),
+    min_stock_level: z.number().optional().nullable(),
+    stock_status: z.enum(['IN_STOCK', 'LOW_STOCK', 'OUT_OF_STOCK']).optional(),
+    min_stock_warning: z.boolean().optional(),
     type: z.string().optional().nullable()
 });
 export type POSProduct = z.infer<typeof POSProductSchema>;

@@ -2,6 +2,7 @@ import { FastifyRequest, FastifyReply } from 'fastify';
 import jwt from 'jsonwebtoken';
 import { TokenPayload } from '../services/auth';
 import { getJwtSecret } from '../config/security';
+import { getDB } from '../database';
 
 const SECRET_KEY = getJwtSecret();
 
@@ -18,12 +19,46 @@ export const authenticate = async (request: FastifyRequest, reply: FastifyReply)
         }
 
         const decoded = jwt.verify(token, SECRET_KEY) as TokenPayload;
+        const db = getDB();
+        const user = db.prepare(`
+            SELECT id, username, role_id, branch_id, is_active, token_version, must_change_password
+            FROM users
+            WHERE id = ?
+        `).get(decoded.userId) as {
+            id: number;
+            username: string;
+            role_id: string;
+            branch_id?: number | null;
+            is_active?: number | null;
+            token_version?: number | null;
+            must_change_password?: number | null;
+        } | undefined;
+
+        if (!user) {
+            return reply.code(401).send({ message: 'Invalid or expired token' });
+        }
+        if (Number(user.is_active ?? 1) === 0) {
+            return reply.code(403).send({ message: 'User account is disabled' });
+        }
+        if (Number(user.token_version || 0) !== Number(decoded.tokenVersion)) {
+            return reply.code(401).send({ message: 'Invalid or expired token' });
+        }
+
+        const requestUser: TokenPayload = {
+            userId: user.id,
+            username: user.username,
+            role: user.role_id,
+            branchId: user.branch_id ?? undefined,
+            mustChangePassword: Number(user.must_change_password || 0) === 1,
+            tokenVersion: Number(user.token_version || 0)
+        };
+
         const path = request.url.split('?')[0];
         const isChangePasswordRoute = path.endsWith('/auth/change-password');
-        if (decoded.mustChangePassword && !isChangePasswordRoute) {
+        if (requestUser.mustChangePassword && !isChangePasswordRoute) {
             return reply.code(403).send({ message: 'Password change required', mustChangePassword: true });
         }
-        request.user = decoded;
+        request.user = requestUser;
     } catch (err) {
         return reply.code(401).send({ message: 'Invalid or expired token' });
     }

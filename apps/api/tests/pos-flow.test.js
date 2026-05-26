@@ -27,6 +27,12 @@ const seedProductStock = (db, productId, quantity, unitCost) => {
     });
 };
 
+const deliveryDetails = () => ({
+    deliveryPersonName: 'مندوب اختبار',
+    deliveryPhone: '0999000000',
+    deliveryAddress: 'دمشق - عنوان اختبار'
+});
+
 const getJournalTotals = (db, sourceId, sourceType) => db.prepare(`
     SELECT SUM(jl.debit) as debit, SUM(jl.credit) as credit
     FROM journal_lines jl
@@ -135,6 +141,26 @@ test('submit order flow posts journal and updates inventory', () => {
 
     const printJobs = db.prepare('SELECT count(*) as count FROM print_jobs WHERE payload LIKE ?').get(`%${result.orderId}%`);
     assert.equal(printJobs.count, 0);
+
+    db.close();
+});
+
+test('POS products DTO does not expose product costs to cashier endpoints', () => {
+    const { db } = createDb();
+    const posService = new POSService(db);
+
+    db.prepare(
+        'INSERT INTO products (name, sku, type, price, cost, stock_quantity, min_stock_level) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run('No Cost Leak Coffee', 'SKU-NO-COST', 'FINISHED_GOOD', 5, 2.75, 3, 5);
+
+    const result = posService.getProducts('No Cost', 1, 20);
+    const product = result.items.find(item => item.sku === 'SKU-NO-COST');
+
+    assert.ok(product);
+    assert.equal(Object.prototype.hasOwnProperty.call(product, 'cost'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(product, 'averageCost'), false);
+    assert.equal(product.min_stock_warning, true);
+    assert.equal(product.stock_status, 'LOW_STOCK');
 
     db.close();
 });
@@ -328,6 +354,7 @@ test('pending delivery cash is counted in collection session only', async () => 
         sessionId: sourceSession.id,
         orderType: 'DELIVERY',
         paymentMode: 'PAY_LATER',
+        ...deliveryDetails(),
         items: [{ productId: Number(productId), quantity: 1 }]
     }, admin.id);
 
@@ -387,6 +414,7 @@ test('delivery recognize-on-order policy uses receivable until collection', asyn
         sessionId: session.id,
         orderType: 'DELIVERY',
         paymentMode: 'PAY_LATER',
+        ...deliveryDetails(),
         items: [{ productId: Number(productId), quantity: 1 }]
     }, admin.id);
 
@@ -437,6 +465,7 @@ test('pending delivery collection rejects wrong amounts and duplicate collection
         sessionId: session.id,
         orderType: 'DELIVERY',
         paymentMode: 'PAY_LATER',
+        ...deliveryDetails(),
         items: [{ productId: Number(productId), quantity: 1 }]
     }, admin.id);
 
@@ -502,6 +531,7 @@ test('pending delivery non-cash collection posts to bank and keeps expected cash
         sessionId: session.id,
         orderType: 'DELIVERY',
         paymentMode: 'PAY_LATER',
+        ...deliveryDetails(),
         items: [{ productId: Number(productId), quantity: 1 }]
     }, admin.id);
 
@@ -559,6 +589,7 @@ test('void pending delivery before collection keeps stock unchanged', async () =
         sessionId: session.id,
         orderType: 'DELIVERY',
         paymentMode: 'PAY_LATER',
+        ...deliveryDetails(),
         items: [{ productId: Number(productId), quantity: 2 }]
     }, admin.id);
 

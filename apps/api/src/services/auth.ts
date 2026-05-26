@@ -14,9 +14,12 @@ export interface User {
     branch_id?: number;
     settings?: string | null;
     is_active?: number;
+    token_version?: number;
     must_change_password?: number;
     failed_login_count?: number;
     locked_until?: string | null;
+    password_changed_at?: string | null;
+    last_password_change_at?: string | null;
 }
 
 export interface TokenPayload {
@@ -25,6 +28,7 @@ export interface TokenPayload {
     role: string;
     branchId?: number;
     mustChangePassword?: boolean;
+    tokenVersion: number;
 }
 
 export class AuthService {
@@ -84,9 +88,11 @@ export class AuthService {
             UPDATE users
             SET password_hash = ?,
                 must_change_password = 0,
+                token_version = COALESCE(token_version, 0) + 1,
                 failed_login_count = 0,
                 locked_until = NULL,
-                password_changed_at = datetime('now')
+                password_changed_at = datetime('now'),
+                last_password_change_at = datetime('now')
             WHERE id = ?
         `).run(this.hashPassword(newPassword), userId);
         const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as User;
@@ -99,8 +105,11 @@ export class AuthService {
             const db = getDB();
             const user = db.prepare('SELECT * FROM users WHERE id = ?').get(payload.userId) as User;
 
-            if (!user) {
+            if (!user || Number(user.is_active ?? 1) === 0) {
                 throw new Error('User not found');
+            }
+            if (Number(user.token_version || 0) !== Number(payload.tokenVersion)) {
+                throw new Error('Token has been revoked');
             }
 
             return this.generateTokens(user);
@@ -121,7 +130,8 @@ export class AuthService {
             username: user.username,
             role: user.role_id,
             branchId: user.branch_id,
-            mustChangePassword: Number(user.must_change_password || 0) === 1
+            mustChangePassword: Number(user.must_change_password || 0) === 1,
+            tokenVersion: Number(user.token_version || 0)
         };
 
         const accessToken = jwt.sign(payload, SECRET_KEY, { expiresIn: '15m' });
