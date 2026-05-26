@@ -31,6 +31,7 @@ export interface ProductInput {
     type: string;
     price: number;
     description?: string | null;
+    image_url?: string | null;
     min_stock_level?: number | null;
     category_id?: number | null;
     unit_id?: number | null;
@@ -219,16 +220,17 @@ export class InventoryService {
         const stmt = this.db.prepare(`
             INSERT INTO products (
                 name, sku, type, description, price, cost, stock_quantity, min_stock_level,
-                category_id, unit_id, base_unit_id, is_active, created_by, updated_by, updated_at
+                category_id, unit_id, base_unit_id, image_url, is_active, created_by, updated_by, updated_at
             )
             VALUES (
                 @name, @sku, @type, @description, @price, 0, 0, @min_stock_level,
-                @category_id, @unit_id, @base_unit_id, @is_active, @created_by, @updated_by, datetime('now')
+                @category_id, @unit_id, @base_unit_id, @image_url, @is_active, @created_by, @updated_by, datetime('now')
             )
         `);
         const payload = {
             ...product,
             description: product.description ?? null,
+            image_url: product.image_url ?? null,
             min_stock_level: product.min_stock_level ?? null,
             category_id: product.category_id ?? null,
             unit_id: product.unit_id ?? null,
@@ -254,6 +256,7 @@ export class InventoryService {
                 sku = @sku,
                 type = @type,
                 description = @description,
+                image_url = @image_url,
                 price = @price,
                 min_stock_level = @min_stock_level,
                 category_id = @category_id,
@@ -269,6 +272,7 @@ export class InventoryService {
             sku: next.sku,
             type: next.type,
             description: next.description ?? null,
+            image_url: next.image_url ?? null,
             price: next.price,
             min_stock_level: next.min_stock_level ?? null,
             category_id: next.category_id ?? null,
@@ -277,6 +281,13 @@ export class InventoryService {
             is_active: typeof next.is_active === 'boolean' ? (next.is_active ? 1 : 0) : (next.is_active ?? 1),
             updated_by: userId ?? null
         });
+        return this.getProductById(id);
+    }
+
+    updateProductImage(id: number, imageUrl: string | null) {
+        this.db.prepare(`
+            UPDATE products SET image_url = ?, updated_at = datetime('now') WHERE id = ?
+        `).run(imageUrl, id);
         return this.getProductById(id);
     }
 

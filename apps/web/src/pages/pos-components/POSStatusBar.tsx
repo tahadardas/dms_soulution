@@ -8,14 +8,13 @@ export const POSStatusBar: React.FC = () => {
     const [apiOnline, setApiOnline] = useState<boolean | null>(null);
     const [workstation, setWorkstation] = useState<{ deviceKey: string; isPolling: boolean } | null>(null);
     const [failedJobs, setFailedJobs] = useState(0);
+    const [time, setTime] = useState(new Date());
 
     const checkStatus = async () => {
         try {
-            // Check API
             await api('/health');
             setApiOnline(true);
 
-            // Check Print Agent if in Electron
             if ((window as any).electronAPI?.getPollingStatus) {
                 const status = await (window as any).electronAPI.getPollingStatus();
                 setWorkstation({
@@ -24,7 +23,6 @@ export const POSStatusBar: React.FC = () => {
                 });
             }
 
-            // Check failed jobs
             const jobs = await api<{ total: number }>('/printing/jobs?status=FAILED&pageSize=1');
             setFailedJobs(jobs.total || 0);
         } catch {
@@ -38,32 +36,35 @@ export const POSStatusBar: React.FC = () => {
         return () => clearInterval(interval);
     }, []);
 
+    useEffect(() => {
+        const timer = setInterval(() => setTime(new Date()), 60000);
+        return () => clearInterval(timer);
+    }, []);
+
     return (
-        <div className="pos-status-bar">
-            <div className="pos-status-bar__item">
-                <span className={`pos-status-indicator ${apiOnline ? 'is-online' : 'is-offline'}`} />
-                {apiOnline ? t('nav.topbar.apiOnline', 'API Online') : t('nav.topbar.apiOffline', 'API Offline')}
+        <div className="pos-status">
+            <div className="pos-status__left">
+                <div className="pos-status__item">
+                    <span className={`pos-status__dot ${apiOnline ? 'pos-status__dot--connected' : 'pos-status__dot--disconnected'}`} />
+                    <span className="value">{apiOnline ? t('nav.topbar.apiOnline', 'API Online') : t('nav.topbar.apiOffline', 'API Offline')}</span>
+                </div>
+                {workstation && (
+                    <div className="pos-status__item">
+                        <span className={`pos-status__dot ${workstation.isPolling ? 'pos-status__dot--connected' : 'pos-status__dot--disconnected'}`} />
+                        <span className="label">{t('pos.status.workstation', 'WS')}:</span>
+                        <span className="value">{workstation.deviceKey?.slice(0, 8)}</span>
+                    </div>
+                )}
+                {failedJobs > 0 && (
+                    <div className="pos-status__item">
+                        <span className="value" style={{ color: 'var(--pos-danger)' }}>⚠ {t('pos.status.failedJobs', 'Failed')}: {failedJobs}</span>
+                    </div>
+                )}
             </div>
-
-            {workstation && (
-                <div className="pos-status-bar__item">
-                    <span className={`pos-status-indicator ${workstation.isPolling ? 'is-online' : 'is-warning'}`} />
-                    {t('pos.status.workstation', 'Workstation')}: {workstation.deviceKey?.slice(0, 8)}
-                    {workstation.isPolling ? ` (${t('pos.status.polling', 'Active')})` : ` (${t('pos.status.stopped', 'Stopped')})`}
+            <div className="pos-status__right">
+                <div className="pos-status__item">
+                    <span className="value">{time.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</span>
                 </div>
-            )}
-
-            {failedJobs > 0 && (
-                <div className="pos-status-bar__item is-error">
-                    <span>⚠️</span>
-                    {t('pos.status.failedJobs', 'Failed Jobs')}: {failedJobs}
-                </div>
-            )}
-
-            <div className="pos-status-bar__spacer" />
-
-            <div className="pos-status-bar__item">
-                {new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
             </div>
         </div>
     );

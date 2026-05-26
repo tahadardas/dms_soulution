@@ -1,6 +1,4 @@
 import React from 'react';
-import { useTranslation } from 'react-i18next';
-import '../../styles/ProductCategoryTabs.css';
 
 type Category = {
     id: number;
@@ -21,9 +19,8 @@ export const ProductCategoryTabs: React.FC<ProductCategoryTabsProps> = ({
     onChange,
     isLoading
 }) => {
-    const { t } = useTranslation();
     if (isLoading) {
-        return <div className="product-category-tabs-loading">{t('pos.categories.loading')}</div>;
+        return null;
     }
 
     if (!categories || categories.length === 0) {
@@ -31,17 +28,14 @@ export const ProductCategoryTabs: React.FC<ProductCategoryTabsProps> = ({
     }
 
     return (
-        <div className="product-category-tabs">
+        <div className="pos-products__categories">
             {categories.map(category => (
                 <button
                     key={category.id}
-                    className={`category-tab ${selectedCategoryId === category.id ? 'category-tab--active' : ''}`}
+                    className={`pos-products__cat-btn ${selectedCategoryId === category.id ? 'pos-products__cat-btn--active' : ''}`}
                     onClick={() => onChange(category.id)}
-                    style={{
-                        '--category-color': category.color || 'var(--color-primary)'
-                    } as React.CSSProperties}
                 >
-                    <span className="category-tab__name">{category.name}</span>
+                    <span>{category.name}</span>
                 </button>
             ))}
         </div>

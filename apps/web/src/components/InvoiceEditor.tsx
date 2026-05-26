@@ -115,7 +115,7 @@ const InvoiceEditor: React.FC<InvoiceEditorProps> = ({ type, id }) => {
                                 className="dms-input"
                             >
                                 <option value="">{t('common.select')}</option>
-                                {partners.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                                {Array.isArray(partners) && partners.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
                             </select>
                         </FormField>
                         <FormField label={t('common.date')} error={errors.date?.message} required>

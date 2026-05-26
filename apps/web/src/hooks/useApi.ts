@@ -25,7 +25,12 @@ export const useApi = () => {
                 } else if (err instanceof ApiError && err.status === 401 && !isAuthPath) {
                     toastError(t('errors.api.sessionExpired', 'انتهت الجلسة، الرجاء تسجيل الدخول مجدداً.'));
                 } else if (err instanceof ApiError && err.status === 403) {
-                    toastError(t('errors.api.forbidden', 'لا تملك صلاحية تنفيذ هذا الإجراء.'));
+                    const isMustChange = err.data && typeof err.data === 'object' && (err.data as any).mustChangePassword === true;
+                    if (isMustChange) {
+                        toastError(t('errors.api.mustChangePassword', 'يجب تغيير كلمة المرور قبل المتابعة.'));
+                    } else {
+                        toastError(t('errors.api.forbidden', 'لا تملك صلاحية تنفيذ هذا الإجراء.'));
+                    }
                 } else if (err instanceof ApiError && err.status >= 500) {
                     toastError(t('errors.api.serverError', 'حدث خطأ في الخادم. يرجى المحاولة لاحقاً.'));
                 } else if (!isAuthPath) {

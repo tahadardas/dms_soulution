@@ -1,0 +1,123 @@
+.pos-modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  animation: pos-modal-fadein 0.15s ease;
+}
+
+.pos-modal {
+  background: var(--pos-surface);
+  border-radius: var(--pos-radius-lg);
+  box-shadow: var(--pos-shadow-lg);
+  max-width: 480px;
+  width: 90vw;
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+  animation: pos-modal-slidein 0.2s ease;
+}
+
+.pos-modal--sm { max-width: 360px; }
+.pos-modal--lg { max-width: 640px; }
+
+.pos-modal__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px 0;
+}
+
+.pos-modal__title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--pos-text-primary);
+}
+
+.pos-modal__close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--pos-text-tertiary);
+  cursor: pointer;
+  transition: all var(--pos-transition);
+}
+
+.pos-modal__close:hover {
+  background: var(--pos-surface-hover);
+  color: var(--pos-text-primary);
+}
+
+.pos-modal__body {
+  padding: 16px 20px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.pos-modal__footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--pos-border);
+}
+
+.pos-modal__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 18px;
+  border: 1px solid var(--pos-border);
+  border-radius: var(--pos-radius-sm);
+  background: var(--pos-surface);
+  color: var(--pos-text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all var(--pos-transition);
+}
+
+.pos-modal__btn:hover {
+  background: var(--pos-surface-hover);
+}
+
+.pos-modal__btn--primary {
+  background: var(--pos-accent);
+  color: #fff;
+  border-color: var(--pos-accent);
+}
+
+.pos-modal__btn--primary:hover {
+  background: var(--pos-accent-hover);
+}
+
+.pos-modal__btn--danger {
+  background: var(--pos-danger);
+  color: #fff;
+  border-color: var(--pos-danger);
+}
+
+.pos-modal__btn--danger:hover {
+  background: var(--pos-danger-hover);
+}
+
+@keyframes pos-modal-fadein {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes pos-modal-slidein {
+  from { opacity: 0; transform: translateY(-10px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}

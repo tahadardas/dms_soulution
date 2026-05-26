@@ -106,6 +106,20 @@ export const ProductsPage: React.FC = () => {
     const columns: Column<Product>[] = useMemo(
         () => [
             {
+                header: '',
+                accessorKey: 'image_url' as any,
+                width: '52px',
+                cell: (row: Product) => (
+                    <div className="products-table__thumb">
+                        {(row as any).image_url ? (
+                            <img src={(row as any).image_url} alt="" className="products-table__thumb-img" />
+                        ) : (
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+                        )}
+                    </div>
+                )
+            },
+            {
                 header: t('products.table.product'),
                 accessorKey: 'name',
                 cell: (row: Product) => (

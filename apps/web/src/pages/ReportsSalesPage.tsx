@@ -3,6 +3,7 @@ import { Button, Card, CardContent, CardHeader, CardTitle, Column, DateRangePick
 import { useNavigate } from 'react-router-dom';
 import { BackButton } from '../components/BackButton';
 import { useApi } from '../hooks/useApi';
+import { withQuery } from '../lib/query';
 import { useTranslation } from 'react-i18next';
 import { Branch } from '../types/inventory';
 import { SalesReportResponse, SalesReportItem, SalesTransactionItem } from '../types/reporting';
@@ -84,7 +85,7 @@ export const ReportsSalesPage: React.FC = () => {
             params.set('endDate', toRangeIso(range.endDate, range.endTime));
             params.set('groupBy', groupBy);
             if (branchId) params.set('branchId', branchId);
-            const data = await api<SalesReportResponse>(`/reports/sales?${params.toString()}`);
+            const data = await api<SalesReportResponse>(withQuery('/reports/sales', params));
             setItems(data.items || []);
         } catch (err: any) {
             setError(err?.message || t('errors.reports.salesLoadFailed'));
@@ -104,7 +105,7 @@ export const ReportsSalesPage: React.FC = () => {
             params.set('groupBy', groupBy);
             params.set('key', String(item.key));
             if (branchId) params.set('branchId', branchId);
-            const data = await api<{ items: SalesTransactionItem[] }>(`/reports/sales/transactions?${params.toString()}`);
+            const data = await api<{ items: SalesTransactionItem[] }>(withQuery('/reports/sales/transactions', params));
             setTransactions(data.items || []);
         } catch (err: any) {
             setTransactionError(err?.message || t('errors.reports.transactionsLoadFailed'));

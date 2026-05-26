@@ -84,7 +84,7 @@ export const CustomerSelector: React.FC = () => {
                     onFocus={() => searchQuery.length >= 2 && suggestions.length > 0 && setShowSuggestions(true)}
                 />
                 {selectedCustomer && (
-                    <button className="pos-customer-selector__clear" onClick={handleClearCustomer} title={t('common.clear')}>
+                    <button className="pos-customer-selector__clear" onClick={handleClearCustomer} title={t('common.clear', 'Clear')}>
                         ✕
                     </button>
                 )}
@@ -112,7 +112,7 @@ export const CustomerSelector: React.FC = () => {
                         👤 {selectedCustomer.name}
                     </span>
                     {selectedCustomer.receivable_account_id && (
-                        <span className="pos-customer-account-tag" title={t('customers.accountLinked')}>
+                        <span className="pos-customer-account-tag" title={t('customers.accountLinked', 'Account Linked')}>
                             ✅ {t('customers.accountLinked', 'Account Linked')}
                         </span>
                     )}

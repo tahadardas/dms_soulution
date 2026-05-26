@@ -1,8 +1,9 @@
-﻿import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Card, CardContent, CardHeader, CardTitle, Column, DateRangePicker, PageHeader, Select, Table } from '@dms/ui';
 import { useNavigate } from 'react-router-dom';
 import { BackButton } from '../components/BackButton';
 import { useApi } from '../hooks/useApi';
+import { withQuery } from '../lib/query';
 import { useTranslation } from 'react-i18next';
 import { Branch } from '../types/inventory';
 import { SessionOrderItem, SessionsReportItem } from '../types/reporting';
@@ -86,7 +87,7 @@ export const ReportsSessionsZPage: React.FC = () => {
             params.set('startDate', toRangeIso(range.startDate, false));
             params.set('endDate', toRangeIso(range.endDate, true));
             if (branchId) params.set('branchId', branchId);
-            const data = await api<{ items: SessionsReportItem[] }>(`/reports/sessions-z?${params.toString()}`);
+            const data = await api<{ items: SessionsReportItem[] }>(withQuery('/reports/sessions-z', params));
             setItems(data.items || []);
         } catch (err: any) {
             setError(err?.message || t('errors.reports.sessionsLoadFailed'));
@@ -102,7 +103,7 @@ export const ReportsSessionsZPage: React.FC = () => {
         try {
             const params = new URLSearchParams();
             params.set('sessionId', session.session_id);
-            const data = await api<{ items: SessionOrderItem[] }>(`/reports/sessions-z/orders?${params.toString()}`);
+            const data = await api<{ items: SessionOrderItem[] }>(withQuery('/reports/sessions-z/orders', params));
             setOrders(data.items || []);
         } catch (err: any) {
             setOrdersError(err?.message || t('errors.reports.sessionsOrdersLoadFailed'));

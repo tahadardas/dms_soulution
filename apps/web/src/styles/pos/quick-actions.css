@@ -1,0 +1,120 @@
+.pos-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px;
+  background: var(--pos-surface);
+  border-bottom: 1px solid var(--pos-border);
+  gap: 8px;
+  user-select: none;
+}
+
+.pos-actions__left {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.pos-actions__left::-webkit-scrollbar {
+  display: none;
+}
+
+.pos-actions__group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.pos-actions__group-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--pos-border);
+  margin: 0 6px;
+}
+
+.pos-actions__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--pos-radius-sm);
+  background: transparent;
+  color: var(--pos-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all var(--pos-transition);
+  white-space: nowrap;
+}
+
+.pos-actions__btn:hover {
+  background: var(--pos-surface-hover);
+  color: var(--pos-text-primary);
+}
+
+.pos-actions__btn:active {
+  background: var(--pos-surface-active);
+}
+
+.pos-actions__btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.pos-actions__btn--primary {
+  background: var(--pos-accent);
+  color: #fff;
+  font-weight: 600;
+  padding: 0 18px;
+}
+
+.pos-actions__btn--primary:hover {
+  background: var(--pos-accent-hover);
+}
+
+.pos-actions__btn--primary:active {
+  background: var(--pos-accent-hover);
+}
+
+.pos-actions__btn--primary svg {
+  color: #fff;
+}
+
+.pos-actions__btn--success {
+  background: var(--pos-success);
+  color: #fff;
+  font-weight: 600;
+  padding: 0 16px;
+}
+
+.pos-actions__btn--success:hover {
+  opacity: 0.9;
+}
+
+.pos-actions__btn--success svg {
+  color: #fff;
+}
+
+.pos-actions__right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.pos-actions__shortcut {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--pos-text-tertiary);
+  background: var(--pos-bg);
+  padding: 1px 5px;
+  border-radius: 3px;
+  letter-spacing: 0.3px;
+  font-family: var(--pos-font-mono);
+}

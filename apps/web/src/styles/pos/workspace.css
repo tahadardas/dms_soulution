@@ -1,0 +1,26 @@
+.pos-workspace {
+  display: grid;
+  grid-template-areas:
+    "topbar    topbar"
+    "actions   actions"
+    "products  cart"
+    "status    status";
+  grid-template-columns: 1fr var(--pos-cart-width);
+  grid-template-rows: var(--pos-topbar-height) var(--pos-actions-height) minmax(0, 1fr) var(--pos-status-height);
+  height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
+  background: var(--pos-bg);
+  font-family: var(--pos-font-family);
+  color: var(--pos-text-primary);
+}
+
+.pos-workspace--pos {
+  grid-template-rows: var(--pos-topbar-height) var(--pos-actions-height) minmax(0, 1fr) auto;
+}
+
+.pos-workspace__topbar   { grid-area: topbar; }
+.pos-workspace__actions  { grid-area: actions; }
+.pos-workspace__products { grid-area: products; overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
+.pos-workspace__cart     { grid-area: cart; overflow: hidden; display: flex; flex-direction: column; }
+.pos-workspace__status   { grid-area: status; }

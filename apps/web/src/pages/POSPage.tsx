@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
-import { Button, Card, Input, Modal, POSLayout, useToast } from '@dms/ui';
+import { Card, Modal, useToast } from '@dms/ui';
 import { useTranslation } from 'react-i18next';
 import { useCurrencyFormatter } from '../hooks/useCurrencyFormatter';
 import { useNavigate } from 'react-router-dom';
@@ -12,17 +12,18 @@ import { PERMISSIONS } from '../lib/permissions';
 import { useCan } from '../hooks/useCan';
 import { useKey } from 'react-use';
 
-import { POSToolbar } from './pos-components/POSToolbar';
+import { POSTopBar } from './pos-components/POSTopBar';
+import { POSQuickActions } from './pos-components/POSQuickActions';
 import { CartPanel } from './pos-components/CartPanel';
 import { SalesDrawer } from './pos-components/SalesDrawer';
 import { ReturnsDrawer } from './pos-components/ReturnsDrawer';
 import { PendingDeliveryDrawer } from './pos-components/PendingDeliveryDrawer';
-import { POSHeader } from './pos-components/POSHeader';
 import { POSStatusBar } from './pos-components/POSStatusBar';
 import { OrderPad } from './pos-components/OrderPad';
 import { LineNoteModal } from './pos-components/LineNoteModal';
 
 import '../styles/POSPage.css';
+import '../styles/pos/index.css';
 
 export const POSPage: React.FC = () => {
     const { 
@@ -208,7 +209,6 @@ export const POSPage: React.FC = () => {
         }
     };
 
-    // Keyboard Shortcuts
     useKey('F8', (e) => { e.preventDefault(); if (!isSubmitting) handleSubmitOrder(); }, {}, [isSubmitting]);
     useKey('F9', (e) => { e.preventDefault(); handlePrintLast(); }, {}, [lastOrder]);
     useKey('F10', (e) => { e.preventDefault(); handleSendKitchen(); }, {}, [lastOrder]);
@@ -321,28 +321,39 @@ export const POSPage: React.FC = () => {
 
     if (!session) {
         return (
-            <div className="pos-start">
-                <POSHeader
+            <div className="pos-workspace" style={{ height: '100dvh', gridTemplateAreas: '"topbar topbar" "status status"', gridTemplateRows: 'var(--pos-topbar-height) 1fr' }}>
+                <POSTopBar
                     session={null}
-                    sessionStats={{ totalSales: 0, totalReturns: 0, totalDiscounts: 0, netAmount: 0, expectedCash: 0, cashIn: 0, cashOut: 0 }}
                     onLogout={logout}
                     onExit={() => navigate(fallbackPath)}
                     showExit={showExit}
-                    onSettings={() => {}}
                     onCloseSession={() => {}}
-                    formatCurrency={formatCurrency}
                 />
-                <div className="pos-start__container">
-                    <Card className="pos-start__card" padding="lg">
-                        <div className="pos-start__header">
-                            <h1>{t('pos.title')}</h1>
-                            <p>{t('pos.noSession')}</p>
-                        </div>
-                        <div className="pos-start__body">
-                            <Input label={t('pos.openingCash')} type="number" value={openingCash} onChange={(e) => setOpeningCash(e.target.value)} />
-                            <PermissionGate perm={PERMISSIONS.POS_SALE} tooltip={t('errors.pos.noOpenPermission')}>
-                                <Button size="lg" isLoading={isOpening} onClick={handleOpenSession}>{t('pos.startSession')}</Button>
-                            </PermissionGate>
+                <div style={{ gridArea: 'status', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--pos-bg)' }}>
+                    <Card padding="lg" style={{ maxWidth: 400, width: '90%' }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                            <div style={{ textAlign: 'center' }}>
+                                <h2 style={{ margin: 0, fontSize: 20, fontWeight: 700, color: 'var(--pos-text-primary)' }}>{t('pos.title')}</h2>
+                                <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--pos-text-secondary)' }}>{t('pos.noSession')}</p>
+                            </div>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                                <input
+                                    className="pos-cart__notes-input"
+                                    type="number"
+                                    value={openingCash}
+                                    onChange={(e) => setOpeningCash(e.target.value)}
+                                    placeholder={t('pos.openingCash')}
+                                />
+                                <PermissionGate perm={PERMISSIONS.POS_SALE} tooltip={t('errors.pos.noOpenPermission')}>
+                                    <button
+                                        className="pos-cart__submit"
+                                        onClick={handleOpenSession}
+                                        disabled={isOpening}
+                                    >
+                                        {isOpening ? t('common.loading', 'Opening...') : t('pos.startSession')}
+                                    </button>
+                                </PermissionGate>
+                            </div>
                         </div>
                     </Card>
                 </div>
@@ -351,42 +362,42 @@ export const POSPage: React.FC = () => {
     }
 
     return (
-        <POSLayout
-            header={
-                <div className="pos-header-container">
-                    <POSHeader
-                        session={session}
-                        sessionStats={sessionStats}
-                        onLogout={logout}
-                        onExit={() => navigate(fallbackPath)}
-                        showExit={showExit}
-                        onSettings={() => {}}
-                        onCloseSession={() => setShowCloseSession(true)}
-                        formatCurrency={formatCurrency}
-                    />
-                    <POSToolbar 
-                        onSaveOrder={handleSubmitOrder}
-                        onOpenSales={() => setShowSalesDrawer(true)}
-                        onOpenReturns={() => setShowReturnsDrawer(true)}
-                        onOpenPending={() => setShowPendingDrawer(true)}
-                        onPrintLast={handlePrintLast}
-                        onSendKitchen={handleSendKitchen}
-                        onCashIn={() => openCashMovement('CASH_IN')}
-                        onCashOut={() => openCashMovement('CASH_OUT')}
-                        isSubmitting={isSubmitting}
-                        lastOrder={lastOrder}
-                    />
-                    <POSStatusBar />
-                </div>
-            }
-        >
-            <div className="dms-pos-layout__content">
-                <Card className="pos-panel" padding="md">
-                    <OrderPad onAdd={addToCart} formatCurrency={formatCurrency} />
-                </Card>
-                <Card className="pos-panel" padding="md">
-                    <CartPanel onEditItemNote={handleEditItemNote} isSubmitting={isSubmitting} onSubmit={handleSubmitOrder} />
-                </Card>
+        <div className="pos-workspace">
+            <div className="pos-workspace__topbar">
+                <POSTopBar
+                    session={session}
+                    onLogout={logout}
+                    onExit={() => navigate(fallbackPath)}
+                    showExit={showExit}
+                    onCloseSession={() => setShowCloseSession(true)}
+                />
+            </div>
+
+            <div className="pos-workspace__actions">
+                <POSQuickActions 
+                    onSaveOrder={handleSubmitOrder}
+                    onOpenSales={() => setShowSalesDrawer(true)}
+                    onOpenReturns={() => setShowReturnsDrawer(true)}
+                    onOpenPending={() => setShowPendingDrawer(true)}
+                    onPrintLast={handlePrintLast}
+                    onSendKitchen={handleSendKitchen}
+                    onCashIn={() => openCashMovement('CASH_IN')}
+                    onCashOut={() => openCashMovement('CASH_OUT')}
+                    isSubmitting={isSubmitting}
+                    lastOrder={lastOrder}
+                />
+            </div>
+
+            <div className="pos-workspace__products">
+                <OrderPad onAdd={addToCart} formatCurrency={formatCurrency} />
+            </div>
+
+            <div className="pos-workspace__cart">
+                <CartPanel onEditItemNote={handleEditItemNote} isSubmitting={isSubmitting} onSubmit={handleSubmitOrder} />
+            </div>
+
+            <div className="pos-workspace__status">
+                <POSStatusBar />
             </div>
 
             <LineNoteModal isOpen={lineNoteModalOpen} onClose={() => setLineNoteModalOpen(false)} item={lineNoteItem} onSave={handleSaveItemNote} />
@@ -395,44 +406,51 @@ export const POSPage: React.FC = () => {
             <PendingDeliveryDrawer isOpen={showPendingDrawer} onClose={() => setShowPendingDrawer(false)} />
 
             <Modal isOpen={cashMovementType !== null} onClose={() => setCashMovementType(null)} title={cashMovementType === 'CASH_IN' ? t('pos.cashInTitle') : t('pos.cashOutTitle')}>
-                <div className="pos-modal-content">
-                    <Input label={t('pos.cashMovementAmount')} type="number" value={cashMovementAmount} onChange={(e) => setCashMovementAmount(e.target.value)} />
-                    <Input label={t('pos.cashMovementReason')} value={cashMovementReason} onChange={(e) => setCashMovementReason(e.target.value)} />
-                    <Button isLoading={isSavingCashMovement} onClick={handleSaveCashMovement}>{t('common.save')}</Button>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                    <input className="pos-cart__notes-input" placeholder={t('pos.cashMovementAmount')} type="number" value={cashMovementAmount} onChange={(e) => setCashMovementAmount(e.target.value)} />
+                    <input className="pos-cart__notes-input" placeholder={t('pos.cashMovementReason')} value={cashMovementReason} onChange={(e) => setCashMovementReason(e.target.value)} />
+                    <button className="pos-cart__submit" onClick={handleSaveCashMovement} disabled={isSavingCashMovement}>
+                        {isSavingCashMovement ? t('common.loading', 'Saving...') : t('common.save')}
+                    </button>
                 </div>
             </Modal>
 
             <Modal isOpen={showCloseSession} onClose={() => setShowCloseSession(false)} title={t('pos.closeSessionTitle')}>
-                <div className="pos-modal-content">
-                    <div className="pos-close-card">
-                        <div className="pos-close-row"><span>{t('pos.expectedTotal')}:</span><span>{formatCurrency(sessionStats.expectedCash)}</span></div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 12px', background: 'var(--pos-bg)', borderRadius: 8 }}>
+                        <span style={{ fontSize: 13, color: 'var(--pos-text-secondary)' }}>{t('pos.expectedTotal')}</span>
+                        <span style={{ fontSize: 13, fontWeight: 700 }}>{formatCurrency(sessionStats.expectedCash)}</span>
                     </div>
-                    <Input label={t('pos.closingCash')} type="number" value={closingCash} onChange={(e) => setClosingCash(e.target.value)} />
-                    <Input label={t('pos.closingNotes')} multiline value={closingNotes} onChange={(e) => setClosingNotes(e.target.value)} />
-                    <Button variant="danger" isLoading={isClosing} onClick={handleCloseSession}>{t('pos.closeSession')}</Button>
+                    <input className="pos-cart__notes-input" placeholder={t('pos.closingCash')} type="number" value={closingCash} onChange={(e) => setClosingCash(e.target.value)} />
+                    <input className="pos-cart__notes-input" placeholder={t('pos.closingNotes')} value={closingNotes} onChange={(e) => setClosingNotes(e.target.value)} />
+                    <button className="pos-cart__submit" style={{ background: 'var(--pos-danger)' }} onClick={handleCloseSession} disabled={isClosing}>
+                        {isClosing ? t('common.loading', 'Closing...') : t('pos.closeSession')}
+                    </button>
                 </div>
             </Modal>
 
             <Modal isOpen={showReturns} onClose={() => setShowReturns(false)} title={t('pos.processReturn')}>
-                <div className="pos-modal-content">
-                    <Input label={t('pos.orderNumber')} value={returnQuery} onChange={(e) => setReturnQuery(e.target.value)} />
-                    <Button onClick={() => handleLoadReturnOrder()} disabled={returnLoading}>{t('pos.loadOrder')}</Button>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                    <input className="pos-cart__notes-input" placeholder={t('pos.orderNumber')} value={returnQuery} onChange={(e) => setReturnQuery(e.target.value)} />
+                    <button className="pos-cart__submit" style={{ background: 'var(--pos-accent)' }} onClick={() => handleLoadReturnOrder()} disabled={returnLoading}>
+                        {returnLoading ? t('common.loading', 'Loading...') : t('pos.loadOrder')}
+                    </button>
                     {returnOrder && (
-                        <div className="pos-return">
-                            <div className="pos-return__lines">
-                                {returnOrder.lines.map((line: any) => (
-                                    <div key={line.id} className="pos-return-line">
-                                        <span>{line.product_name}</span>
-                                        <Input type="number" value={String(returnItems[line.id] || '')} onChange={(e) => setReturnItems(prev => ({ ...prev, [line.id]: Number(e.target.value) }))} />
-                                    </div>
-                                ))}
-                            </div>
-                            <Button variant="danger" isLoading={returnLoading} onClick={handleSubmitReturn}>{t('pos.issueRefund')} ({formatCurrency(returnTotal)})</Button>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                            {returnOrder.lines.map((line: any) => (
+                                <div key={line.id} style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '8px 12px', background: 'var(--pos-bg)', borderRadius: 8 }}>
+                                    <span style={{ flex: 1, fontSize: 13 }}>{line.product_name}</span>
+                                    <input className="pos-cart__notes-input" type="number" style={{ width: 80 }} value={String(returnItems[line.id] || '')} onChange={(e) => setReturnItems(prev => ({ ...prev, [line.id]: Number(e.target.value) }))} />
+                                </div>
+                            ))}
+                            <button className="pos-cart__submit" style={{ background: 'var(--pos-danger)' }} onClick={handleSubmitReturn} disabled={returnLoading}>
+                                {t('pos.issueRefund')} ({formatCurrency(returnTotal)})
+                            </button>
                         </div>
                     )}
                 </div>
             </Modal>
-        </POSLayout>
+        </div>
     );
 };
 

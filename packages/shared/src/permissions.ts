@@ -35,6 +35,8 @@ export const PERMISSIONS = {
 
     // Reporting
     RPT_VIEW: 'RPT.View',
+    REPORT_VIEW_DASHBOARD: 'REPORT.ViewDashboard',
+    REPORT_VIEW_SALES: 'REPORT.ViewSales',
 
     // Settings / Administration
     SET_MANAGE_PRINTERS: 'SET.ManagePrinters',

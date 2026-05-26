@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { ApiError, NetworkError, apiFetch, setOnUnauthorized } from '../lib/api';
+import { ApiError, NetworkError, apiFetch, setOnUnauthorized, buildApiUrl } from '../lib/api';
 import { useAppConfig } from './AppConfigContext';
 import i18n from '../i18n';
 
@@ -11,6 +11,7 @@ export interface AuthUser {
     settings?: {
         language?: string;
     };
+    mustChangePassword?: boolean;
 }
 
 interface AuthContextValue {
@@ -20,7 +21,8 @@ interface AuthContextValue {
     permissions: string[];
     isLoading: boolean;
     sessionMessage: string | null;
-    login: (username: string, password: string) => Promise<void>;
+    login: (username: string, password: string) => Promise<AuthUser>;
+    changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
     refreshSession: () => Promise<string | null>;
     logout: (message?: string) => void;
     clearSessionMessage: () => void;
@@ -160,18 +162,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 permissions: data.permissions || []
             });
             clearSessionMessage();
+            return data.user;
         } catch (error) {
+            // eslint-disable-next-line preserve-caught-error
             throw new Error(translateAuthError(error));
         } finally {
             setIsLoading(false);
         }
     };
 
-    const refreshSession = useCallback(async () => {
-        if (!refreshToken) {
-            logout(i18n.t('errors.api.sessionExpired', 'انتهت الجلسة، الرجاء تسجيل الدخول مجدداً.'));
-            return null;
-        }
+    const changePassword = async (currentPassword: string, newPassword: string) => {
         setIsLoading(true);
         try {
             const data = await apiFetch<{
@@ -179,7 +179,52 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 accessToken: string;
                 refreshToken: string;
                 permissions: string[];
-            }>(apiUrl, '/auth/refresh', {
+            }>(apiUrl, '/auth/change-password', {
+                method: 'POST',
+                body: JSON.stringify({ currentPassword, newPassword })
+            }, accessToken);
+            persistAuth({
+                user: data.user,
+                accessToken: data.accessToken,
+                refreshToken: data.refreshToken,
+                permissions: data.permissions || []
+            });
+            clearSessionMessage();
+        } catch (error) {
+            // eslint-disable-next-line preserve-caught-error
+            throw new Error(translateAuthError(error));
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    const refreshSession = useCallback(async (originalBaseUrl?: string) => {
+        if (!refreshToken) {
+            logout(i18n.t('errors.api.sessionExpired', 'انتهت الجلسة، الرجاء تسجيل الدخول مجدداً.'));
+            return null;
+        }
+
+        const refreshBaseUrl = originalBaseUrl || apiUrl;
+
+        // Perform health check on target base URL first to verify host is online
+        try {
+            const healthUrl = buildApiUrl(refreshBaseUrl, '/health');
+            const res = await fetch(healthUrl, { method: 'GET', signal: AbortSignal.timeout(5000) });
+            if (!res.ok) {
+                return null;
+            }
+        } catch {
+            return null;
+        }
+
+        setIsLoading(true);
+        try {
+            const data = await apiFetch<{
+                user: AuthUser;
+                accessToken: string;
+                refreshToken: string;
+                permissions: string[];
+            }>(refreshBaseUrl, '/auth/refresh', {
                 method: 'POST',
                 body: JSON.stringify({ refreshToken }),
                 skipAuthRefresh: true
@@ -231,9 +276,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, [permissions, user?.role]);
 
     useEffect(() => {
-        setOnUnauthorized(async ({ path }) => {
+        setOnUnauthorized(async ({ baseUrl, path }) => {
             if (path.startsWith('/auth/')) return null;
-            return refreshSession();
+            return refreshSession(baseUrl);
         });
 
         return () => setOnUnauthorized(null);
@@ -277,12 +322,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isLoading,
         sessionMessage,
         login,
+        changePassword,
         refreshSession,
         logout,
         clearSessionMessage,
         hasPermission,
         updateUserSettings
-    }), [user, accessToken, refreshToken, permissions, isLoading, sessionMessage, refreshSession, login, logout, clearSessionMessage, hasPermission, updateUserSettings]);
+    }), [user, accessToken, refreshToken, permissions, isLoading, sessionMessage, refreshSession, login, changePassword, logout, clearSessionMessage, hasPermission, updateUserSettings]);
 
     return (
         <AuthContext.Provider value={value}>

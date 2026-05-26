@@ -173,7 +173,9 @@ const AuditLogsPage: React.FC = () => {
                 try {
                     const parsed = JSON.parse(row.details);
                     displayDetails = JSON.stringify(parsed);
-                } catch (e) {}
+                } catch (e) {
+                    // Ignore parsing errors, fallback to raw details string
+                }
                 
                 return (
                     <div style={{ 

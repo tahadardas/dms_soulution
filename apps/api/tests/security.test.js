@@ -56,3 +56,18 @@ test('production rejects default secrets and open CORS', () => {
     if (originalCors === undefined) delete process.env.DMS_CORS_ORIGINS; else process.env.DMS_CORS_ORIGINS = originalCors;
     if (originalDesktop === undefined) delete process.env.DMS_DESKTOP; else process.env.DMS_DESKTOP = originalDesktop;
 });
+
+test('basic permissions are successfully seeded and assigned to admin', () => {
+    const db = freshSingletonDb();
+    const seededPermissions = db.prepare('SELECT code FROM permissions').all().map(p => p.code);
+    assert.ok(seededPermissions.includes('REPORT.ViewDashboard'));
+    assert.ok(seededPermissions.includes('REPORT.ViewSales'));
+    assert.ok(seededPermissions.includes('POS.Sale'));
+    assert.ok(seededPermissions.includes('SET.ManageSettings'));
+    assert.ok(seededPermissions.includes('SET.ManagePrinters'));
+
+    const adminPermissions = db.prepare('SELECT permission_code FROM role_permissions WHERE role_id = ?').all('admin').map(rp => rp.permission_code);
+    assert.ok(adminPermissions.includes('REPORT.ViewDashboard'));
+    assert.ok(adminPermissions.includes('REPORT.ViewSales'));
+    resetDB();
+});

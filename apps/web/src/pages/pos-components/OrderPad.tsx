@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { Button, Input } from '@dms/ui';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../hooks/useApi';
 import { ProductCategoryTabs } from './ProductCategoryTabs';
@@ -31,6 +30,13 @@ const highlightMatch = (text: string, query: string) => {
     );
 };
 
+const getImageUrl = (product: Product): string | null => {
+    const img = (product as any).image_url;
+    if (!img) return null;
+    if (img.startsWith('http') || img.startsWith('/')) return img;
+    return `/uploads/products/${img}`;
+};
+
 export const OrderPad = ({
     onAdd,
     formatCurrency
@@ -50,6 +56,7 @@ export const OrderPad = ({
     const [categories, setCategories] = useState<ProductCategory[]>([]);
     const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(null);
     const [categoriesLoading, setCategoriesLoading] = useState(true);
+    const [cartProductIds] = useState<Set<number>>(new Set());
     const searchRef = useRef<HTMLInputElement>(null);
 
     useKey('/', (e) => {
@@ -59,7 +66,6 @@ export const OrderPad = ({
         }
     });
 
-    // Alt + 1-9 for categories
     useKey((e) => e.altKey && e.key >= '1' && e.key <= '9', (e) => {
         const index = parseInt(e.key) - 1;
         if (categories[index]) {
@@ -112,9 +118,7 @@ export const OrderPad = ({
 
     useEffect(() => {
         const loadProducts = async () => {
-            if (categoriesLoading) {
-                return;
-            }
+            if (categoriesLoading) return;
             if (categories.length > 0 && selectedCategoryId === null) {
                 setProducts([]);
                 setTotal(0);
@@ -129,8 +133,9 @@ export const OrderPad = ({
             setError('');
             try {
                 const categoryParam = selectedCategoryId !== null ? `&categoryId=${selectedCategoryId}` : '';
+                const sanitizedSearch = debouncedSearch.replace(/[*\-"'()]/g, ' ').trim();
                 const data = await api<{ items: Product[]; total: number }>(
-                    `/pos/products?search=${encodeURIComponent(debouncedSearch)}&page=${page}&pageSize=${PAGE_SIZE}${categoryParam}`
+                    `/pos/products?search=${encodeURIComponent(sanitizedSearch)}&page=${page}&pageSize=${PAGE_SIZE}${categoryParam}`
                 );
                 setProducts(prev => (page === 1 ? data.items : [...prev, ...data.items]));
                 setTotal(data.total || 0);
@@ -140,22 +145,29 @@ export const OrderPad = ({
                 setLoading(false);
             }
         };
-
         loadProducts();
     }, [api, categories.length, categoriesLoading, debouncedSearch, page, selectedCategoryId, t]);
 
     const canLoadMore = products.length < total;
 
     return (
-        <div className="pos-order-pad">
-            <div className="pos-search">
-                <Input
+        <div className="pos-products">
+            <div className="pos-products__search">
+                <svg className="pos-products__search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+                <input
                     ref={searchRef}
-                    label={t('pos.productSearchLabel')}
+                    className="pos-products__search-input"
                     placeholder={t('pos.productSearchPlaceholder') + ' (/)'}
                     value={search}
-                    onChange={(event) => setSearch((event.target as HTMLInputElement).value)}
+                    onChange={(e) => setSearch(e.target.value)}
                 />
+                {search && (
+                    <button className="pos-products__search-clear" onClick={() => setSearch('')}>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                    </button>
+                )}
             </div>
 
             <ProductCategoryTabs
@@ -165,64 +177,107 @@ export const OrderPad = ({
                 isLoading={categoriesLoading}
             />
 
-            {error && <div className="pos-inline-error">{error}</div>}
             {debouncedSearch.length > 0 && debouncedSearch.length < 2 && (
-                <div className="pos-empty">{t('pos.searchMinHint')}</div>
+                <div className="pos-products__hint">{t('pos.searchMinHint')}</div>
             )}
-            <div className="pos-product-grid">
-                {loading && products.length === 0 && <div className="pos-empty">{t('pos.loadingProducts')}</div>}
-                {!loading && products.length === 0 && (
-                    <div className="pos-empty">
-                        {debouncedSearch.length >= 2 
-                            ? t('pos.noProductsMatch', 'No products match your search') 
-                            : t('pos.noProductsInCategory', 'No products found in this category')}
+
+            {error && (
+                <div className="pos-products__error">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                    <span className="pos-products__error-text">{error}</span>
+                    <button className="pos-products__retry-btn" onClick={() => setPage(p => p + (p > 1 ? 0 : 1))}>
+                        {t('common.retry', 'Retry')}
+                    </button>
+                </div>
+            )}
+
+            <div className={`pos-products__grid ${loading && products.length === 0 ? 'pos-products__grid--loading' : ''}`}>
+                {loading && products.length === 0 && (
+                    <>
+                        {Array.from({ length: 8 }).map((_, i) => (
+                            <div key={`skeleton-${i}`} className="pos-product-skeleton">
+                                <div className="pos-product-skeleton__img" />
+                                <div className="pos-product-skeleton__name" />
+                                <div className="pos-product-skeleton__price" />
+                            </div>
+                        ))}
+                    </>
+                )}
+
+                {!loading && products.length === 0 && !error && (
+                    <div className="pos-products__empty">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                        <span className="pos-products__empty-title">
+                            {debouncedSearch.length >= 2
+                                ? t('pos.noProductsMatch', 'No products match')
+                                : t('pos.noProductsInCategory', 'No products in this category')}
+                        </span>
+                        <span className="pos-products__empty-text">
+                            {debouncedSearch.length >= 2
+                                ? t('pos.noProductsMatchHint', 'Try a different search term')
+                                : t('pos.noProductsInCategoryHint', 'Select a different category or add products')}
+                        </span>
                     </div>
                 )}
+
                 {products.map((product) => {
                     const isOutOfStock = product.stock_quantity != null && product.stock_quantity <= 0;
-                    const showStock = product.stock_quantity != null;
                     const isRecipe = product.type === 'RECIPE' || product.type === 'COMBO';
+                    const imageUrl = getImageUrl(product);
+                    const inCart = cartProductIds.has(product.id);
 
                     return (
                         <button
                             key={product.id}
-                            className={`pos-product-tile ${isOutOfStock ? 'pos-product-tile--oos' : ''}`}
+                            className={`pos-product-tile ${isOutOfStock ? 'pos-product-tile--disabled' : ''} ${inCart ? 'pos-product-tile--in-cart' : ''}`}
                             onClick={() => onAdd(product)}
                             disabled={isOutOfStock && !inventorySettings.allowNegativeStock}
                         >
+                            <div className="pos-product-tile__image">
+                                {imageUrl ? (
+                                    <img
+                                        src={imageUrl}
+                                        alt={product.name}
+                                        loading="lazy"
+                                        onError={(e) => {
+                                            (e.target as HTMLImageElement).style.display = 'none';
+                                            (e.target as HTMLImageElement).nextElementSibling?.classList.remove('pos-product-tile__img-fallback--hidden');
+                                        }}
+                                    />
+                                ) : null}
+                                <div className={`pos-product-tile__img-fallback ${imageUrl ? 'pos-product-tile__img-fallback--hidden' : ''}`}>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+                                </div>
+                            </div>
+                            <div className="pos-product-tile__body">
+                                <span className="pos-product-tile__name">{highlightMatch(product.name, debouncedSearch)}</span>
+                                {product.description && (
+                                    <span className="pos-product-tile__description">{highlightMatch(product.description, debouncedSearch)}</span>
+                                )}
+                                <span className="pos-product-tile__price">{formatCurrency(product.price)}</span>
+                            </div>
                             {isRecipe && (
-                                <span className="pos-product-badge pos-product-badge--recipe">
+                                <span className="pos-product-tile__badge">
                                     {product.type === 'COMBO' ? t('pos.type.combo', 'Combo') : t('pos.type.recipe', 'Recipe')}
                                 </span>
                             )}
                             {isOutOfStock && (
-                                <span className="pos-product-badge pos-product-badge--oos">
-                                    {t('inventory.outOfStock', 'OOS')}
+                                <span className="pos-product-tile__badge" style={{ background: 'var(--pos-danger-light)', color: 'var(--pos-danger)' }}>
+                                    {t('inventory.outOfStock', 'Out of Stock')}
                                 </span>
                             )}
-                            <div className="pos-product-tile__content">
-                                <span className="pos-product-name">{highlightMatch(product.name, debouncedSearch)}</span>
-                                <div className="pos-product-tile__footer">
-                                    <span className="pos-product-price">{formatCurrency(product.price)}</span>
-                                    {showStock && (
-                                        <span className={`pos-product-stock ${(product.stock_quantity ?? 0) < (product.min_stock_level || 5) ? 'pos-product-stock--low' : ''}`}>
-                                            {product.stock_quantity}
-                                        </span>
-                                    )}
-                                </div>
-                            </div>
+                            {inCart && (
+                                <span className="pos-product-tile__in-cart-badge" />
+                            )}
                         </button>
                     );
                 })}
+
                 {canLoadMore && (
-                    <div className="pos-load-more">
-                        <Button
-                            variant="secondary"
-                            onClick={() => setPage(p => p + 1)}
-                            isLoading={loading}
-                        >
-                            {t('common.loadMore')}
-                        </Button>
+                    <div className="pos-products__empty" style={{ gridColumn: '1 / -1', padding: '16px' }}>
+                        <button className="pos-products__retry-btn" onClick={() => setPage(p => p + 1)} disabled={loading}>
+                            {loading ? t('common.loading', 'Loading...') : t('common.loadMore', 'Load More')}
+                        </button>
                     </div>
                 )}
             </div>

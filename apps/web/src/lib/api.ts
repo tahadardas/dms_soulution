@@ -71,60 +71,55 @@ export const normalizeApiBase = (baseUrl: string) => {
     return trimmed.replace(/\/+$/, '');
 };
 
-const normalizePath = (path: string) => {
-    const rawPath = String(path || '').trim();
-    if (!rawPath) return '';
-    return rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
-};
-
-const stripApiPrefix = (path: string) => {
-    if (path === API_PATH_PREFIX) return '';
-    if (path.startsWith(`${API_PATH_PREFIX}/`)) {
-        return path.slice(API_PATH_PREFIX.length);
-    }
-    return path;
-};
-
-const joinPath = (left: string, right: string) => {
-    const normalizedLeft = left.replace(/\/+$/, '');
-    const normalizedRight = right.startsWith('/') ? right : `/${right}`;
-    return `${normalizedLeft}${normalizedRight}`;
-};
 
 export const buildApiUrl = (baseUrl: string, path: string) => {
-    const base = normalizeApiBase(baseUrl);
-    const normalizedPath = normalizePath(path);
+    // 1. Separate path and query string exactly as they are
+    const qIdx = path.indexOf('?');
+    const routePath = qIdx !== -1 ? path.slice(0, qIdx) : path;
+    const queryString = qIdx !== -1 ? path.slice(qIdx) : '';
 
-    if (base === API_PATH_PREFIX) {
-        const pathWithoutApiPrefix = stripApiPrefix(normalizedPath);
-        return `${API_PATH_PREFIX}${pathWithoutApiPrefix}`;
+    // 2. Normalize and clean the routePath (collapsing duplicates, removing outer slashes)
+    let cleanRoute = routePath.replace(/\/+/g, '/').replace(/^\/*/, '').replace(/\/*$/, '');
+
+    // Strip 'api' prefix if route starts with 'api/' or is 'api' to prevent /api/api
+    if (cleanRoute.startsWith('api/')) {
+        cleanRoute = cleanRoute.slice(4);
+    } else if (cleanRoute === 'api') {
+        cleanRoute = '';
     }
 
-    if (base.startsWith('/')) {
-        const baseHasApiPrefix = base === API_PATH_PREFIX || base.endsWith(API_PATH_PREFIX);
-        const pathToJoin = baseHasApiPrefix ? stripApiPrefix(normalizedPath) : normalizedPath;
-        return baseHasApiPrefix
-            ? joinPath(base, pathToJoin)
-            : joinPath(base, pathToJoin);
-    }
+    // 3. Normalize the base URL
+    const normalizedBase = String(baseUrl || '').trim().replace(/\/+$/, '');
+    const isAbsolute = normalizedBase.startsWith('http://') || normalizedBase.startsWith('https://');
 
-    try {
-        const url = new URL(base);
-        const basePath = url.pathname.replace(/\/+$/, '');
-        const baseHasApiPrefix = basePath === API_PATH_PREFIX || basePath.endsWith(API_PATH_PREFIX);
-        const pathToJoin = baseHasApiPrefix ? stripApiPrefix(normalizedPath) : normalizedPath;
-        url.pathname = baseHasApiPrefix
-            ? joinPath(basePath || '', pathToJoin)
-            : joinPath(basePath || '', pathToJoin);
-        url.search = '';
-        url.hash = '';
-        return url.toString();
-    } catch {
-        const baseHasApiPrefix = base === API_PATH_PREFIX || base.endsWith(API_PATH_PREFIX);
-        const pathToJoin = baseHasApiPrefix ? stripApiPrefix(normalizedPath) : normalizedPath;
-        return baseHasApiPrefix
-            ? joinPath(base, pathToJoin)
-            : joinPath(base, pathToJoin);
+    if (isAbsolute) {
+        try {
+            const url = new URL(normalizedBase);
+            let basePath = url.pathname.replace(/\/+$/, '');
+            if (!basePath.endsWith('/api') && basePath !== '/api') {
+                basePath = basePath ? `${basePath}/api` : '/api';
+            }
+            url.pathname = cleanRoute ? `${basePath}/${cleanRoute}` : basePath;
+            url.search = '';
+            url.hash = '';
+            // Re-append query string as-is without any URI encoding
+            return `${url.toString()}${queryString}`;
+        } catch {
+            let basePath = normalizedBase;
+            if (!basePath.endsWith('/api') && basePath !== '/api') {
+                basePath = basePath ? `${basePath}/api` : '/api';
+            }
+            const finalPath = cleanRoute ? `${basePath}/${cleanRoute}` : basePath;
+            return `${finalPath}${queryString}`;
+        }
+    } else {
+        // Relative path base
+        let basePath = normalizedBase;
+        if (!basePath.endsWith('/api') && basePath !== '/api') {
+            basePath = basePath ? `${basePath}/api` : '/api';
+        }
+        const finalPath = cleanRoute ? `${basePath}/${cleanRoute}` : basePath;
+        return `${finalPath}${queryString}`;
     }
 };
 

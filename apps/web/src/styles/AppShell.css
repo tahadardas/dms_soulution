@@ -1,10 +1,18 @@
 .app-sidebar__brand {
-    font-size: var(--text-lg);
+    font-family: var(--font-sans);
+    font-size: 1.25rem;
     font-weight: var(--font-bold);
-    color: var(--text-main);
+    background: var(--brand-gradient);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    padding: var(--space-4) 0;
 }
 
 .app-sidebar__footer {
+    padding: var(--space-4);
+    background: var(--bg-secondary);
+    border-radius: var(--radius-lg);
+    margin: var(--space-4);
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
@@ -13,65 +21,114 @@
 .app-sidebar__user {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 4px;
 }
 
 .app-sidebar__username {
+    font-family: var(--font-sans);
     font-weight: var(--font-bold);
     color: var(--text-main);
+    font-size: 0.95rem;
 }
 
 .app-sidebar__role {
-    font-size: var(--text-xs);
+    font-family: var(--font-sans);
+    font-size: 0.7rem;
     color: var(--text-muted);
+    font-weight: var(--font-semibold);
     text-transform: uppercase;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.1em;
 }
 
 .app-topbar__actions {
     display: flex;
     align-items: center;
-    gap: var(--space-3);
+    gap: var(--space-4);
 }
 
 .app-topbar__lang {
     display: flex;
     align-items: center;
-    gap: var(--space-1);
-    padding: 4px;
+    gap: 2px;
+    padding: 2px;
     border-radius: var(--radius-full);
-    background-color: var(--bg-secondary);
+    background: var(--bg-secondary);
 }
 
-.app-topbar__back {
-    padding-inline: var(--space-2);
+.app-topbar__lang button {
+    border-radius: var(--radius-full) !important;
 }
 
 .app-health {
-    font-size: var(--text-xs);
-    font-weight: var(--font-medium);
-    padding: 4px 10px;
+    font-size: 0.75rem;
+    font-weight: var(--font-semibold);
+    padding: 4px 12px;
     border-radius: var(--radius-full);
-    background-color: var(--bg-secondary);
-    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.app-health::before {
+    content: '';
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
 }
 
 .app-health--ok {
-    background-color: var(--color-success-bg);
-    color: var(--color-success);
+    background: rgba(16, 185, 129, 0.1);
+    color: #10b981;
+}
+
+.app-health--ok::before {
+    box-shadow: 0 0 8px #10b981;
+    animation: blink 2s infinite;
+}
+
+@keyframes blink {
+    0% { opacity: 0.4; }
+    50% { opacity: 1; }
+    100% { opacity: 0.4; }
 }
 
 .app-health--down {
-    background-color: var(--color-danger-bg);
-    color: var(--color-danger);
+    background: rgba(239, 68, 68, 0.1);
+    color: #ef4444;
 }
 
 .app-content {
     width: 100%;
     max-width: 1600px;
     margin-inline: auto;
+    padding: var(--space-6);
 }
 
-:root[dir='rtl'] .app-sidebar__role {
-    letter-spacing: 0.02em;
+/* Sidebar Item Active State */
+.dms-sidebar-item.active {
+    background: var(--brand-gradient-soft) !important;
+    color: var(--color-primary) !important;
+    border-inline-start: 4px solid var(--color-primary);
 }
+
+/* Premium Theme Toggle Micro-animation */
+.theme-toggle-btn {
+    border-radius: var(--radius-full) !important;
+    background-color: var(--bg-secondary) !important;
+    border: 1px solid var(--border-default) !important;
+    transition: transform var(--transition-base), background-color var(--transition-base), box-shadow var(--transition-base) !important;
+}
+
+.theme-toggle-btn:hover {
+    transform: rotate(20deg) scale(1.1);
+    background-color: var(--bg-surface-hover) !important;
+    border-color: var(--color-primary) !important;
+    box-shadow: var(--shadow-sm);
+}
+
+/* Premium general layouts */
+.app-content {
+    animation: fadeIn var(--transition-base);
+}
+

@@ -1,16 +1,198 @@
 {
   "nav": {
     "routes": {
+      "accounts": {
+        "navLabel": "دليل الحسابات",
+        "subtitle": "دليل الحسابات",
+        "title": "الحسابات"
+      },
+      "deliveryCouriers": {
+        "navLabel": "مناديب التوصيل",
+        "subtitle": "إدارة وحساب عمولات المناديب",
+        "title": "مناديب التوصيل"
+      },
       "dashboard": {
-        "title": "لوحة التحكم",
-        "subtitle": "نظرة عامة على أداء الأعمال والإحصائيات الحيوية"
+        "navLabel": "لوحة التحكم",
+        "subtitle": "لوحة التحكم",
+        "title": "لوحة التحكم"
+      },
+      "inventory": {
+        "navLabel": "المخزون",
+        "subtitle": "المخزون",
+        "title": "المخزون"
+      },
+      "inventoryAdjust": {
+        "navLabel": "تعديل المخزون",
+        "subtitle": "تعديل المخزون",
+        "title": "تعديل المخزون"
+      },
+      "inventoryMovements": {
+        "navLabel": "حركات المخزون",
+        "subtitle": "حركات المخزون",
+        "title": "حركات المخزون"
+      },
+      "inventoryTransfers": {
+        "navLabel": "تحويلات المخزون",
+        "subtitle": "تحويلات المخزون",
+        "title": "تحويلات المخزون"
+      },
+      "journals": {
+        "navLabel": "قيود اليومية",
+        "subtitle": "قيود اليومية",
+        "title": "قيود اليومية"
+      },
+      "journalsDetail": {
+        "subtitle": "تفاصيل القيد",
+        "title": "تفاصيل القيد"
+      },
+      "journalsNew": {
+        "subtitle": "قيد جديد",
+        "title": "قيد جديد"
+      },
+      "ledger": {
+        "navLabel": "دفتر الأستاذ",
+        "subtitle": "دفتر الأستاذ",
+        "title": "دفتر الأستاذ"
+      },
+      "login": {
+        "title": "تسجيل الدخول"
       },
       "pos": {
+        "navLabel": "نقطة البيع",
+        "subtitle": "واجهة المبيعات السريعة",
         "title": "نقطة البيع"
       },
+      "posSessions": {
+        "navLabel": "إدارة الجلسات",
+        "subtitle": "عرض وإغلاق الجلسات المفتوحة",
+        "title": "الجلسات المفتوحة"
+      },
+      "purchaseInvoices": {
+        "navLabel": "فواتير المشتريات",
+        "subtitle": "إدارة مشتريات المخزون",
+        "title": "المشتريات"
+      },
+      "suppliers": {
+        "navLabel": "الموردين",
+        "subtitle": "إدارة الموردين وحساباتهم المالية",
+        "title": "الموردين"
+      },
+      "customers": {
+        "navLabel": "الزبائن",
+        "subtitle": "إدارة الزبائن وحساباتهم المالية",
+        "title": "الزبائن"
+      },
+      "salesInvoices": {
+        "navLabel": "فواتير المبيعات",
+        "subtitle": "إدارة المبيعات المتعددة الأسطر",
+        "title": "المبيعات"
+      },
+      "printers": {
+        "navLabel": "الطابعات",
+        "subtitle": "الطابعات",
+        "title": "الطابعات"
+      },
+      "printersJobs": {
+        "navLabel": "مهام الطباعة",
+        "subtitle": "مهام الطباعة",
+        "title": "مهام الطباعة"
+      },
+      "printersRoutes": {
+        "navLabel": "مسارات الطباعة",
+        "subtitle": "مسارات الطباعة",
+        "title": "مسارات الطباعة"
+      },
+      "printersTemplates": {
+        "navLabel": "قوالب الطباعة",
+        "subtitle": "قوالب الطباعة",
+        "title": "قوالب الطباعة"
+      },
       "products": {
+        "navLabel": "المنتجات",
+        "subtitle": "المنتجات",
         "title": "المنتجات"
+      },
+      "productsDetail": {
+        "subtitle": "تفاصيل المنتج",
+        "title": "تفاصيل المنتج"
+      },
+      "productsNew": {
+        "subtitle": "منتج جديد",
+        "title": "منتج جديد"
+      },
+      "reports": {
+        "navLabel": "التقارير",
+        "subtitle": "التقارير",
+        "title": "التقارير"
+      },
+      "reportsInventory": {
+        "navLabel": "تقرير المخزون",
+        "subtitle": "تقرير المخزون",
+        "title": "تقرير المخزون"
+      },
+      "reportsMargins": {
+        "navLabel": "تقرير الهوامش",
+        "subtitle": "تقرير الهوامش",
+        "title": "تقرير الهوامش"
+      },
+      "reportsSales": {
+        "navLabel": "تقرير المبيعات",
+        "subtitle": "تقرير المبيعات",
+        "title": "تقرير المبيعات"
+      },
+      "reportsSessionsZ": {
+        "navLabel": "تقرير Z للجلسات",
+        "subtitle": "تقرير Z للجلسات",
+        "title": "تقرير Z"
+      },
+      "reportsTrialBalance": {
+        "navLabel": "ميزان المراجعة",
+        "subtitle": "ميزان المراجعة",
+        "title": "ميزان المراجعة"
+      },
+      "settings": {
+        "navLabel": "الإعدادات",
+        "subtitle": "الإعدادات",
+        "title": "الإعدادات"
+      },
+      "users": {
+        "navLabel": "إدارة المستخدمين",
+        "subtitle": "إدارة مستخدمي النظام والصلاحيات",
+        "title": "المستخدمين"
+      },
+      "backups": {
+        "navLabel": "إدارة النسخ الاحتياطي",
+        "subtitle": "النسخ الاحتياطي واستعادة البيانات",
+        "title": "النسخ الاحتياطي"
+      },
+      "auditLogs": {
+        "navLabel": "سجل المراجعة",
+        "subtitle": "تتبع العمليات الحساسة في النظام",
+        "title": "سجل المراجعة"
+      },
+      "trialBalance": {
+        "navLabel": "ميزان المراجعة",
+        "subtitle": "ميزان المراجعة",
+        "title": "ميزان المراجعة"
       }
+    },
+    "sections": {
+      "accounting": "المحاسبة",
+      "administration": "الإدارة",
+      "catalog": "الكتالوج",
+      "general": "عام",
+      "inventory": "المخزون",
+      "operations": "العمليات",
+      "printing": "الطباعة",
+      "reports": "التقارير",
+      "delivery": "التوصيل"
+    },
+    "topbar": {
+      "apiChecking": "جارٍ التحقق من الاتصال...",
+      "apiOffline": "غير متصل بالخادم",
+      "apiOnline": "متصل بالخادم",
+      "launchPos": "تشغيل نقاط البيع",
+      "signOut": "تسجيل الخروج"
     }
   },
   "invoices": {
@@ -145,7 +327,8 @@
     "empty": {
       "title": "لا يوجد زبائن",
       "description": "ابدأ بإضافة أول زبون لربطه بفواتير المبيع."
-    }
+    },
+    "accountLinked": "الحساب مرتبط"
   },
   "accounts": {
     "actions": {
@@ -249,6 +432,8 @@
     "saveChanges": "حفظ التغييرات",
     "search": "بحث",
     "searchMinHint": "اكتب حرفين على الأقل للبحث.",
+    "showMenus": "إظهار القوائم",
+    "hideMenus": "إخفاء القوائم",
     "standardPage": {
       "contentTitle": "المحتوى",
       "emptyDescription": "اربط مصدر بيانات أو أنشئ سجلًا جديدًا للبدء.",
@@ -283,7 +468,11 @@
     "unmapped": "غير مربوط",
     "viewEntry": "عرض القيد",
     "viewJournalEntry": "عرض قيد اليومية",
-    "yes": "نعم"
+    "yes": "نعم",
+    "clear": "مسح",
+    "defaultBranch": "الفرع الافتراضي",
+    "loadMore": "تحميل المزيد",
+    "retry": "إعادة المحاولة"
   },
   "errors": {
     "accounts": {
@@ -301,6 +490,15 @@
     },
     "auth": {
       "loginFailed": "تعذر إكمال العملية لـ مصادقة."
+    },
+    "api": {
+      "forbidden": "لا تملك صلاحية تنفيذ هذا الإجراء.",
+      "generic": "تعذر تنفيذ الطلب. يرجى المحاولة مجدداً.",
+      "invalidCredentials": "اسم المستخدم أو كلمة المرور غير صحيحة.",
+      "network": "تعذر الاتصال بخادم API. تحقق من الشبكة أو عنوان API.",
+      "serverError": "حدث خطأ في الخادم. يرجى المحاولة لاحقاً.",
+      "sessionExpired": "انتهت الجلسة، الرجاء تسجيل الدخول مجدداً.",
+      "timeout": "انتهت مهلة طلب API. يرجى المحاولة مجدداً."
     },
     "dashboard": {
       "loadFailed": "تعذر تحميل لوحة التحكم."
@@ -715,202 +913,6 @@
       "title": "قيود اليومية"
     }
   },
-  "nav": {
-    "routes": {
-      "accounts": {
-        "navLabel": "دليل الحسابات",
-        "subtitle": "دليل الحسابات",
-        "title": "الحسابات"
-      },
-      "deliveryCouriers": {
-        "navLabel": "مناديب التوصيل",
-        "subtitle": "إدارة وحساب عمولات المناديب",
-        "title": "مناديب التوصيل"
-      },
-      "dashboard": {
-        "navLabel": "لوحة التحكم",
-        "subtitle": "لوحة التحكم",
-        "title": "لوحة التحكم"
-      },
-      "inventory": {
-        "navLabel": "المخزون",
-        "subtitle": "المخزون",
-        "title": "المخزون"
-      },
-      "inventoryAdjust": {
-        "navLabel": "تعديل المخزون",
-        "subtitle": "تعديل المخزون",
-        "title": "تعديل المخزون"
-      },
-      "inventoryMovements": {
-        "navLabel": "حركات المخزون",
-        "subtitle": "حركات المخزون",
-        "title": "حركات المخزون"
-      },
-      "inventoryTransfers": {
-        "navLabel": "تحويلات المخزون",
-        "subtitle": "تحويلات المخزون",
-        "title": "تحويلات المخزون"
-      },
-      "journals": {
-        "navLabel": "قيود اليومية",
-        "subtitle": "قيود اليومية",
-        "title": "قيود اليومية"
-      },
-      "journalsDetail": {
-        "subtitle": "تفاصيل القيد",
-        "title": "تفاصيل القيد"
-      },
-      "journalsNew": {
-        "subtitle": "قيد جديد",
-        "title": "قيد جديد"
-      },
-      "ledger": {
-        "navLabel": "دفتر الأستاذ",
-        "subtitle": "دفتر الأستاذ",
-        "title": "دفتر الأستاذ"
-      },
-      "login": {
-        "title": "تسجيل الدخول"
-      },
-      "pos": {
-        "navLabel": "نقطة البيع",
-        "subtitle": "واجهة المبيعات السريعة",
-        "title": "نقطة البيع"
-      },
-      "posSessions": {
-        "navLabel": "إدارة الجلسات",
-        "subtitle": "عرض وإغلاق الجلسات المفتوحة",
-        "title": "الجلسات المفتوحة"
-      },
-      "purchaseInvoices": {
-        "navLabel": "فواتير المشتريات",
-        "subtitle": "إدارة مشتريات المخزون",
-        "title": "المشتريات"
-      },
-      "suppliers": {
-        "navLabel": "الموردين",
-        "subtitle": "إدارة الموردين وحساباتهم المالية",
-        "title": "الموردين"
-      },
-      "customers": {
-        "navLabel": "الزبائن",
-        "subtitle": "إدارة الزبائن وحساباتهم المالية",
-        "title": "الزبائن"
-      },
-      "salesInvoices": {
-        "navLabel": "فواتير المبيعات",
-        "subtitle": "إدارة المبيعات المتعددة الأسطر",
-        "title": "المبيعات"
-      },
-      "printers": {
-        "navLabel": "الطابعات",
-        "subtitle": "الطابعات",
-        "title": "الطابعات"
-      },
-      "printersJobs": {
-        "navLabel": "مهام الطباعة",
-        "subtitle": "مهام الطباعة",
-        "title": "مهام الطباعة"
-      },
-      "printersRoutes": {
-        "navLabel": "مسارات الطباعة",
-        "subtitle": "مسارات الطباعة",
-        "title": "مسارات الطباعة"
-      },
-      "printersTemplates": {
-        "navLabel": "قوالب الطباعة",
-        "subtitle": "قوالب الطباعة",
-        "title": "قوالب الطباعة"
-      },
-      "products": {
-        "navLabel": "المنتجات",
-        "subtitle": "المنتجات",
-        "title": "المنتجات"
-      },
-      "productsDetail": {
-        "subtitle": "تفاصيل المنتج",
-        "title": "تفاصيل المنتج"
-      },
-      "productsNew": {
-        "subtitle": "منتج جديد",
-        "title": "منتج جديد"
-      },
-      "reports": {
-        "navLabel": "التقارير",
-        "subtitle": "التقارير",
-        "title": "التقارير"
-      },
-      "reportsInventory": {
-        "navLabel": "تقرير المخزون",
-        "subtitle": "تقرير المخزون",
-        "title": "تقرير المخزون"
-      },
-      "reportsMargins": {
-        "navLabel": "تقرير الهوامش",
-        "subtitle": "تقرير الهوامش",
-        "title": "تقرير الهوامش"
-      },
-      "reportsSales": {
-        "navLabel": "تقرير المبيعات",
-        "subtitle": "تقرير المبيعات",
-        "title": "تقرير المبيعات"
-      },
-      "reportsSessionsZ": {
-        "navLabel": "تقرير Z للجلسات",
-        "subtitle": "تقرير Z للجلسات",
-        "title": "تقرير Z"
-      },
-      "reportsTrialBalance": {
-        "navLabel": "ميزان المراجعة",
-        "subtitle": "ميزان المراجعة",
-        "title": "ميزان المراجعة"
-      },
-      "settings": {
-        "navLabel": "الإعدادات",
-        "subtitle": "الإعدادات",
-        "title": "الإعدادات"
-      },
-      "users": {
-        "navLabel": "إدارة المستخدمين",
-        "subtitle": "إدارة مستخدمي النظام والصلاحيات",
-        "title": "المستخدمين"
-      },
-      "backups": {
-        "navLabel": "إدارة النسخ الاحتياطي",
-        "subtitle": "النسخ الاحتياطي واستعادة البيانات",
-        "title": "النسخ الاحتياطي"
-      },
-      "auditLogs": {
-        "navLabel": "سجل المراجعة",
-        "subtitle": "تتبع العمليات الحساسة في النظام",
-        "title": "سجل المراجعة"
-      },
-      "trialBalance": {
-        "navLabel": "ميزان المراجعة",
-        "subtitle": "ميزان المراجعة",
-        "title": "ميزان المراجعة"
-      }
-    },
-    "sections": {
-      "accounting": "المحاسبة",
-      "administration": "الإدارة",
-      "catalog": "الكتالوج",
-      "general": "عام",
-      "inventory": "المخزون",
-      "operations": "العمليات",
-      "printing": "الطباعة",
-      "reports": "التقارير",
-      "delivery": "التوصيل"
-    },
-    "topbar": {
-      "apiChecking": "جارٍ التحقق من الاتصال...",
-      "apiOffline": "غير متصل بالخادم",
-      "apiOnline": "متصل بالخادم",
-      "launchPos": "تشغيل نقاط البيع",
-      "signOut": "تسجيل الخروج"
-    }
-  },
   "pos": {
     "addNote": "إضافة ملاحظة",
     "apiBaseUrl": "رابط API الأساسي",
@@ -940,12 +942,18 @@
     "customerSelection": "اختر العميل",
     "customerSearchPlaceholder": "ابحث بالاسم أو الهاتف...",
     "payments": {
-        "cash": "نقدي",
-        "card": "بطاقة",
-        "transfer": "تحويل",
-        "credit": "على الحساب"
+      "cash": "نقدي",
+      "card": "بطاقة",
+      "transfer": "تحويل",
+      "credit": "على الحساب"
     },
-    "paymentMethod": "طريقة الدفع",
+    "paymentMethod": {
+      "label": "وسيلة التحصيل",
+      "CASH": "نقدي",
+      "CARD": "بطاقة",
+      "TRANSFER": "تحويل",
+      "CREDIT": "على الحساب"
+    },
     "submitCreditOrder": "تنفيذ كآجل/ذمم",
     "confirmRefund": "تأكيد استرداد {{count}} عنصر بإجمالي {{total}}؟",
     "currentOrder": "الطلب الحالي",
@@ -958,6 +966,8 @@
     "loading": "جاري تحميل نقطة البيع...",
     "loadingProducts": "جاري تحميل المنتجات",
     "noProducts": "لا توجد منتجات",
+    "noProductsMatch": "لا توجد منتجات مطابقة",
+    "noProductsInCategory": "لا توجد منتجات في هذا التصنيف",
     "noSession": "لا توجد جلسة",
     "openingCash": "النقد الافتتاحي",
     "orderNotes": "ملاحظات الطلب",
@@ -1044,12 +1054,6 @@
       "PAY_NOW": "دفع فوري",
       "PAY_LATER": "دفع لاحق (عند التحصيل)"
     },
-    "paymentMethod": {
-      "label": "وسيلة التحصيل",
-      "CASH": "نقد",
-      "CARD": "بطاقة",
-      "TRANSFER": "تحويل"
-    },
     "pendingOrders": {
       "title": "الطلبات المعلقة",
       "empty": "لا توجد طلبات معلقة",
@@ -1096,7 +1100,11 @@
       "UNPAID": "غير مدفوع"
     },
     "lastOrder": "آخر طلب: {{orderNumber}} — {{total}}",
-    "orderSaved": "تم حفظ الطلب بنجاح ✓"
+    "orderSaved": "تم حفظ الطلب بنجاح ✓",
+    "type": {
+      "combo": "كومبو",
+      "recipe": "وصفة"
+    }
   },
   "products": {
     "actions": {
@@ -1240,61 +1248,60 @@
   },
   "reports": {
     "dashboard": {
-      "actions": {
-        "viewInventory": "عرض المخزون",
-        "viewMargins": "عرض الهوامش",
-        "viewSales": "عرض المبيعات",
-        "viewSessions": "عرض جلسات"
-      },
-      "alerts": {
-        "allClear": "الكل مسح",
-        "badge": {
-          "success": "ناجح",
-          "warning": "تحذير"
-        },
-        "lowStock": "{{count}} عنصر منخفض المخزون",
-        "lowStockFallback": "منخفض Stock افتراضي",
-        "lowStockItem": "{{name}} أقل من الحد الأدنى ({{current}}/{{min}})",
-        "noCritical": "لا حرج",
-        "title": "التنبيهات"
-      },
-      "dailySales": "يومي المبيعات",
-      "kpiBadges": {
-        "action": "إجراء",
-        "clear": "مسح",
-        "custom": "مخصص",
-        "live": "مباشر",
-        "month": "شهر",
-        "perOrder": "لكل طلب",
-        "tickets": "فواتير",
-        "today": "اليوم",
-        "week": "أسبوع"
-      },
-      "kpiHints": {
-        "avgOrder": "متوسط الطلب",
-        "avgOrderValue": "متوسط قيمة الطلب: {{value}}",
-        "itemsBelowMin": "عناصر أقل من الحد الأدنى",
-        "marginRate": "نسبة الهامش: {{value}}%",
-        "openSessionsCash": "فتح جلسات نقد",
-        "postedRevenue": "مرحّل الإيرادات"
-      },
-      "kpis": {
-        "avgTicket": "متوسط الفاتورة",
-        "cashOnHand": "النقد المتاح",
-        "grossMargin": "الهامش الإجمالي",
-        "lowStock": "انخفاض المخزون",
-        "orders": "طلبات",
-        "sales": "المبيعات"
-      },
-      "loading": "جاري تحميل لوحة التحكم...",
-      "quick": {
-        "month": "شهر",
-        "today": "اليوم",
-        "week": "أسبوع"
-      },
       "table": {
         "date": "التاريخ",
         "revenue": "الإيرادات"
+      },
+      "quick": {
+        "today": "اليوم",
+        "week": "أسبوع",
+        "month": "شهر"
+      },
+      "kpis": {
+        "sales": "المبيعات",
+        "grossMargin": "هامش الربح",
+        "orders": "الطلبات",
+        "avgTicket": "متوسط الفاتورة",
+        "cashOnHand": "النقد المتوفر",
+        "lowStock": "نقص المخزون"
+      },
+      "kpiHints": {
+        "postedRevenue": "الإيرادات المرحلة",
+        "marginRate": "معدل الهامش {{value}}%",
+        "avgOrderValue": "متوسط القيمة {{value}}",
+        "avgOrder": "متوسط الطلب",
+        "openSessionsCash": "النقد في الجلسات المفتوحة",
+        "itemsBelowMin": "أصناف دون الحد الأدنى"
+      },
+      "kpiBadges": {
+        "today": "اليوم",
+        "week": "هذا الأسبوع",
+        "month": "هذا الشهر",
+        "custom": "مخصص",
+        "tickets": "تذاكر",
+        "live": "مباشر",
+        "action": "يتطلب إجراء",
+        "clear": "سليم"
+      },
+      "actions": {
+        "viewSales": "عرض المبيعات",
+        "viewMargins": "عرض الهوامش",
+        "viewSessions": "عرض الجلسات",
+        "viewInventory": "عرض المخزون"
+      },
+      "dailySales": "المبيعات اليومية",
+      "loading": "جارٍ التحميل...",
+      "alerts": {
+        "title": "تنبيهات النظام",
+        "lowStock": "{{count}} أصناف منخفضة",
+        "allClear": "لا توجد تنبيهات",
+        "noCritical": "كل شيء يبدو جيداً! لا توجد تنبيهات حرجة حالياً.",
+        "lowStockItem": "الصنف {{name}} منخفض (المتوفر: {{current}}، الحد الأدنى: {{min}})",
+        "lowStockItemShort": "المتوفر: {{current}} (الحد: {{min}})",
+        "badge": {
+          "warning": "تحذير",
+          "success": "سليم"
+        }
       }
     },
     "hub": {
@@ -1614,63 +1621,6 @@
       },
       "title": "تقرير Z للجلسات"
     },
-    "dashboard": {
-      "table": {
-        "date": "التاريخ",
-        "revenue": "الإيرادات"
-      },
-      "quick": {
-        "today": "اليوم",
-        "week": "أسبوع",
-        "month": "شهر"
-      },
-      "kpis": {
-        "sales": "المبيعات",
-        "grossMargin": "هامش الربح",
-        "orders": "الطلبات",
-        "avgTicket": "متوسط الفاتورة",
-        "cashOnHand": "النقد المتوفر",
-        "lowStock": "نقص المخزون"
-      },
-      "kpiHints": {
-        "postedRevenue": "الإيرادات المرحلة",
-        "marginRate": "معدل الهامش {{value}}%",
-        "avgOrderValue": "متوسط القيمة {{value}}",
-        "avgOrder": "متوسط الطلب",
-        "openSessionsCash": "النقد في الجلسات المفتوحة",
-        "itemsBelowMin": "أصناف دون الحد الأدنى"
-      },
-      "kpiBadges": {
-        "today": "اليوم",
-        "week": "هذا الأسبوع",
-        "month": "هذا الشهر",
-        "custom": "مخصص",
-        "tickets": "تذاكر",
-        "live": "مباشر",
-        "action": "يتطلب إجراء",
-        "clear": "سليم"
-      },
-      "actions": {
-        "viewSales": "عرض المبيعات",
-        "viewMargins": "عرض الهوامش",
-        "viewSessions": "عرض الجلسات",
-        "viewInventory": "عرض المخزون"
-      },
-      "dailySales": "المبيعات اليومية",
-      "loading": "جارٍ التحميل...",
-      "alerts": {
-        "title": "تنبيهات النظام",
-        "lowStock": "{{count}} أصناف منخفضة",
-        "allClear": "لا توجد تنبيهات",
-        "noCritical": "كل شيء يبدو جيداً! لا توجد تنبيهات حرجة حالياً.",
-        "lowStockItem": "الصنف {{name}} منخفض (المتوفر: {{current}}، الحد الأدنى: {{min}})",
-        "lowStockItemShort": "المتوفر: {{current}} (الحد: {{min}})",
-        "badge": {
-          "warning": "تحذير",
-          "success": "سليم"
-        }
-      }
-    },
     "trialBalance": {
       "empty": "لا يوجد ميزان مراجعة",
       "filters": {
@@ -1731,12 +1681,17 @@
     "deviceConfig": {
       "apiBaseUrl": "API العنوان",
       "apiPlaceholder": "أدخل API",
+      "connectionFailed": "فشل الاتصال.",
+      "connectionSuccess": "تم الاتصال بنجاح.",
+      "connectionUnexpected": "استجاب الخادم لكن حالة الصحة غير متوقعة.",
+      "effectiveUrl": "العنوان المستخدم فعلياً",
       "goToPos": "انتقال إلى نقاط البيع",
       "kioskHint": "وضع عرض كامل للشاشة",
       "kioskMode": "وضع الكشك",
       "loading": "جاري تحميل الجهاز الإعدادات...",
       "save": "حفظ",
       "subtitle": "إعدادات الجهاز",
+      "testConnection": "اختبار الاتصال",
       "tip": "تلميح",
       "title": "إعدادات الجهاز"
     },

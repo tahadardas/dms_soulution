@@ -131,7 +131,8 @@
     "empty": {
       "title": "No Customers",
       "description": "Start by adding your first customer to link with sales invoices."
-    }
+    },
+    "accountLinked": "Account linked"
   },
   "accounts": {
     "actions": {
@@ -235,6 +236,8 @@
     "saveChanges": "Save Changes",
     "search": "Search",
     "searchMinHint": "Type at least 2 characters to search.",
+    "showMenus": "Show Menus",
+    "hideMenus": "Hide Menus",
     "standardPage": {
       "contentTitle": "Content",
       "emptyDescription": "Connect a data source or create a new record to get started.",
@@ -269,7 +272,11 @@
     "unmapped": "Unmapped",
     "viewEntry": "View Entry",
     "viewJournalEntry": "View Journal Entry",
-    "yes": "Yes"
+    "yes": "Yes",
+    "clear": "Clear",
+    "defaultBranch": "Default Branch",
+    "loadMore": "Load More",
+    "retry": "Retry"
   },
   "errors": {
     "accounts": {
@@ -287,6 +294,15 @@
     },
     "auth": {
       "loginFailed": "Failed to complete authentication."
+    },
+    "api": {
+      "forbidden": "You do not have permission to perform this action.",
+      "generic": "Request failed. Please try again.",
+      "invalidCredentials": "Invalid username or password.",
+      "network": "Cannot connect to the API server. Check the network or API address.",
+      "serverError": "Server error. Please try again later.",
+      "sessionExpired": "Your session has expired. Please sign in again.",
+      "timeout": "The API request timed out. Please try again."
     },
     "dashboard": {
       "loadFailed": "Failed to load dashboard."
@@ -931,12 +947,18 @@
     "customerSelection": "Select Customer",
     "customerSearchPlaceholder": "Search by name or phone...",
     "payments": {
-        "cash": "Cash",
-        "card": "Card",
-        "transfer": "Transfer",
-        "credit": "On Account"
+      "cash": "Cash",
+      "card": "Card",
+      "transfer": "Transfer",
+      "credit": "On Account"
     },
-    "paymentMethod": "Payment Method",
+    "paymentMethod": {
+      "label": "Payment Method",
+      "CASH": "Cash",
+      "CARD": "Card",
+      "TRANSFER": "Transfer",
+      "CREDIT": "On Account"
+    },
     "submitCreditOrder": "Submit as Credit",
     "confirmRefund": "Confirm refund of {{count}} items with total {{total}}?",
     "currentOrder": "Current Order",
@@ -950,6 +972,8 @@
     "loading": "Loading POS...",
     "loadingProducts": "Loading Products",
     "noProducts": "No Products",
+    "noProductsMatch": "No products match",
+    "noProductsInCategory": "No products in this category",
     "noSession": "No Session",
     "openingCash": "Opening Cash",
     "orderNotes": "Order Notes",
@@ -1036,12 +1060,6 @@
       "PAY_NOW": "Pay Now",
       "PAY_LATER": "Pay Later (On Collection)"
     },
-    "paymentMethod": {
-      "label": "Collection Method",
-      "CASH": "Cash",
-      "CARD": "Card",
-      "TRANSFER": "Transfer"
-    },
     "pendingOrders": {
       "title": "Pending Orders",
       "empty": "No pending orders",
@@ -1088,7 +1106,11 @@
       "UNPAID": "Unpaid"
     },
     "lastOrder": "Last order: {{orderNumber}} — {{total}}",
-    "orderSaved": "Order saved successfully ✓"
+    "orderSaved": "Order saved successfully ✓",
+    "type": {
+      "combo": "Combo",
+      "recipe": "Recipe"
+    }
   },
   "products": {
     "actions": {
@@ -1666,12 +1688,17 @@
     "deviceConfig": {
       "apiBaseUrl": "API Base URL",
       "apiPlaceholder": "Enter API",
+      "connectionFailed": "Connection failed.",
+      "connectionSuccess": "Connection successful.",
+      "connectionUnexpected": "The server responded, but the health status was unexpected.",
+      "effectiveUrl": "Effective URL",
       "goToPos": "Go to POS",
       "kioskHint": "Kiosk",
       "kioskMode": "Kiosk Mode",
       "loading": "Loading device configuration...",
       "save": "Save",
       "subtitle": "Device Settings",
+      "testConnection": "Test connection",
       "tip": "Tip",
       "title": "Device Settings"
     },

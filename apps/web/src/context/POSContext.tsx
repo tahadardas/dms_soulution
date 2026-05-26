@@ -3,12 +3,14 @@ import { useApi } from '../hooks/useApi';
 import { useAuth } from './AuthContext';
 import { OrderType } from '../types/orders';
 import { POSOrderSchema } from '@dms/shared';
+import { withQuery } from '../lib/query';
 
 export interface Product {
     id: number;
     name: string;
     price: number;
     sku: string;
+    description?: string | null;
     stock_quantity?: number | null;
     type?: string;
     min_stock_level?: number | null;
@@ -103,11 +105,11 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
 
     useEffect(() => {
         let mounted = true;
-        if (!user) {
+        if (!user || user.mustChangePassword) {
             setSession(null);
             return;
         }
-        api<{ id: string; status: POSSession['status'] } | null>(`/pos/sessions/active?stationId=${stationId}`)
+        api<{ id: string; status: POSSession['status'] } | null>(withQuery('/pos/sessions/active', { stationId }))
             .then((data) => {
                 if (mounted && data?.id) {
                     setSession({ id: data.id, status: data.status || 'OPEN' });
@@ -172,7 +174,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             }
         } catch (err: any) {
             if (String(err?.message || '').includes('open session')) {
-                const active = await api<{ id: string; status: POSSession['status'] } | null>(`/pos/sessions/active?stationId=${stationId}`);
+                const active = await api<{ id: string; status: POSSession['status'] } | null>(withQuery('/pos/sessions/active', { stationId }));
                 if (active?.id) {
                     setSession({ id: active.id, status: active.status || 'OPEN' });
                     return;

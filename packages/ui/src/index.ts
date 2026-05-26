@@ -19,6 +19,7 @@ export * from './components/POSLayout';
 export * from './components/FormField';
 export * from './components/MoneyInput';
 export * from './components/StandardPage';
+export * from './components/ImageUploader';
 
 // Context & Providers
 export * from './context/ThemeContext';

@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Card, CardContent, CardHeader, CardTitle, DateRangePicker, StatusBadge, Table, Column } from '@dms/ui';
+import { Button, Card, CardContent, CardHeader, CardTitle, DateRangePicker, StatusBadge, Table, Column, Skeleton } from '@dms/ui';
 import { useNavigate } from 'react-router-dom';
 import { useApi } from '../hooks/useApi';
+import { useAuth } from '../context/AuthContext';
+import { withQuery } from '../lib/query';
 import { useTranslation } from 'react-i18next';
 import { useCurrency } from '../hooks/useCurrency';
 import { formatDate, formatMoney, normalizeLocale } from '../utils/format';
@@ -47,9 +49,9 @@ const toRangeIso = (value: string, end: boolean) => {
 
 const KPICard: React.FC<{
     title: string;
-    value: string;
+    value: React.ReactNode;
     hint?: string;
-    badgeText?: string;
+    badgeText?: React.ReactNode;
     badgeVariant?: 'success' | 'warning' | 'danger' | 'info';
     actionLabel?: string;
     onAction?: () => void;
@@ -68,8 +70,8 @@ const KPICard: React.FC<{
             )}
         </div>
         <div className="dashboard-kpi__content">
-            <p className="dashboard-kpi__label">{title}</p>
-            <p className="dashboard-kpi__value">{value}</p>
+            <span className="dashboard-kpi__label">{title}</span>
+            <span className="dashboard-kpi__value">{value}</span>
             {hint && (
                 <div className="dashboard-kpi__footer">
                     <span className={`dashboard-kpi__trend dashboard-kpi__trend--${trend || 'neutral'}`}>
@@ -90,6 +92,7 @@ const KPICard: React.FC<{
 
 export const DashboardPage: React.FC = () => {
     const api = useApi();
+    const { user } = useAuth();
     const navigate = useNavigate();
     const { t, i18n } = useTranslation();
     const [stats, setStats] = useState<DashboardStats | null>(null);
@@ -134,16 +137,23 @@ export const DashboardPage: React.FC = () => {
     };
 
     useEffect(() => {
+        if (!user || user.mustChangePassword) return;
         const load = async () => {
             setLoading(true);
             setError('');
             try {
                 const [statsData, dailySales] = await Promise.all([
                     api<DashboardStats>(
-                        `/reports/dashboard?startDate=${toRangeIso(range.startDate, false)}&endDate=${toRangeIso(range.endDate, true)}`
+                        withQuery('/reports/dashboard', {
+                            startDate: toRangeIso(range.startDate, false),
+                            endDate: toRangeIso(range.endDate, true)
+                        })
                     ),
                     api<DailySale[]>(
-                        `/reports/daily-sales?startDate=${toRangeIso(range.startDate, false)}&endDate=${toRangeIso(range.endDate, true)}`
+                        withQuery('/reports/daily-sales', {
+                            startDate: toRangeIso(range.startDate, false),
+                            endDate: toRangeIso(range.endDate, true)
+                        })
                     )
                 ]);
                 setStats(statsData);
@@ -155,7 +165,7 @@ export const DashboardPage: React.FC = () => {
             }
         };
         load();
-    }, [api, range, t]);
+    }, [api, range, t, user]);
 
     const salesColumns: Column<DailySale>[] = useMemo(
         () => [
@@ -218,10 +228,10 @@ export const DashboardPage: React.FC = () => {
             <div className="dashboard-grid-v2">
                 <KPICard
                     title={t('reports.dashboard.kpis.sales')}
-                    value={stats ? formatCurrency(stats.totalSales) : '...'}
+                    value={stats ? formatCurrency(stats.totalSales) : <Skeleton width="120px" height="30px" />}
                     hint={t('reports.dashboard.kpiHints.postedRevenue')}
                     icon={<TrendingUp size={24} />}
-                    badgeText={t(`reports.dashboard.kpiBadges.${quickRange}`)}
+                    badgeText={stats ? t(`reports.dashboard.kpiBadges.${quickRange}`) : <Skeleton width="50px" height="18px" />}
                     badgeVariant="info"
                     trend="up"
                     actionLabel={t('reports.dashboard.actions.viewSales')}
@@ -229,10 +239,10 @@ export const DashboardPage: React.FC = () => {
                 />
                 <KPICard
                     title={t('reports.dashboard.kpis.grossMargin')}
-                    value={stats ? formatCurrency(stats.grossMargin) : '...'}
+                    value={stats ? formatCurrency(stats.grossMargin) : <Skeleton width="120px" height="30px" />}
                     hint={stats ? t('reports.dashboard.kpiHints.marginRate', { value: ((stats.grossMargin / (stats.totalSales || 1)) * 100).toFixed(1) }) : undefined}
                     icon={<ArrowUpRight size={24} />}
-                    badgeText={stats ? `${((stats.grossMargin / (stats.totalSales || 1)) * 100).toFixed(1)}%` : '...'}
+                    badgeText={stats ? `${((stats.grossMargin / (stats.totalSales || 1)) * 100).toFixed(1)}%` : <Skeleton width="50px" height="18px" />}
                     badgeVariant={stats && stats.grossMargin >= 0 ? 'success' : 'danger'}
                     trend={stats && stats.grossMargin >= 0 ? 'up' : 'down'}
                     actionLabel={t('reports.dashboard.actions.viewMargins')}
@@ -240,30 +250,30 @@ export const DashboardPage: React.FC = () => {
                 />
                 <KPICard
                     title={t('reports.dashboard.kpis.orders')}
-                    value={stats ? stats.totalOrders.toString() : '...'}
+                    value={stats ? stats.totalOrders.toString() : <Skeleton width="120px" height="30px" />}
                     hint={stats ? t('reports.dashboard.kpiHints.avgOrderValue', { value: formatCurrency(stats.averageOrderValue) }) : undefined}
                     icon={<ShoppingCart size={24} />}
-                    badgeText={t('reports.dashboard.kpiBadges.tickets')}
+                    badgeText={stats ? t('reports.dashboard.kpiBadges.tickets') : <Skeleton width="50px" height="18px" />}
                     badgeVariant="info"
                     actionLabel={t('reports.dashboard.actions.viewSessions')}
                     onAction={() => navigate('/reports/sessions-z')}
                 />
                 <KPICard
                     title={t('reports.dashboard.kpis.cashOnHand')}
-                    value={stats ? formatCurrency(stats.cashOnHand) : '...'}
+                    value={stats ? formatCurrency(stats.cashOnHand) : <Skeleton width="120px" height="30px" />}
                     hint={t('reports.dashboard.kpiHints.openSessionsCash')}
                     icon={<Wallet size={24} />}
-                    badgeText={t('reports.dashboard.kpiBadges.live')}
+                    badgeText={stats ? t('reports.dashboard.kpiBadges.live') : <Skeleton width="50px" height="18px" />}
                     badgeVariant="success"
                     actionLabel={t('reports.dashboard.actions.viewSessions')}
                     onAction={() => navigate('/reports/sessions-z')}
                 />
                 <KPICard
                     title={t('reports.dashboard.kpis.lowStock')}
-                    value={stats ? stats.lowStockCount.toString() : '...'}
+                    value={stats ? stats.lowStockCount.toString() : <Skeleton width="120px" height="30px" />}
                     hint={t('reports.dashboard.kpiHints.itemsNeedingRestock')}
                     icon={<AlertTriangle size={24} />}
-                    badgeText={stats?.lowStockCount ? t('reports.dashboard.kpiBadges.critical') : t('reports.dashboard.kpiBadges.healthy')}
+                    badgeText={stats ? (stats.lowStockCount ? t('reports.dashboard.kpiBadges.critical') : t('reports.dashboard.kpiBadges.healthy')) : <Skeleton width="50px" height="18px" />}
                     badgeVariant={stats?.lowStockCount ? 'danger' : 'success'}
                     actionLabel={t('reports.dashboard.actions.viewInventory')}
                     onAction={() => navigate('/inventory')}

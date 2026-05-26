@@ -1,4 +1,6 @@
 import { FastifyInstance } from 'fastify';
+import path from 'path';
+import fs from 'fs';
 import { InventoryService } from '../services/inventoryService';
 import { getDB } from '../database';
 import { authenticate } from '../middleware/auth';
@@ -163,6 +165,61 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
         const body = request.body as any;
         try {
             return inventoryService.replaceRecipe(Number(id), Array.isArray(body.items) ? body.items : [], user?.userId);
+        } catch (error: any) {
+            reply.status(400).send({ error: error.message });
+        }
+    });
+
+    fastify.post('/inventory/products/:id/image', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.PRD_EDIT), auditAction('Inventory.UploadProductImage')]
+    }, async (request, reply) => {
+        const { id } = request.params as { id: string };
+        const productId = Number(id);
+        const product = inventoryService.getProductById(productId);
+        if (!product) {
+            reply.status(404).send({ error: 'Product not found' });
+            return;
+        }
+        try {
+            const data = await request.file();
+            if (!data) {
+                reply.status(400).send({ error: 'No file uploaded' });
+                return;
+            }
+            const buffer = await data.toBuffer();
+            const ext = path.extname(data.filename) || '.jpg';
+            const filename = `product_${productId}_${Date.now()}${ext}`;
+            const uploadsDir = path.resolve(__dirname, '..', '..', '..', 'uploads', 'products');
+            if (!fs.existsSync(uploadsDir)) {
+                fs.mkdirSync(uploadsDir, { recursive: true });
+            }
+            fs.writeFileSync(path.join(uploadsDir, filename), buffer);
+            const imageUrl = `/uploads/products/${filename}`;
+            return inventoryService.updateProductImage(productId, imageUrl);
+        } catch (error: any) {
+            reply.status(400).send({ error: error.message });
+        }
+    });
+
+    fastify.delete('/inventory/products/:id/image', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.PRD_EDIT), auditAction('Inventory.DeleteProductImage')]
+    }, async (request, reply) => {
+        const { id } = request.params as { id: string };
+        const productId = Number(id);
+        const product = inventoryService.getProductById(productId) as Record<string, unknown> | undefined;
+        if (!product) {
+            reply.status(404).send({ error: 'Product not found' });
+            return;
+        }
+        try {
+            const currentUrl = product.image_url as string | undefined;
+            if (currentUrl) {
+                const oldPath = path.resolve(__dirname, '..', '..', '..', currentUrl.replace(/^\//, ''));
+                if (fs.existsSync(oldPath)) {
+                    fs.unlinkSync(oldPath);
+                }
+            }
+            return inventoryService.updateProductImage(productId, null);
         } catch (error: any) {
             reply.status(400).send({ error: error.message });
         }

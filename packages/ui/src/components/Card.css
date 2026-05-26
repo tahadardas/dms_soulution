@@ -2,7 +2,7 @@
     background-color: var(--bg-surface);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-sm);
-    transition: box-shadow var(--transition-base);
+    transition: box-shadow var(--transition-base), transform var(--transition-base), border-color var(--transition-base);
 }
 
 .dms-card--default {
@@ -12,6 +12,25 @@
 .dms-card--outlined {
     border: 1px solid var(--border-strong);
     box-shadow: none;
+}
+
+/* Glassmorphism card for premium presentation */
+.dms-card--glass {
+    background: var(--bg-glass);
+    backdrop-filter: blur(var(--glass-blur));
+    border: 1px solid var(--border-default);
+    box-shadow: var(--shadow-md);
+}
+
+/* Hover-interactive cards for premium responsiveness */
+.dms-card--interactive {
+    cursor: pointer;
+}
+
+.dms-card--interactive:hover {
+    box-shadow: var(--shadow-lg);
+    transform: translateY(-2px);
+    border-color: var(--color-primary);
 }
 
 /* Padding variants */

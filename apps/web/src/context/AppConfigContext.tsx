@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { normalizeApiBase } from '../lib/api';
+import { buildApiUrl, normalizeApiBase } from '../lib/api';
 import { getDefaultApiBaseUrl } from '../config/apiConfig';
 
 interface AppConfig {
@@ -32,30 +32,74 @@ export const AppConfigProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     useEffect(() => {
         const loadConfig = async () => {
             try {
-                if ((window as any).electronAPI?.getConfig) {
+                const isElectron = Boolean((window as any).electronAPI);
+                const isDev = Boolean((import.meta as any).env?.DEV);
+                let resolvedApiUrl = '/api';
+                let resolvedKioskMode = false;
+                let configSource = 'default';
+
+                if (isElectron) {
                     const stored = await (window as any).electronAPI.getConfig();
                     const fallback = getDefaultApiBaseUrl('electron');
-                    setConfig({
-                        apiUrl: normalizeApiBase(stored?.apiUrl || fallback),
-                        kioskMode: Boolean(stored?.kioskMode)
-                    });
-                } else {
-                    const stored = localStorage.getItem(STORAGE_KEY);
-                    const fallback = getDefaultApiBaseUrl('browser');
-                    if (stored) {
-                        const parsed = JSON.parse(stored) as Partial<AppConfig>;
-                        setConfig({
-                            apiUrl: normalizeApiBase(parsed.apiUrl || fallback),
-                            kioskMode: Boolean(parsed.kioskMode)
-                        });
-                    } else {
-                        setConfig({
-                            apiUrl: normalizeApiBase(fallback),
-                            kioskMode: false
-                        });
+                    let apiUrl = stored?.apiUrl || fallback;
+                    configSource = stored?.apiUrl ? 'electron-store' : 'default';
+                    
+                    // Override 4780 in electron dev config
+                    if (isDev) {
+                        const storedStr = String(stored?.apiUrl || '');
+                        if (storedStr.includes('4780') || storedStr.includes('127.0.0.1:4780') || storedStr.includes('localhost:4780')) {
+                            apiUrl = fallback; // http://localhost:3000
+                            configSource = 'default';
+                        }
                     }
+
+                    resolvedApiUrl = normalizeApiBase(apiUrl);
+                    resolvedKioskMode = Boolean(stored?.kioskMode);
+                } else {
+                    // Browser runtime
+                    const stored = localStorage.getItem(STORAGE_KEY);
+                    let apiUrl = '/api'; // Default in browser is '/api'
+                    configSource = stored ? 'storage' : 'default';
+
+                    if (stored) {
+                        try {
+                            const parsed = JSON.parse(stored) as Partial<AppConfig>;
+                            apiUrl = parsed.apiUrl || '/api';
+                            const storedStr = String(apiUrl);
+                            
+                            // Migration for browser localStorage containing 4780
+                            if (storedStr.includes('4780') || storedStr.includes('127.0.0.1:4780') || storedStr.includes('localhost:4780')) {
+                                apiUrl = '/api';
+                                configSource = 'storage-migrated';
+                                localStorage.setItem(STORAGE_KEY, JSON.stringify({
+                                    ...parsed,
+                                    apiUrl: '/api'
+                                }));
+                            }
+                            resolvedKioskMode = Boolean(parsed.kioskMode);
+                        } catch {
+                            // Keep defaults
+                        }
+                    }
+                    resolvedApiUrl = normalizeApiBase(apiUrl);
                 }
-            } catch {
+
+                const newConfig = {
+                    apiUrl: resolvedApiUrl,
+                    kioskMode: resolvedKioskMode
+                };
+                setConfig(newConfig);
+
+                // Startup Diagnostics
+                console.log(`%c[Startup Diagnostics]`, 'color: #3b82f6; font-weight: bold; font-size: 1.1em;', {
+                    runtime: isElectron ? 'electron' : 'browser',
+                    apiUrl: resolvedApiUrl,
+                    healthUrl: buildApiUrl(resolvedApiUrl, '/health'),
+                    isPackaged: isElectron ? !isDev : undefined,
+                    configSource
+                });
+            } catch (err) {
+                console.error('[AppConfigContext] loadConfig error:', err);
                 setConfig(createDefaultConfig());
             } finally {
                 setIsLoading(false);

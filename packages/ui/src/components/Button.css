@@ -4,21 +4,30 @@
     justify-content: center;
     gap: var(--space-2);
     border-radius: var(--radius-md);
-    font-weight: var(--font-medium);
+    font-weight: var(--font-semibold);
     transition: all var(--transition-base);
     border: 1px solid transparent;
     cursor: pointer;
+    user-select: none;
+    box-shadow: var(--shadow-sm);
+    transform: translateY(0);
 }
 
 .dms-btn:disabled {
     opacity: 0.5;
     cursor: not-allowed;
     pointer-events: none;
+    box-shadow: none;
 }
 
 .dms-btn:focus-visible {
     outline: 2px solid var(--border-focus);
     outline-offset: 2px;
+}
+
+.dms-btn:active:not(:disabled) {
+    transform: translateY(0) scale(0.98);
+    box-shadow: var(--shadow-sm);
 }
 
 /* Sizes */
@@ -44,10 +53,13 @@
 .dms-btn--primary {
     background-color: var(--color-primary);
     color: var(--color-primary-foreground);
+    border: 1px solid rgba(255, 255, 255, 0.1);
 }
 
-.dms-btn--primary:hover {
+.dms-btn--primary:hover:not(:disabled) {
     background-color: var(--color-primary-hover);
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-md);
 }
 
 .dms-btn--secondary {
@@ -56,36 +68,45 @@
     border-color: var(--border-default);
 }
 
-.dms-btn--secondary:hover {
+.dms-btn--secondary:hover:not(:disabled) {
     background-color: var(--bg-surface-hover);
     border-color: var(--border-strong);
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-md);
 }
 
 .dms-btn--danger {
     background-color: var(--color-danger);
     color: var(--color-danger-foreground);
+    border: 1px solid rgba(255, 255, 255, 0.1);
 }
 
-.dms-btn--danger:hover {
-    background-color: #B91C1C;
+.dms-btn--danger:hover:not(:disabled) {
+    filter: brightness(0.9);
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-md);
 }
 
 .dms-btn--ghost {
     background-color: transparent;
     color: var(--text-main);
+    box-shadow: none;
 }
 
-.dms-btn--ghost:hover {
+.dms-btn--ghost:hover:not(:disabled) {
     background-color: var(--bg-surface-hover);
 }
 
 .dms-btn--success {
     background-color: var(--color-success);
     color: var(--color-success-foreground);
+    border: 1px solid rgba(255, 255, 255, 0.1);
 }
 
-.dms-btn--success:hover {
-    background-color: #15803D;
+.dms-btn--success:hover:not(:disabled) {
+    filter: brightness(0.9);
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-md);
 }
 
 /* Spinner */

@@ -1,16 +1,23 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import path from 'path'
 
-// https://vitejs.dev/config/
+const sharedSrc = path.resolve(__dirname, '../../packages/shared/src');
+
 export default defineConfig({
     base: './',
     plugins: [react()],
+    resolve: {
+        alias: {
+            '@dms/shared': sharedSrc
+        }
+    },
     optimizeDeps: {
-        include: ['@dms/shared', '@dms/ui']
+        exclude: ['@dms/ui']
     },
     build: {
         commonjsOptions: {
-            include: [/packages\/shared/, /packages\/ui/, /node_modules/],
+            include: [/packages\/ui/, /node_modules/],
             transformMixedEsModules: true
         }
     },

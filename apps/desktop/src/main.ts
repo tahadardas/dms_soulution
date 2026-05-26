@@ -37,15 +37,21 @@ const resolveRendererPath = () => {
 };
 
 const getApiUrl = () => {
-    // In production, we MUST use the local production port (127.0.0.1:4780)
     const defaultProdUrl = `http://127.0.0.1:${apiPort}`;
     
     if (app.isPackaged) {
-        // Force the correct URL in production to avoid issues with stale settings in Electron Store
         return defaultProdUrl;
     }
     
-    // In development, allow overriding via env or store, but default to 3000
+    // In development (dev):
+    const storedApiUrl = store.get('apiUrl') as string | undefined;
+    if (storedApiUrl) {
+        const storedStr = String(storedApiUrl);
+        if (storedStr.includes('127.0.0.1:4780') || storedStr.includes('localhost:4780')) {
+            store.set('apiUrl', 'http://localhost:3000');
+        }
+    }
+    
     const devUrl = (process.env.DMS_API_URL || store.get('apiUrl', 'http://localhost:3000')) as string;
     return devUrl;
 };

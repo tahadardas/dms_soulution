@@ -1,5 +1,9 @@
 import Fastify, { FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
+import multipart from '@fastify/multipart';
+import fastifyStatic from '@fastify/static';
+import path from 'path';
+import fs from 'fs';
 import { getDB } from './database';
 import { PrintingService } from './services/printingService';
 import { authRoutes } from './routes/auth';
@@ -30,6 +34,23 @@ const db = getDB();
 
 fastify.register(cors, {
     origin: getCorsOrigins()
+});
+
+fastify.register(multipart, {
+    limits: {
+        fileSize: 5 * 1024 * 1024,
+        files: 1
+    }
+});
+
+const uploadsDir = path.resolve(__dirname, '..', '..', 'uploads');
+if (!fs.existsSync(uploadsDir)) {
+    fs.mkdirSync(uploadsDir, { recursive: true });
+}
+fastify.register(fastifyStatic, {
+    root: uploadsDir,
+    prefix: '/uploads/',
+    decorateReply: false
 });
 
 const registerRoutes = async (instance: FastifyInstance) => {

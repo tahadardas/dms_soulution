@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AdminLayout, Button, Sidebar, TopBar, useToast } from '@dms/ui';
+import { AdminLayout, Button, Sidebar, TopBar, useToast, useTheme } from '@dms/ui';
 import { Outlet, useLocation, useNavigate, matchPath } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useApi } from '../hooks/useApi';
@@ -11,10 +11,12 @@ import Can from './Can';
 import { PERMISSIONS } from '../lib/permissions';
 import { useTranslation } from 'react-i18next';
 import { DEFAULT_CURRENCY, setStoredCurrency } from '../utils/format';
+import { Sun, Moon } from 'lucide-react';
 import '../styles/AppShell.css';
 
 export const AppLayout: React.FC = () => {
     const { user, logout, hasPermission, updateUserSettings } = useAuth();
+    const { theme, setTheme } = useTheme();
     const api = useApi();
     const location = useLocation();
     const navigate = useNavigate();
@@ -24,19 +26,21 @@ export const AppLayout: React.FC = () => {
     const toast = useToast();
 
     useEffect(() => {
+        if (!user || user.mustChangePassword) return;
         api<{ status: string }>('/health')
             .then(() => setHealthStatus('ok'))
             .catch(() => setHealthStatus('down'));
-    }, [api]);
+    }, [api, user]);
 
     useEffect(() => {
+        if (!user || user.mustChangePassword) return;
         api<{ currencyCode?: string }>('/settings/accounting')
             .then((data) => {
                 const nextCurrency = data?.currencyCode || DEFAULT_CURRENCY;
                 setStoredCurrency(nextCurrency);
             })
             .catch(() => null);
-    }, [api]);
+    }, [api, user]);
 
     useEffect(() => {
         const handleShortcut = (event: KeyboardEvent) => {
@@ -81,6 +85,24 @@ export const AppLayout: React.FC = () => {
             items: sectionItems
         }));
     }, [hasPermission, location.pathname, navigate, t]);
+
+    const isDark = useMemo(() => {
+        if (theme === 'system') {
+            return window.matchMedia('(prefers-color-scheme: dark)').matches;
+        }
+        return theme === 'dark';
+    }, [theme]);
+
+    const toggleTheme = () => {
+        if (theme === 'dark') {
+            setTheme('light');
+        } else if (theme === 'light') {
+            setTheme('dark');
+        } else {
+            const isSystemDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+            setTheme(isSystemDark ? 'light' : 'dark');
+        }
+    };
 
     const changeLanguage = async (lang: 'en' | 'ar') => {
         if (i18n.language === lang) return;
@@ -140,6 +162,16 @@ export const AppLayout: React.FC = () => {
                                     {t('common.language.en')}
                                 </Button>
                             </div>
+                            <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={toggleTheme}
+                                className="theme-toggle-btn"
+                                style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '2.2rem', height: '2.2rem', padding: 0 }}
+                                title={isDark ? t('common.theme.light') : t('common.theme.dark')}
+                            >
+                                {isDark ? <Sun size={18} style={{ color: '#F59E0B' }} className="animate-pulse" /> : <Moon size={18} style={{ color: '#3B82F6' }} />}
+                            </Button>
                             <Can perm={PERMISSIONS.POS_SALE}>
                                 <Button variant="primary" size="sm" onClick={() => navigate('/pos')}>
                                     {t('nav.topbar.launchPos')}

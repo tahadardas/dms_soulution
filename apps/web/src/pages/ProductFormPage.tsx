@@ -3,7 +3,8 @@ import { useForm, SubmitHandler } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { 
     Button, Card, Input, Select, Switch, 
-    useToast, StandardPage, LoadingState, FormField 
+    useToast, StandardPage, LoadingState, FormField,
+    ImageUploader
 } from '@dms/ui';
 import { useNavigate } from 'react-router-dom';
 import CategoryManager from '../components/products/CategoryManager';
@@ -41,6 +42,8 @@ export const ProductFormPage: React.FC<ProductFormPageProps> = ({ mode, productI
     const [isRefLoading, setIsRefLoading] = useState(true);
     const [isCategoryOpen, setIsCategoryOpen] = useState(false);
     const [isUnitOpen, setIsUnitOpen] = useState(false);
+    const [imageUrl, setImageUrl] = useState<string | null>(null);
+    const [uploading, setUploading] = useState(false);
 
     const {
         register, handleSubmit, setValue, watch, reset,
@@ -91,6 +94,7 @@ export const ProductFormPage: React.FC<ProductFormPageProps> = ({ mode, productI
                     unit_id: productData.unit_id,
                     is_active: productData.is_active === 1
                 });
+                setImageUrl((productData as any).image_url || null);
                 const recipeData = await api<RecipeLine[]>(`/inventory/products/${productId}/recipe`);
                 setRecipeLines(recipeData || []);
             } finally {
@@ -101,6 +105,43 @@ export const ProductFormPage: React.FC<ProductFormPageProps> = ({ mode, productI
         loadReferences();
         loadProduct();
     }, [api, isEdit, productId, reset, loadReferences]);
+
+    const handleImageUpload = async (file: File) => {
+        if (!productId && !isEdit) {
+            toast.error(t('products.form.errors.saveFirst', 'Please save the product first'));
+            return;
+        }
+        setUploading(true);
+        try {
+            const formData = new FormData();
+            formData.append('file', file);
+            const res = await api<any>(`/inventory/products/${productId}/image`, {
+                method: 'POST',
+                body: formData,
+                headers: {}
+            });
+            setImageUrl(res.image_url);
+            toast.success(t('toast.products.imageUploaded', 'Image uploaded'));
+        } catch (err: any) {
+            toast.error(err.message || t('errors.products.imageUploadFailed', 'Failed to upload image'));
+        } finally {
+            setUploading(false);
+        }
+    };
+
+    const handleImageRemove = async () => {
+        if (!productId) return;
+        setUploading(true);
+        try {
+            await api(`/inventory/products/${productId}/image`, { method: 'DELETE' });
+            setImageUrl(null);
+            toast.success(t('toast.products.imageRemoved', 'Image removed'));
+        } catch (err: any) {
+            toast.error(err.message || t('errors.products.imageRemoveFailed', 'Failed to remove image'));
+        } finally {
+            setUploading(false);
+        }
+    };
 
     const onSubmit: SubmitHandler<ProductFormValues> = async (data) => {
         try {
@@ -220,6 +261,17 @@ export const ProductFormPage: React.FC<ProductFormPageProps> = ({ mode, productI
                             />
                         </div>
                     </Card>
+
+                    {isEdit && (
+                        <Card title={t('products.form.fields.image', 'Image')}>
+                            <ImageUploader
+                                currentImage={imageUrl}
+                                onUpload={handleImageUpload}
+                                onRemove={handleImageRemove}
+                                uploading={uploading}
+                            />
+                        </Card>
+                    )}
 
                     <Card title={t('products.form.fields.description')}>
                         <textarea 

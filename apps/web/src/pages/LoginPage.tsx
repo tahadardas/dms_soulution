@@ -19,8 +19,12 @@ const LoginPage: React.FC = () => {
         clearSessionMessage();
         setError('');
         try {
-            await login(username, password);
-            toast.success(t('toast.auth.loginSuccess'));
+            const loggedInUser = await login(username, password);
+            if (loggedInUser?.mustChangePassword) {
+                toast.warning(t('errors.api.mustChangePassword', 'يجب تغيير كلمة المرور قبل المتابعة.'));
+            } else {
+                toast.success(t('toast.auth.loginSuccess'));
+            }
         } catch (err: any) {
             const message = err?.message || t('errors.auth.loginFailed');
             setError(message);

@@ -1,8 +1,9 @@
-﻿import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Card, CardContent, CardHeader, CardTitle, Column, DateRangePicker, PageHeader, Select, Table } from '@dms/ui';
 import { useNavigate } from 'react-router-dom';
 import { BackButton } from '../components/BackButton';
 import { useApi } from '../hooks/useApi';
+import { withQuery } from '../lib/query';
 import { useTranslation } from 'react-i18next';
 import { Branch } from '../types/inventory';
 import { SalesReportItem, SalesReportResponse, SalesTransactionItem } from '../types/reporting';
@@ -84,7 +85,7 @@ export const ReportsMarginsPage: React.FC = () => {
             params.set('endDate', toRangeIso(range.endDate, true));
             params.set('groupBy', groupBy);
             if (branchId) params.set('branchId', branchId);
-            const data = await api<SalesReportResponse>(`/reports/margins?${params.toString()}`);
+            const data = await api<SalesReportResponse>(withQuery('/reports/margins', params));
             setItems(data.items || []);
         } catch (err: any) {
             setError(err?.message || t('errors.reports.marginsLoadFailed'));
@@ -104,7 +105,7 @@ export const ReportsMarginsPage: React.FC = () => {
             params.set('groupBy', groupBy);
             params.set('key', String(item.key));
             if (branchId) params.set('branchId', branchId);
-            const data = await api<{ items: SalesTransactionItem[] }>(`/reports/margins/transactions?${params.toString()}`);
+            const data = await api<{ items: SalesTransactionItem[] }>(withQuery('/reports/margins/transactions', params));
             setTransactions(data.items || []);
         } catch (err: any) {
             setTransactionError(err?.message || t('errors.reports.transactionsLoadFailed'));
