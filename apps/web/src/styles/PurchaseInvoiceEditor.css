@@ -1,0 +1,821 @@
+/* ==========================================================================
+   PurchaseInvoiceEditor.css - Classic Syrian ERP (Al-Ameen style) Desktop Theme
+   ========================================================================== */
+
+.alameen-invoice-window {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    background: var(--bg-surface, #ffffff);
+    border: 1px solid var(--border-default, #cbd5e1);
+    border-radius: 8px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+    padding: 1rem;
+    font-family: inherit;
+    color: var(--text-primary, #0f172a);
+    direction: rtl;
+}
+
+/* --------------------------------------------------------------------------
+   Top Window Bar & Tab Navigation
+   -------------------------------------------------------------------------- */
+.alameen-window-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    padding-bottom: 0.75rem;
+    border-bottom: 2px solid var(--border-default, #e2e8f0);
+}
+
+.alameen-tab-tag {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    position: relative;
+    padding-bottom: 0.25rem;
+}
+
+.alameen-tab-tag__title {
+    font-size: 1.15rem;
+    font-weight: 800;
+    color: #b91c1c; /* Al-Ameen iconic red */
+    border-bottom: 3px solid #b91c1c;
+    padding-bottom: 0.25rem;
+    letter-spacing: 0.5px;
+}
+
+.alameen-status-pill {
+    font-size: 0.75rem;
+    font-weight: 700;
+    padding: 0.2rem 0.6rem;
+    border-radius: 9999px;
+}
+
+.alameen-status-pill--posted {
+    background: #dcfce7;
+    color: #15803d;
+    border: 1px solid #86efac;
+}
+
+.alameen-status-pill--draft {
+    background: #fef3c7;
+    color: #b45309;
+    border: 1px solid #fcd34d;
+}
+
+.alameen-status-pill--cancelled {
+    background: #fee2e2;
+    color: #b91c1c;
+    border: 1px solid #fca5a5;
+}
+
+.alameen-nav-controls {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    background: var(--bg-secondary, #f8fafc);
+    border: 1px solid var(--border-default, #cbd5e1);
+    border-radius: 6px;
+    padding: 0.25rem 0.5rem;
+}
+
+.alameen-nav-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 28px;
+    height: 28px;
+    padding: 0 0.4rem;
+    background: var(--bg-surface, #ffffff);
+    border: 1px solid var(--border-default, #cbd5e1);
+    border-radius: 4px;
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: var(--text-primary, #334155);
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.alameen-nav-btn:hover:not(:disabled) {
+    background: #e2e8f0;
+    border-color: #94a3b8;
+}
+
+.alameen-nav-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+.alameen-nav-btn--search {
+    background: #f1f5f9;
+}
+
+.alameen-nav-indicator {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin: 0 0.35rem;
+}
+
+.alameen-nav-label {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-secondary, #64748b);
+    white-space: nowrap;
+}
+
+.alameen-nav-input {
+    width: 130px;
+    height: 28px;
+    padding: 0 0.5rem;
+    background: #fff;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: #0f172a;
+    text-align: center;
+}
+
+.alameen-security-badge {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin-right: 0.75rem;
+    padding-right: 0.75rem;
+    border-right: 1px solid #cbd5e1;
+    font-size: 0.78rem;
+    color: #475569;
+}
+
+.alameen-security-icon {
+    font-size: 0.9rem;
+}
+
+/* --------------------------------------------------------------------------
+   Header Form Grid (Al-Ameen Syrian ERP Header)
+   -------------------------------------------------------------------------- */
+.alameen-header-card {
+    background: var(--bg-secondary, #f8fafc);
+    border: 1px solid var(--border-default, #cbd5e1);
+    border-radius: 6px;
+    padding: 0.75rem 1rem;
+}
+
+.alameen-header-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem 1.5rem;
+}
+
+.alameen-field-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.alameen-field-row--wide {
+    grid-column: span 2;
+}
+
+.alameen-field-label {
+    width: 120px;
+    min-width: 120px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--text-secondary, #475569);
+    text-align: left;
+}
+
+.alameen-input-group {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    flex: 1;
+}
+
+.alameen-select,
+.alameen-text-input {
+    flex: 1;
+    height: 32px;
+    padding: 0 0.5rem;
+    background: var(--bg-surface, #ffffff);
+    border: 1px solid var(--border-default, #cbd5e1);
+    border-radius: 4px;
+    font-size: 0.84rem;
+    color: var(--text-primary, #0f172a);
+    outline: none;
+    transition: border-color 0.15s ease;
+}
+
+.alameen-select:focus,
+.alameen-text-input:focus {
+    border-color: #0284c7;
+    box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.15);
+}
+
+.alameen-select:disabled,
+.alameen-text-input:disabled {
+    background: #f1f5f9;
+    color: #64748b;
+    cursor: not-allowed;
+}
+
+.alameen-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    background: var(--bg-surface, #ffffff);
+    border: 1px solid var(--border-default, #cbd5e1);
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 0.85rem;
+    transition: all 0.15s ease;
+}
+
+.alameen-icon-btn:hover {
+    background: #e2e8f0;
+}
+
+.alameen-addon-icon {
+    font-size: 1rem;
+    padding: 0 0.25rem;
+}
+
+.alameen-currency-box {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex: 1;
+}
+
+.alameen-text-input--sm {
+    width: 140px;
+    flex: none;
+}
+
+.alameen-text-input--num {
+    text-align: center;
+    font-weight: 700;
+}
+
+.alameen-exchange-label {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-secondary, #64748b);
+    white-space: nowrap;
+}
+
+/* --------------------------------------------------------------------------
+   Spreadsheet Grid Table
+   -------------------------------------------------------------------------- */
+.alameen-grid-container {
+    background: var(--bg-surface, #ffffff);
+    border: 1px solid var(--border-default, #cbd5e1);
+    border-radius: 6px;
+    overflow: hidden;
+}
+
+.alameen-grid-table-wrap {
+    overflow-x: auto;
+    max-height: 420px;
+    border-bottom: 1px solid var(--border-default, #cbd5e1);
+}
+
+.alameen-grid-table {
+    width: 100%;
+    min-width: 900px;
+    border-collapse: collapse;
+    font-size: 0.84rem;
+}
+
+.alameen-th {
+    background: #f1f5f9;
+    color: #334155;
+    font-weight: 700;
+    font-size: 0.82rem;
+    padding: 0.5rem 0.4rem;
+    text-align: center;
+    border: 1px solid #cbd5e1;
+    white-space: nowrap;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+}
+
+.alameen-th--num { width: 38px; }
+.alameen-th--product { width: 260px; text-align: right; padding-right: 0.6rem; }
+.alameen-th--unit { width: 85px; }
+.alameen-th--qty { width: 95px; }
+.alameen-th--price { width: 105px; }
+.alameen-th--discount { width: 75px; }
+.alameen-th--total { width: 115px; }
+.alameen-th--warehouse { width: 130px; }
+.alameen-th--notes { width: auto; }
+.alameen-th--del { width: 44px; }
+
+.alameen-tr {
+    border-bottom: 1px solid #cbd5e1;
+    transition: background-color 0.1s ease;
+}
+
+/* Classic Al-Ameen alternating zebra striping */
+.alameen-tr--white {
+    background-color: #ffffff;
+}
+
+.alameen-tr--zebra {
+    background-color: #eef7ff; /* Classic soft pastel blue from Al-Ameen */
+}
+
+.alameen-tr--active {
+    background-color: #dbeafe !important;
+    outline: 2px solid #3b82f6;
+    outline-offset: -2px;
+}
+
+.alameen-td {
+    padding: 0.25rem 0.35rem;
+    border: 1px solid #cbd5e1;
+    vertical-align: middle;
+}
+
+.alameen-td--num {
+    text-align: center;
+    font-weight: 700;
+    color: #64748b;
+    background: rgba(0, 0, 0, 0.02);
+}
+
+.alameen-cell-select,
+.alameen-cell-input {
+    width: 100%;
+    height: 28px;
+    padding: 0 0.4rem;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    background: transparent;
+    font-size: 0.84rem;
+    color: #0f172a;
+    outline: none;
+    box-sizing: border-box;
+    transition: all 0.15s ease;
+}
+
+.alameen-cell-select:hover,
+.alameen-cell-input:hover {
+    border-color: #94a3b8;
+    background: #ffffff;
+}
+
+.alameen-cell-select:focus,
+.alameen-cell-input:focus {
+    border-color: #0284c7;
+    background: #ffffff;
+    box-shadow: 0 0 0 1px #0284c7;
+}
+
+.alameen-cell-input--readonly {
+    background: transparent !important;
+    border-color: transparent !important;
+    color: #475569;
+    text-align: center;
+    cursor: default;
+}
+
+.alameen-cell-input--num {
+    text-align: center;
+    font-weight: 600;
+}
+
+.alameen-cell-total {
+    display: block;
+    text-align: center;
+    font-weight: 800;
+    color: #0369a1;
+}
+
+.alameen-del-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    margin: 0 auto;
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    color: #94a3b8;
+    font-size: 1.1rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.alameen-del-btn:hover {
+    background: #fee2e2;
+    color: #ef4444;
+}
+
+.alameen-grid-foot-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.5rem 0.75rem;
+    background: var(--bg-secondary, #f8fafc);
+}
+
+.alameen-add-rows-btn {
+    padding: 0.35rem 0.75rem;
+    background: #ffffff;
+    border: 1px dashed #0284c7;
+    border-radius: 4px;
+    color: #0284c7;
+    font-size: 0.82rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.alameen-add-rows-btn:hover {
+    background: #f0f9ff;
+    border-style: solid;
+}
+
+.alameen-grid-hint {
+    font-size: 0.78rem;
+    color: #64748b;
+}
+
+/* --------------------------------------------------------------------------
+   Accounting Sub-Table (Directly under Grid)
+   -------------------------------------------------------------------------- */
+.alameen-sub-accounting-section {
+    display: grid;
+    grid-template-columns: minmax(0, 1.4fr) minmax(280px, 0.6fr);
+    gap: 0.75rem;
+    align-items: start;
+}
+
+.alameen-sub-accounting-table {
+    border: 1px solid var(--border-default, #cbd5e1);
+    border-radius: 6px;
+    overflow: hidden;
+}
+
+.alameen-sub-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.45rem 0.75rem;
+    font-size: 0.82rem;
+    border-bottom: 1px solid #cbd5e1;
+}
+
+.alameen-sub-row:last-child {
+    border-bottom: none;
+}
+
+.alameen-sub-row--green {
+    background: #dcfce7; /* Soft green */
+    color: #14532d;
+}
+
+.alameen-sub-row--blue {
+    background: #e0f2fe; /* Soft blue */
+    color: #0c4a6e;
+}
+
+.alameen-acc-badge {
+    display: inline-block;
+    padding: 0.15rem 0.45rem;
+    border-radius: 4px;
+    font-weight: 800;
+    font-size: 0.76rem;
+    color: #fff;
+}
+
+.alameen-acc-badge--green {
+    background: #15803d;
+}
+
+.alameen-acc-badge--blue {
+    background: #0284c7;
+}
+
+.alameen-sub-col--name {
+    flex: 1;
+}
+
+.alameen-sub-col--val {
+    white-space: nowrap;
+}
+
+.alameen-sub-adjustments {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    background: var(--bg-secondary, #f8fafc);
+    border: 1px solid var(--border-default, #cbd5e1);
+    border-radius: 6px;
+    padding: 0.5rem 0.75rem;
+}
+
+.alameen-adjust-field {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    font-size: 0.8rem;
+    color: var(--text-secondary, #475569);
+}
+
+.alameen-adjust-input {
+    width: 90px;
+    height: 26px;
+    padding: 0 0.4rem;
+    background: #fff;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    font-size: 0.82rem;
+    text-align: center;
+    font-weight: 700;
+    color: #0f172a;
+}
+
+/* --------------------------------------------------------------------------
+   Bottom Section: Iconic Dual Big LCD Totals Display & Action Ribbon
+   -------------------------------------------------------------------------- */
+.alameen-bottom-dock {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 1rem;
+    padding-top: 0.75rem;
+    border-top: 2px solid var(--border-default, #e2e8f0);
+}
+
+.alameen-big-totals-cluster {
+    display: flex;
+    align-items: stretch;
+    gap: 0.5rem;
+}
+
+/* Big LCD Display Box */
+.alameen-lcd-box {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    min-width: 140px;
+    padding: 0.4rem 0.8rem;
+    border-radius: 4px;
+    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.25);
+    user-select: none;
+}
+
+.alameen-lcd-box--blue {
+    background: #0284c7; /* Classic bright cyan/blue from Al-Ameen */
+    border: 2px solid #0369a1;
+}
+
+.alameen-lcd-box--dark {
+    background: #475569; /* Classic dark charcoal from Al-Ameen */
+    border: 2px solid #334155;
+}
+
+.alameen-lcd-box__val {
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 1.6rem;
+    font-weight: 900;
+    color: #ffffff;
+    letter-spacing: 1px;
+    line-height: 1.1;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+
+.alameen-lcd-box__label {
+    font-size: 0.78rem;
+    font-weight: 800;
+    color: rgba(255, 255, 255, 0.9);
+    margin-top: 0.2rem;
+}
+
+.alameen-totals-links {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.35rem;
+    margin-right: 0.5rem;
+}
+
+.alameen-totals-link-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    background: transparent;
+    border: none;
+    color: #0284c7;
+    font-size: 0.8rem;
+    font-weight: 700;
+    cursor: pointer;
+    padding: 0.2rem 0.4rem;
+    border-radius: 4px;
+    transition: background 0.15s ease;
+}
+
+.alameen-totals-link-btn:hover {
+    background: #e0f2fe;
+    text-decoration: underline;
+}
+
+/* --------------------------------------------------------------------------
+   Classic Bottom ERP Action Ribbon
+   -------------------------------------------------------------------------- */
+.alameen-action-ribbon {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+
+.alameen-ribbon-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    height: 34px;
+    padding: 0 0.75rem;
+    background: var(--bg-surface, #ffffff);
+    border: 1px solid var(--border-default, #cbd5e1);
+    border-radius: 4px;
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: var(--text-primary, #334155);
+    cursor: pointer;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+    transition: all 0.15s ease;
+}
+
+.alameen-ribbon-btn:hover:not(:disabled) {
+    background: #f1f5f9;
+    border-color: #94a3b8;
+    transform: translateY(-1px);
+}
+
+.alameen-ribbon-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.alameen-ribbon-btn--primary {
+    background: #16a34a;
+    border-color: #15803d;
+    color: #ffffff;
+}
+
+.alameen-ribbon-btn--primary:hover:not(:disabled) {
+    background: #15803d;
+    border-color: #166534;
+}
+
+.alameen-ribbon-btn--secondary {
+    background: #0284c7;
+    border-color: #0369a1;
+    color: #ffffff;
+}
+
+.alameen-ribbon-btn--secondary:hover:not(:disabled) {
+    background: #0369a1;
+    border-color: #075985;
+}
+
+.alameen-ribbon-btn--danger {
+    background: #fee2e2;
+    border-color: #fca5a5;
+    color: #b91c1c;
+}
+
+.alameen-ribbon-btn--danger:hover:not(:disabled) {
+    background: #fecaca;
+    border-color: #ef4444;
+}
+
+.alameen-ribbon-btn--cancel {
+    color: #64748b;
+}
+
+.alameen-ribbon-icon {
+    font-size: 0.95rem;
+}
+
+.alameen-ribbon-text {
+    white-space: nowrap;
+}
+
+/* --------------------------------------------------------------------------
+   Modals & Popups within Purchase Invoice
+   -------------------------------------------------------------------------- */
+.alameen-error-banner {
+    padding: 0.6rem 0.85rem;
+    background: #fee2e2;
+    border: 1px solid #f87171;
+    border-radius: 6px;
+    color: #991b1b;
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+
+.alameen-voucher-modal {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.alameen-voucher-head {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.5rem;
+    padding: 0.75rem;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    font-size: 0.85rem;
+}
+
+.alameen-voucher-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.84rem;
+}
+
+.alameen-voucher-table th {
+    background: #f1f5f9;
+    padding: 0.5rem;
+    border: 1px solid #cbd5e1;
+    font-weight: 700;
+    text-align: right;
+}
+
+.alameen-voucher-table td {
+    padding: 0.5rem;
+    border: 1px solid #e2e8f0;
+}
+
+.alameen-voucher-num {
+    text-align: center;
+    font-weight: 700;
+}
+
+.alameen-info-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    font-size: 0.88rem;
+}
+
+.alameen-info-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.4rem 0.6rem;
+    border-bottom: 1px dashed #e2e8f0;
+}
+
+.alameen-info-item:last-child {
+    border-bottom: none;
+}
+
+/* --------------------------------------------------------------------------
+   Responsive Breakpoints
+   -------------------------------------------------------------------------- */
+@media (max-width: 900px) {
+    .alameen-header-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .alameen-field-row--wide {
+        grid-column: span 1;
+    }
+
+    .alameen-sub-accounting-section {
+        grid-template-columns: 1fr;
+    }
+
+    .alameen-bottom-dock {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .alameen-big-totals-cluster {
+        justify-content: center;
+    }
+
+    .alameen-action-ribbon {
+        justify-content: center;
+    }
+}

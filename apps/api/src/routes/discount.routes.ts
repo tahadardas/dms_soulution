@@ -11,13 +11,14 @@ import { parseBody } from './validation';
 const ruleBody = z.object({
     name: z.string().trim().min(1, 'اسم قاعدة الخصم مطلوب.'),
     type: z.enum(['PERCENTAGE', 'FIXED']),
-    value: z.coerce.number().min(0),
+    value: z.coerce.number().positive(),
     minOrderAmount: z.coerce.number().min(0).optional(),
     maxDiscountAmount: z.coerce.number().min(0).optional().nullable(),
     requiresManagerApproval: z.boolean().optional(),
     isActive: z.boolean().optional(),
     startsAt: z.string().optional().nullable(),
-    endsAt: z.string().optional().nullable()
+    endsAt: z.string().optional().nullable(),
+    customerId: z.coerce.number().int().positive().optional().nullable()
 }).strict();
 
 const couponBody = z.object({
@@ -93,6 +94,30 @@ export async function discountRoutes(fastify: FastifyInstance) {
         }
     });
 
+    fastify.put('/coupons/:id', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.SET_MANAGE_DISCOUNTS), auditAction('Discount.CouponUpdate')]
+    }, async (request, reply) => {
+        const params = idParam.parse(request.params);
+        const body = parseBody(couponBody.partial(), request.body, reply);
+        if (!body) return;
+        try {
+            return service.updateCoupon(params.id, body);
+        } catch (err: any) {
+            reply.status(400).send({ error: err.message });
+        }
+    });
+
+    fastify.delete('/coupons/:id', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.SET_MANAGE_DISCOUNTS), auditAction('Discount.CouponArchive')]
+    }, async (request, reply) => {
+        const params = idParam.parse(request.params);
+        try {
+            return service.archiveCoupon(params.id);
+        } catch (err: any) {
+            reply.status(400).send({ error: err.message });
+        }
+    });
+
     fastify.post('/pos/coupons/validate', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_COUPON_APPLY)]
     }, async (request, reply) => {
@@ -103,5 +128,24 @@ export async function discountRoutes(fastify: FastifyInstance) {
         } catch (err: any) {
             reply.status(400).send({ error: err.message });
         }
+    });
+
+    // Get applicable discounts for a customer (auto-apply logic for POS)
+    fastify.get('/pos/discounts/applicable', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_COUPON_APPLY)]
+    }, async (request) => {
+        const query = request.query as any;
+        const customerId = query.customerId ? Number(query.customerId) : null;
+        const subtotal = query.subtotal ? Number(query.subtotal) : 0;
+        return service.getApplicableDiscounts(customerId, subtotal);
+    });
+
+    fastify.get('/pos/discounts/best', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_COUPON_APPLY)]
+    }, async (request) => {
+        const query = request.query as any;
+        const customerId = query.customerId ? Number(query.customerId) : null;
+        const subtotal = query.subtotal ? Number(query.subtotal) : 0;
+        return service.getBestDiscountForCustomer(customerId, subtotal) || { message: 'no applicable discount' };
     });
 }

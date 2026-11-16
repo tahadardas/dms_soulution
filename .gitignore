@@ -12,3 +12,11 @@ build
 .idea
 out
 release
+release*
+apps/desktop/release*
+output/
+test-results/
+tmp/
+*.server.lock
+.playwright-cli/
+.playwright-mcp/

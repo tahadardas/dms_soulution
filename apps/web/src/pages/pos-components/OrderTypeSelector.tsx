@@ -46,16 +46,14 @@ export const OrderTypeSelector: React.FC = () => {
     const {
         orderType, setOrderType,
         setPaymentMode, paymentMode,
-        paymentMethod, setPaymentMethod,
-        customerId, activeTable, activeTableId, setTable
+        activeTable, activeTableId, setTable,
+        pickupInfo, setPickupInfo
     } = usePOS();
     const [boardAreas, setBoardAreas] = useState<BoardArea[]>([]);
     const [unassignedTables, setUnassignedTables] = useState<BoardTable[]>([]);
     const [boardError, setBoardError] = useState<string | null>(null);
 
-    const types: OrderType[] = ['DINE_IN', 'TAKEAWAY', 'DELIVERY'];
-    const methods: Array<'CASH' | 'CARD' | 'TRANSFER' | 'CREDIT'> = ['CASH', 'CARD', 'TRANSFER'];
-    if (customerId) methods.push('CREDIT');
+    const types: OrderType[] = ['DINE_IN', 'TAKEAWAY', 'DELIVERY', 'PHONE_PICKUP'];
 
     useEffect(() => {
         let mounted = true;
@@ -85,7 +83,9 @@ export const OrderTypeSelector: React.FC = () => {
 
     const handleTypeChange = (type: OrderType) => {
         setOrderType(type);
-        if (type !== 'DELIVERY') {
+        if (type === 'PHONE_PICKUP') {
+            setPaymentMode('PAY_LATER');
+        } else if (type !== 'DELIVERY') {
             setPaymentMode('PAY_NOW');
         }
         if (type !== 'DINE_IN') {
@@ -241,21 +241,32 @@ export const OrderTypeSelector: React.FC = () => {
                 </div>
             )}
 
-            {paymentMode === 'PAY_NOW' && (
-                <div className="payment-mode-selector">
-                    <label className="payment-mode-selector__label">{t('pos.paymentMethod.label')}</label>
-                    <div className="payment-mode-selector__options">
-                        {methods.map((method) => (
-                            <button
-                                key={method}
-                                type="button"
-                                className={`payment-mode-btn ${paymentMethod === method ? 'active' : ''}`}
-                                onClick={() => setPaymentMethod(method)}
-                            >
-                                <span className="payment-mode-btn__text">{t(`pos.paymentMethod.${method}`)}</span>
-                            </button>
-                        ))}
+            {orderType === 'PHONE_PICKUP' && (
+                <div className="phone-pickup-panel">
+                    <div className="phone-pickup-panel__notice">
+                        {t('pos.phonePickup.pendingNotice', 'سيُحفظ الطلب ضمن الطلبات المعلقة ويُحصّل عند حضور الزبون.')}
                     </div>
+                    <label>
+                        <span>{t('pos.phonePickup.customerName', 'اسم الزبون')}</span>
+                        <input
+                            type="text"
+                            value={pickupInfo.customerName || ''}
+                            onChange={(event) => setPickupInfo({ customerName: event.target.value })}
+                            placeholder={t('pos.phonePickup.customerNamePlaceholder', 'مثال: أحمد محمد')}
+                            autoComplete="name"
+                        />
+                    </label>
+                    <label>
+                        <span>{t('pos.phonePickup.customerPhone', 'رقم الهاتف')}</span>
+                        <input
+                            type="tel"
+                            value={pickupInfo.customerPhone || ''}
+                            onChange={(event) => setPickupInfo({ customerPhone: event.target.value })}
+                            placeholder="09xxxxxxxx"
+                            autoComplete="tel"
+                            dir="ltr"
+                        />
+                    </label>
                 </div>
             )}
         </div>

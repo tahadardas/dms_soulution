@@ -1,5 +1,4 @@
-import { Order } from '../types/orders'; // Assuming this is correct or I will find out
-import { ElectronPrinter, PrinterConfig } from '../types/window';
+import { ElectronPrinter, PrinterConfig, PrinterPaperCheckResult } from '../types/window';
 
 const isElectron = () => !!window.electronAPI;
 
@@ -13,6 +12,22 @@ export const PrinterService = {
         } catch (error) {
             console.error('Failed to get printers:', error);
             return [];
+        }
+    },
+
+    checkPaper: async (printerName: string, expectedPaperWidth?: 58 | 80): Promise<PrinterPaperCheckResult> => {
+        if (!isElectron()) {
+            return { success: false, supported: false, printerName, error: 'DESKTOP_ONLY' };
+        }
+        try {
+            return await window.electronAPI!.checkPrinterPaper(printerName, expectedPaperWidth);
+        } catch (error: any) {
+            return {
+                success: false,
+                supported: true,
+                printerName,
+                error: error?.message || 'PAPER_CHECK_FAILED'
+            };
         }
     },
 
@@ -37,15 +52,18 @@ export const PrinterService = {
         }
     },
 
-    printTest: async (printerName: string) => {
-        if (!isElectron()) return;
+    printTest: async (printerName: string, paperWidth = 80) => {
+        if (!isElectron()) throw new Error('الطباعة المباشرة متاحة في نسخة سطح المكتب فقط.');
         const content = [
             'اختبار طباعة',
             'DMS SOULUTION',
             `الطابعة: ${printerName}`,
             `الوقت: ${new Date().toLocaleString()}`
         ].join('\n');
-        await window.electronAPI!.printText(printerName, content, 80);
+        const result = await window.electronAPI!.printText(printerName, content, paperWidth);
+        if (!result.success) {
+            throw new Error(result.error || 'تعذر تنفيذ اختبار الطباعة.');
+        }
     },
 
     getDeviceInfo: async () => {
@@ -63,61 +81,8 @@ export const PrinterService = {
         return window.electronAPI!.stopPrintJobPolling();
     },
 
-    printReceipt: async (order: Order) => {
-        if (!isElectron()) return;
-        const config = await PrinterService.getConfig();
-        if (!config.receiptPrinter) {
-            console.warn('No receipt printer configured');
-            return;
-        }
-
-        const content = `
-      <div style="font-family: monospace; width: 300px; font-size: 12px;">
-        <h2 style="text-align: center;">Receipt</h2>
-        <p style="text-align: center;">Order #${order.order_number}</p>
-        <p style="text-align: center;">${new Date().toLocaleString()}</p>
-        <hr/>
-        ${order.lines.map(line => `
-          <div style="display: flex; justify-content: space-between;">
-            <span>${line.quantity}x ${line.product_name}</span>
-            <span>${line.total.toFixed(2)}</span>
-          </div>
-        `).join('')}
-        <hr/>
-        <div style="display: flex; justify-content: space-between; font-weight: bold;">
-          <span>Total</span>
-          <span>${order.total_amount.toFixed(2)}</span>
-        </div>
-      </div>
-    `;
-
-        await window.electronAPI!.printData(config.receiptPrinter, content);
-    },
-
-    printKOT: async (order: Order) => {
-        if (!isElectron()) return;
-        const config = await PrinterService.getConfig();
-        if (!config.kitchenPrinter) {
-            console.warn('No kitchen printer configured');
-            return;
-        }
-
-        const content = `
-      <div style="font-family: monospace; width: 300px; font-size: 14px;">
-        <h2 style="text-align: center;">KITCHEN ORDER</h2>
-        <p style="text-align: center;">Order #${order.order_number}</p>
-        <p style="text-align: center;">${new Date().toLocaleTimeString()}</p>
-        <hr/>
-        ${order.lines.map(line => `
-          <div style="margin-bottom: 5px;">
-            <div style="font-weight: bold;">${line.quantity}x ${line.product_name}</div>
-            ${line.notes ? `<div style="font-size: 12px; font-style: italic;">Note: ${line.notes}</div>` : ''}
-          </div>
-        `).join('')}
-        <hr/>
-      </div>
-    `;
-
-        await window.electronAPI!.printData(config.kitchenPrinter, content);
+    getPollingStatus: async () => {
+        if (!isElectron()) return { isPolling: false, isBusy: false, deviceKey: '' };
+        return window.electronAPI!.getPollingStatus();
     }
 };

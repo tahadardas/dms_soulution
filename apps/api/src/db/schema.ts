@@ -1,10 +1,13 @@
 export const TABLES = {
     schemaMigrations: 'schema_migrations',
+    applicationReleases: 'application_releases',
     branches: 'branches',
     users: 'users',
     roles: 'roles',
     permissions: 'permissions',
     rolePermissions: 'role_permissions',
+    userPermissionOverrides: 'user_permission_overrides',
+    systemOnboarding: 'system_onboarding',
     accounts: 'accounts',
     journalEntries: 'journal_entries',
     journalLines: 'journal_lines',
@@ -27,6 +30,9 @@ export const TABLES = {
     printJobs: 'print_jobs',
     printTemplates: 'print_templates',
     workstations: 'workstations',
+    serverIdentity: 'server_identity',
+    workstationPairingCodes: 'workstation_pairing_codes',
+    serverRuntimeState: 'server_runtime_state',
     settings: 'settings',
     settingsHistory: 'settings_history',
     auditLogs: 'audit_logs',
@@ -57,7 +63,10 @@ export const TABLES = {
     wasteEvents: 'waste_events',
     discountRules: 'discount_rules',
     coupons: 'coupons',
-    couponRedemptions: 'coupon_redemptions'
+    couponRedemptions: 'coupon_redemptions',
+    productNotePresets: 'product_note_presets',
+    stocktakes: 'stocktakes',
+    stocktakeLines: 'stocktake_lines'
 } as const;
 
 export type TableName = (typeof TABLES)[keyof typeof TABLES];

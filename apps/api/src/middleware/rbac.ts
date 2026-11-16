@@ -1,5 +1,6 @@
 ﻿import { FastifyRequest, FastifyReply } from 'fastify';
 import { getDB } from '../database';
+import { PermissionService } from '../services/permissionService';
 
 export const requirePermission = (permissionCode: string) => {
     return async (request: FastifyRequest, reply: FastifyReply) => {
@@ -8,14 +9,8 @@ export const requirePermission = (permissionCode: string) => {
             return reply.code(401).send({ message: 'Unauthorized' });
         }
 
-        if (user.role === 'admin') return;
-
         const db = getDB();
-
-        const hasPermission = db.prepare(`
-            SELECT 1 FROM role_permissions 
-            WHERE role_id = ? AND permission_code = ?
-        `).get(user.role, permissionCode);
+        const hasPermission = new PermissionService(db).hasPermission(user.userId, user.role, permissionCode);
 
         if (!hasPermission) {
             return reply.code(403).send({
@@ -32,13 +27,8 @@ export const requireAnyPermission = (permissionCodes: string[]) => {
             return reply.code(401).send({ message: 'Unauthorized' });
         }
 
-        if (user.role === 'admin') return;
-
         const db = getDB();
-        const placeholders = permissionCodes.map(() => '?').join(',');
-        const hasPermission = db.prepare(
-            `SELECT 1 FROM role_permissions WHERE role_id = ? AND permission_code IN (${placeholders})`
-        ).get(user.role, ...permissionCodes);
+        const hasPermission = new PermissionService(db).hasAnyPermission(user.userId, user.role, permissionCodes);
 
         if (!hasPermission) {
             return reply.code(403).send({

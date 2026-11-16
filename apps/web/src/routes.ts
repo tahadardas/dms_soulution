@@ -13,6 +13,7 @@ export interface AppRouteMeta {
     navSectionKey?: string;
     permissions?: PermissionCode[];
     parentId?: string;
+    experimental?: boolean;
     layout: AppLayoutType;
     component: React.LazyExoticComponent<React.ComponentType<any>>;
 }
@@ -107,6 +108,17 @@ export const APP_ROUTES: AppRouteMeta[] = [
         component: lazy(() => import('./pages/KitchenStationsPage'))
     },
     {
+        id: 'departments',
+        path: '/settings/departments',
+        titleKey: 'nav.routes.departments.title',
+        subtitleKey: 'nav.routes.departments.subtitle',
+        navLabelKey: 'nav.routes.departments.navLabel',
+        navSectionKey: 'nav.sections.settings',
+        permissions: [PERMISSIONS.PRD_EDIT, PERMISSIONS.SET_MANAGE_PRINTERS],
+        layout: 'admin',
+        component: lazy(() => import('./pages/DepartmentsPage'))
+    },
+    {
         id: 'discount-rules',
         path: '/settings/discount-rules',
         titleKey: 'nav.routes.discountRules.title',
@@ -181,6 +193,18 @@ export const APP_ROUTES: AppRouteMeta[] = [
         permissions: [PERMISSIONS.INV_VIEW],
         layout: 'admin',
         component: lazy(() => import('./pages/InventoryMovementsPage'))
+    },
+    {
+        id: 'inventory-stocktake',
+        path: '/inventory/stocktake',
+        titleKey: 'stocktake.title',
+        subtitleKey: 'stocktake.subtitle',
+        navLabelKey: 'stocktake.navLabel',
+        navSectionKey: 'nav.sections.inventory',
+        parentId: 'inventory',
+        permissions: [PERMISSIONS.INV_ADJUST],
+        layout: 'admin',
+        component: lazy(() => import('./pages/InventoryStocktakePage'))
     },
     {
         id: 'inventory-waste',
@@ -262,15 +286,6 @@ export const APP_ROUTES: AppRouteMeta[] = [
         component: lazy(() => import('./pages/SupplierFormPage'))
     },
     {
-        id: 'suppliers-detail',
-        path: '/suppliers/:id',
-        titleKey: 'suppliers.actions.editSupplier',
-        parentId: 'suppliers',
-        permissions: [PERMISSIONS.INV_PURCHASE],
-        layout: 'admin',
-        component: lazy(() => import('./pages/SupplierFormPage'))
-    },
-    {
         id: 'suppliers-payment',
         path: '/suppliers/payment',
         titleKey: 'suppliers.actions.recordPayment',
@@ -278,6 +293,24 @@ export const APP_ROUTES: AppRouteMeta[] = [
         permissions: [PERMISSIONS.INV_PURCHASE],
         layout: 'admin',
         component: lazy(() => import('./pages/SupplierPaymentPage'))
+    },
+    {
+        id: 'suppliers-statement',
+        path: '/suppliers/:id/statement',
+        titleKey: 'suppliers.statement.title',
+        parentId: 'suppliers',
+        permissions: [PERMISSIONS.INV_PURCHASE],
+        layout: 'admin',
+        component: lazy(() => import('./pages/SupplierStatementPage'))
+    },
+    {
+        id: 'suppliers-detail',
+        path: '/suppliers/:id',
+        titleKey: 'suppliers.actions.editSupplier',
+        parentId: 'suppliers',
+        permissions: [PERMISSIONS.INV_PURCHASE],
+        layout: 'admin',
+        component: lazy(() => import('./pages/SupplierFormPage'))
     },
     {
         id: 'purchase-invoices-new',
@@ -401,6 +434,17 @@ export const APP_ROUTES: AppRouteMeta[] = [
         component: lazy(() => import('./pages/JournalNewPage'))
     },
     {
+        id: 'opening-balances',
+        path: '/opening-balances',
+        titleKey: 'nav.routes.openingBalances.title',
+        subtitleKey: 'nav.routes.openingBalances.subtitle',
+        navLabelKey: 'nav.routes.openingBalances.navLabel',
+        navSectionKey: 'nav.sections.accounting',
+        permissions: [PERMISSIONS.ACC_CREATE_JOURNAL],
+        layout: 'admin',
+        component: lazy(() => import('./pages/OpeningBalancesPage'))
+    },
+    {
         id: 'journals-detail',
         path: '/journals/:id',
         titleKey: 'nav.routes.journalsDetail.title',
@@ -431,6 +475,28 @@ export const APP_ROUTES: AppRouteMeta[] = [
         permissions: [PERMISSIONS.ACC_VIEW_REPORTS],
         layout: 'admin',
         component: lazy(() => import('./pages/TrialBalancePage'))
+    },
+    {
+        id: 'income-statement',
+        path: '/income-statement',
+        titleKey: 'nav.routes.incomeStatement.title',
+        subtitleKey: 'nav.routes.incomeStatement.subtitle',
+        navLabelKey: 'nav.routes.incomeStatement.navLabel',
+        navSectionKey: 'nav.sections.accounting',
+        permissions: [PERMISSIONS.ACC_VIEW_REPORTS],
+        layout: 'admin',
+        component: lazy(() => import('./pages/IncomeStatementPage'))
+    },
+    {
+        id: 'balance-sheet',
+        path: '/balance-sheet',
+        titleKey: 'nav.routes.balanceSheet.title',
+        subtitleKey: 'nav.routes.balanceSheet.subtitle',
+        navLabelKey: 'nav.routes.balanceSheet.navLabel',
+        navSectionKey: 'nav.sections.accounting',
+        permissions: [PERMISSIONS.ACC_VIEW_REPORTS],
+        layout: 'admin',
+        component: lazy(() => import('./pages/BalanceSheetPage'))
     },
     {
         id: 'reports',
@@ -573,6 +639,18 @@ export const APP_ROUTES: AppRouteMeta[] = [
         component: lazy(() => import('./pages/UserManagementPage'))
     },
     {
+        id: 'smart-recommendations',
+        path: '/settings/smart-recommendations',
+        titleKey: 'nav.routes.smartRecommendations.title',
+        subtitleKey: 'nav.routes.smartRecommendations.subtitle',
+        navLabelKey: 'nav.routes.smartRecommendations.navLabel',
+        navSectionKey: 'nav.sections.administration',
+        permissions: [PERMISSIONS.INSIGHTS_REVIEW],
+        parentId: 'settings',
+        layout: 'admin',
+        component: lazy(() => import('./pages/SmartRecommendationsPage'))
+    },
+    {
         id: 'settings',
         path: '/settings',
         titleKey: 'nav.routes.settings.title',
@@ -583,6 +661,16 @@ export const APP_ROUTES: AppRouteMeta[] = [
         parentId: 'dashboard',
         layout: 'admin',
         component: lazy(() => import('./pages/SettingsPage'))
+    },
+    {
+        id: 'onboarding-edit',
+        path: '/settings/onboarding',
+        titleKey: 'nav.routes.settings.title',
+        subtitleKey: 'nav.routes.settings.subtitle',
+        permissions: [PERMISSIONS.SET_MANAGE_SETTINGS],
+        parentId: 'settings',
+        layout: 'admin',
+        component: lazy(() => import('./pages/OnboardingEditPage'))
     },
     {
         id: 'backups',
@@ -621,6 +709,41 @@ export const APP_ROUTES: AppRouteMeta[] = [
         component: lazy(() => import('./pages/ManagerApprovalsPage'))
     },
     {
+        id: 'pos-layouts',
+        path: '/settings/pos-layouts',
+        titleKey: 'nav.routes.posLayouts.title',
+        subtitleKey: 'nav.routes.posLayouts.subtitle',
+        navLabelKey: 'nav.routes.posLayouts.navLabel',
+        navSectionKey: 'nav.sections.settings',
+        permissions: [PERMISSIONS.POS_LAYOUT_VIEW],
+        experimental: true,
+        layout: 'admin',
+        component: lazy(() => import('./pages/POSLayoutsPage'))
+    },
+    {
+        id: 'pos-layout-editor',
+        path: '/settings/pos-layouts/:id/edit',
+        titleKey: 'nav.routes.posLayoutEditor.title',
+        subtitleKey: 'nav.routes.posLayoutEditor.subtitle',
+        navSectionKey: 'nav.sections.settings',
+        permissions: [PERMISSIONS.POS_LAYOUT_MANAGE],
+        experimental: true,
+        layout: 'admin',
+        component: lazy(() => import('./pages/POSLayoutEditorPage'))
+    },
+    {
+        id: 'pos-station-layout',
+        path: '/settings/pos-layouts/station',
+        titleKey: 'nav.routes.posStationLayout.title',
+        subtitleKey: 'nav.routes.posStationLayout.subtitle',
+        navLabelKey: 'nav.routes.posStationLayout.navLabel',
+        navSectionKey: 'nav.sections.settings',
+        permissions: [PERMISSIONS.POS_LAYOUT_VIEW],
+        experimental: true,
+        layout: 'admin',
+        component: lazy(() => import('./pages/POSStationLayoutPage'))
+    },
+    {
         id: 'login',
         path: '/login',
         titleKey: 'nav.routes.login.title',
@@ -655,6 +778,17 @@ export const getFallbackPathForRole = (role?: string | null) => {
         return '/pos';
     }
     return '/dashboard';
+};
+
+export const getFallbackPathForAccess = (permissions: string[], role?: string | null) => {
+    if (role?.toLowerCase() === 'admin') return '/dashboard';
+    const granted = new Set(permissions);
+    const canOpen = (route: AppRouteMeta) => !route.permissions?.length || route.permissions.some(permission => granted.has(permission));
+    const dashboard = APP_ROUTES.find(route => route.id === 'dashboard');
+    if (dashboard && canOpen(dashboard)) return dashboard.path;
+    const pos = APP_ROUTES.find(route => route.id === 'pos');
+    if (pos && canOpen(pos)) return pos.path;
+    return APP_ROUTES.find(route => route.layout !== 'public' && canOpen(route))?.path || getFallbackPathForRole(role);
 };
 
 export const getRouteById = (id: string) => routeMap.get(id);

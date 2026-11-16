@@ -92,6 +92,26 @@ test('purchase invoice cannot be edited after posting', () => {
     db.close();
 });
 
+test('purchase invoices accept raw materials only', () => {
+    const db = initDB();
+    const service = new InvoiceService(db);
+    const supplier = service.createSupplier({ name: 'مورد المواد الخام', phone: '0991000003' });
+    const finishedGoodId = Number(db.prepare(`
+        INSERT INTO products (name, sku, type, price, cost, stock_quantity, min_stock_level)
+        VALUES ('وجبة جاهزة', 'FINISHED-PURCHASE-1', 'FINISHED_GOOD', 20, 5, 0, 0)
+    `).run().lastInsertRowid);
+
+    assert.throws(() => service.createPurchaseInvoice({
+        supplier_id: supplier.id,
+        branch_id: 1,
+        invoice_number: 'PI-RAW-ONLY',
+        date: '2026-01-01',
+        lines: [{ product_id: finishedGoodId, quantity: 1, unit_price: 5 }]
+    }, 1), /المواد الخام فقط/);
+
+    db.close();
+});
+
 const purchaseCases = [
     {
         name: 'without tax',

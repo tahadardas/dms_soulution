@@ -1,0 +1,119 @@
+{
+  "receipt": {
+    "header": {
+      "restaurantName": "مطعم وستيك هاوس السلطان",
+      "branchName": "فرع الرياض - التحلية",
+      "address": "طريق الأمير محمد بن عبدالعزيز، السليمانية",
+      "phone": "+966 11 234 5678",
+      "taxNumber": "310123456700003",
+      "crNumber": "1010892741"
+    },
+    "order": {
+      "orderNumber": "142",
+      "invoiceNumber": "INV-2026-000142",
+      "date": "2026-11-14",
+      "time": "14:35:20",
+      "cashierName": "أحمد خليل",
+      "serverName": "محمود سعيد",
+      "tableNumber": "T-08",
+      "orderType": "dine_in"
+    },
+    "customer": {
+      "name": "عبدالله الشمري",
+      "phone": "0551234567"
+    },
+    "items": [
+      {
+        "id": "item-1",
+        "name": "شاورما عربي دجاج دبل",
+        "qty": 2,
+        "unitPrice": 28.00,
+        "totalPrice": 56.00,
+        "notes": "زيادة ثوم وبدون مخلل",
+        "category": "وجبات سريعة"
+      },
+      {
+        "id": "item-2",
+        "name": "مشاوي مشكل عائلي كبير (1 كجم)",
+        "qty": 1,
+        "unitPrice": 145.00,
+        "totalPrice": 145.00,
+        "notes": "استواء وسط Medium",
+        "modifiers": ["خبز صاج إضافي", "طحينة خاصة"],
+        "category": "مشاوي"
+      },
+      {
+        "id": "item-3",
+        "name": "حمص بيروتي باللحمة والصنوبر",
+        "qty": 1,
+        "unitPrice": 24.00,
+        "totalPrice": 24.00,
+        "category": "مقبلات"
+      },
+      {
+        "id": "item-4",
+        "name": "عصير رمان طبيعي طازج",
+        "qty": 2,
+        "unitPrice": 16.00,
+        "totalPrice": 32.00,
+        "notes": "بدون سكر مع ثلج خفيف",
+        "category": "مشروبات"
+      }
+    ],
+    "subtotal": 257.00,
+    "discount": {
+      "amount": 25.70,
+      "label": "عرض الغداء 10%"
+    },
+    "serviceCharge": 0.00,
+    "taxes": [
+      {
+        "name": "ضريبة القيمة المضافة",
+        "rate": 15,
+        "amount": 34.70
+      }
+    ],
+    "total": 266.00,
+    "payments": [
+      {
+        "method": "card",
+        "amount": 266.00
+      }
+    ],
+    "change": 0.00,
+    "footer": {
+      "notes": "الأسعار شاملة ضريبة القيمة المضافة 15%",
+      "wifiPassword": "Sultan-Guest-2026",
+      "qrCodeData": "https://zatca.gov.sa/qr-verify?inv=INV-2026-000142&total=266.00&vat=34.70"
+    }
+  },
+  "kitchenReceipt": {
+    "station": "محطة المشاوي والشاورما",
+    "order": {
+      "orderNumber": "142",
+      "date": "2026-11-14",
+      "time": "14:35:20",
+      "serverName": "محمود سعيد",
+      "tableNumber": "T-08",
+      "orderType": "dine_in"
+    },
+    "items": [
+      {
+        "name": "شاورما عربي دجاج دبل",
+        "qty": 2,
+        "notes": "زيادة ثوم وبدون مخلل"
+      },
+      {
+        "name": "مشاوي مشكل عائلي كبير (1 كجم)",
+        "qty": 1,
+        "notes": "استواء وسط Medium",
+        "modifiers": ["خبز صاج إضافي", "طحينة خاصة"]
+      },
+      {
+        "name": "حمص بيروتي باللحمة والصنوبر",
+        "qty": 1
+      }
+    ],
+    "notes": "الطلب عاجل - طاولة VIP"
+  }
+}

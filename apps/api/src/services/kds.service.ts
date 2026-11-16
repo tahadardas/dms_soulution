@@ -17,6 +17,7 @@ type TicketQuery = {
     status?: KitchenTicketStatus;
     stationId?: number;
     date?: string;
+    branchId?: number;
 };
 
 export class KDSService {
@@ -67,6 +68,12 @@ export class KDSService {
     }
 
     archiveStation(id: number) {
+        const linkedDepartments = this.db.prepare(
+            'SELECT COUNT(*) AS count FROM categories WHERE kitchen_station_id = ?'
+        ).get(id) as { count: number };
+        if (Number(linkedDepartments.count) > 0) {
+            throw new Error('لا يمكن تعطيل المحطة لأنها مرتبطة بأقسام. أزل الربط من شاشة الأقسام أولاً.');
+        }
         this.db.prepare('UPDATE kitchen_stations SET is_active = 0 WHERE id = ?').run(id);
         return { success: true };
     }
@@ -86,6 +93,10 @@ export class KDSService {
         if (query.date) {
             where.push("date(kt.created_at) = date(?)");
             params.push(query.date);
+        }
+        if (query.branchId) {
+            where.push('o.branch_id = ?');
+            params.push(query.branchId);
         }
 
         const rows = this.db.prepare(`
@@ -117,7 +128,7 @@ export class KDSService {
         return { items: rows.map(row => this.withLines(row as any)) };
     }
 
-    getTicket(id: string) {
+    getTicket(id: string, branchId?: number) {
         const ticket = this.db.prepare(`
             SELECT
                 kt.*,
@@ -131,20 +142,25 @@ export class KDSService {
             LEFT JOIN kitchen_stations ks ON ks.id = kt.station_id
             LEFT JOIN orders o ON o.id = kt.order_id
             WHERE kt.id = ?
-        `).get(id) as any;
+              AND (? IS NULL OR o.branch_id = ?)
+        `).get(id, branchId ?? null, branchId ?? null) as any;
         if (!ticket) return null;
         return this.withLines(ticket);
     }
 
-    createTicketsForOrder(orderId: string) {
+    createTicketsForOrder(orderId: string, onlyLineIds?: number[]) {
         const existing = this.db.prepare('SELECT id FROM kitchen_tickets WHERE order_id = ?').all(orderId) as Array<{ id: string }>;
-        if (existing.length > 0) {
+        const deltaMode = Array.isArray(onlyLineIds) && onlyLineIds.length > 0;
+        if (existing.length > 0 && !deltaMode) {
             return { ticketIds: existing.map(row => row.id), created: 0 };
         }
 
         const order = this.db.prepare('SELECT id, order_number FROM orders WHERE id = ?').get(orderId) as { id: string; order_number?: string } | undefined;
         if (!order) throw new Error('الطلب غير موجود لإنشاء تذكرة مطبخ.');
 
+        const lineFilter = deltaMode
+            ? `AND ol.id IN (${onlyLineIds!.map(() => '?').join(', ')})`
+            : '';
         const rows = this.db.prepare(`
             SELECT
                 ol.id as order_line_id,
@@ -152,12 +168,14 @@ export class KDSService {
                 ol.quantity,
                 ol.notes as note,
                 p.name as product_name,
-                p.kitchen_station_id
+                COALESCE(p.kitchen_station_id, c.kitchen_station_id) as kitchen_station_id
             FROM order_lines ol
             JOIN products p ON p.id = ol.product_id
+            LEFT JOIN categories c ON c.id = p.category_id
             WHERE ol.order_id = ?
+              ${lineFilter}
               AND COALESCE(p.requires_kitchen, 1) = 1
-        `).all(orderId) as Array<{
+        `).all(orderId, ...(deltaMode ? onlyLineIds! : [])) as Array<{
             order_line_id: number;
             product_id: number;
             quantity: number;
@@ -168,6 +186,20 @@ export class KDSService {
 
         if (rows.length === 0) return { ticketIds: [], created: 0 };
 
+        const addonRows = this.db.prepare(`
+            SELECT ola.order_line_id, ola.addon_name, ola.quantity
+            FROM order_line_addons ola
+            JOIN order_lines ol ON ol.id = ola.order_line_id
+            WHERE ol.order_id = ?
+            ORDER BY ola.order_line_id, ola.id
+        `).all(orderId) as Array<{ order_line_id: number; addon_name: string; quantity: number }>;
+        const addonsByLine = new Map<number, string[]>();
+        for (const addon of addonRows) {
+            const list = addonsByLine.get(Number(addon.order_line_id)) || [];
+            list.push(`+ ${Number(addon.quantity)} × ${addon.addon_name}`);
+            addonsByLine.set(Number(addon.order_line_id), list);
+        }
+
         const byStation = new Map<number | null, typeof rows>();
         for (const row of rows) {
             const stationId = row.kitchen_station_id ? Number(row.kitchen_station_id) : null;
@@ -177,7 +209,9 @@ export class KDSService {
         }
 
         const ticketIds: string[] = [];
-        let sequence = 0;
+        // Delta additions continue the numbering so the kitchen sees them as
+        // follow-up tickets, never as a resend of the original items.
+        let sequence = deltaMode ? existing.length : 0;
         for (const [stationId, lines] of byStation.entries()) {
             sequence += 1;
             const ticketId = randomUUID();
@@ -194,13 +228,17 @@ export class KDSService {
                 VALUES (?, ?, ?, ?, ?, ?, 'PENDING')
             `);
             for (const line of lines) {
+                const preparationDetails = [
+                    ...(addonsByLine.get(Number(line.order_line_id)) || []),
+                    ...(line.note ? [line.note] : [])
+                ].join('\n');
                 insertLine.run(
                     ticketId,
                     line.order_line_id,
                     line.product_id,
                     line.product_name,
                     line.quantity,
-                    line.note || null
+                    preparationDetails || null
                 );
             }
 
@@ -211,8 +249,8 @@ export class KDSService {
         return { ticketIds, created: ticketIds.length };
     }
 
-    updateTicketStatus(id: string, status: KitchenTicketStatus) {
-        const ticket = this.getTicket(id);
+    updateTicketStatus(id: string, status: KitchenTicketStatus, branchId?: number) {
+        const ticket = this.getTicket(id, branchId);
         if (!ticket) throw new Error('تذكرة المطبخ غير موجودة.');
         const now = new Date().toISOString();
         const updates: string[] = ['status = ?'];
@@ -246,27 +284,29 @@ export class KDSService {
             this.db.prepare("UPDATE kitchen_ticket_lines SET status = 'CANCELLED' WHERE ticket_id = ?").run(id);
         }
 
-        const updated = this.getTicket(id);
+        const updated = this.getTicket(id, branchId);
         RealtimeService.emit('kitchen.ticket.updated', { ticketId: id, status });
         return updated;
     }
 
-    updateLineStatus(id: number, status: KitchenTicketLineStatus) {
+    updateLineStatus(id: number, status: KitchenTicketLineStatus, branchId?: number) {
         const line = this.db.prepare('SELECT * FROM kitchen_ticket_lines WHERE id = ?').get(id) as any;
         if (!line) throw new Error('سطر تذكرة المطبخ غير موجود.');
+        const scopedTicket = this.getTicket(line.ticket_id, branchId);
+        if (!scopedTicket) throw new Error('سطر تذكرة المطبخ غير موجود في فرع المستخدم.');
         this.db.prepare('UPDATE kitchen_ticket_lines SET status = ? WHERE id = ?').run(status, id);
         this.recalculateTicketStatus(line.ticket_id);
-        const ticket = this.getTicket(line.ticket_id);
+        const ticket = this.getTicket(line.ticket_id, branchId);
         RealtimeService.emit('kitchen.ticket.updated', { ticketId: line.ticket_id, lineId: id, status });
         return ticket;
     }
 
-    serveTicket(id: string) {
-        return this.updateTicketStatus(id, 'SERVED');
+    serveTicket(id: string, branchId?: number) {
+        return this.updateTicketStatus(id, 'SERVED', branchId);
     }
 
-    cancelTicket(id: string) {
-        return this.updateTicketStatus(id, 'CANCELLED');
+    cancelTicket(id: string, branchId?: number) {
+        return this.updateTicketStatus(id, 'CANCELLED', branchId);
     }
 
     cancelOpenTicketsForOrder(orderId: string) {
@@ -282,6 +322,31 @@ export class KDSService {
         }
 
         return { cancelled: tickets.length };
+    }
+
+    reassignTicketsToOrder(sourceOrderId: string, targetOrderId: string) {
+        const tickets = this.db.prepare(`
+            SELECT id
+            FROM kitchen_tickets
+            WHERE order_id = ?
+            ORDER BY created_at, id
+        `).all(sourceOrderId) as Array<{ id: string }>;
+
+        if (tickets.length === 0) return { reassigned: 0, ticketIds: [] as string[] };
+
+        this.db.prepare(
+            'UPDATE kitchen_tickets SET order_id = ? WHERE order_id = ?'
+        ).run(targetOrderId, sourceOrderId);
+
+        for (const ticket of tickets) {
+            RealtimeService.emit('kitchen.ticket.updated', {
+                ticketId: ticket.id,
+                orderId: targetOrderId,
+                operation: 'order-merge'
+            });
+        }
+
+        return { reassigned: tickets.length, ticketIds: tickets.map(ticket => ticket.id) };
     }
 
     private getStation(id: number): any {

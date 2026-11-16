@@ -7,7 +7,7 @@ import { withQuery } from '../lib/query';
 import { useTranslation } from 'react-i18next';
 import { Branch } from '../types/inventory';
 import { InventoryMovementDetail, InventoryReportItem, InventoryReportResponse } from '../types/reporting';
-import { formatDateTime, formatNumber, normalizeLocale } from '../utils/format';
+import { formatDateTime, formatNumber, normalizeLocale, toLocalDateInputValue } from '../utils/format';
 import '../styles/ReportsDetailPage.css';
 
 type InventoryGroup = 'detail' | 'product' | 'type';
@@ -27,8 +27,8 @@ const getInitialRange = () => {
     const now = new Date();
     const start = new Date(now.getFullYear(), now.getMonth(), 1);
     return {
-        startDate: start.toISOString().slice(0, 10),
-        endDate: now.toISOString().slice(0, 10)
+        startDate: toLocalDateInputValue(start),
+        endDate: toLocalDateInputValue(now)
     };
 };
 
@@ -315,7 +315,7 @@ export const ReportsInventoryPage: React.FC = () => {
         const csv = [header, ...rows]
             .map((line) => line.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
             .join('\n');
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const blob = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;

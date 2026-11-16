@@ -11,11 +11,15 @@ import { PERMISSIONS } from '../lib/permissions';
 import { Category, Product } from '../types/products';
 import { useTranslation } from 'react-i18next';
 import '../styles/ProductsPage.css';
+import { useAppConfig } from '../context/AppConfigContext';
+import { buildAssetUrl } from '../lib/api';
+import { Image as ImageIcon, PackageSearch, Plus, RefreshCw, Ruler, Tags, X } from 'lucide-react';
 
 const PAGE_SIZE = 20;
 
 export const ProductsPage: React.FC = () => {
     const api = useApi();
+    const { apiUrl } = useAppConfig();
     const navigate = useNavigate();
     const { t } = useTranslation();
     const [products, setProducts] = useState<Product[]>([]);
@@ -93,6 +97,15 @@ export const ProductsPage: React.FC = () => {
     const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
     const canPrev = page > 1;
     const canNext = page < totalPages;
+    const hasAppliedFilters = Boolean(debouncedSearch || categoryId || statusFilter !== 'active');
+
+    const clearFilters = () => {
+        setSearch('');
+        setDebouncedSearch('');
+        setCategoryId('');
+        setStatusFilter('active');
+        setPage(1);
+    };
 
     const { formatCurrency, locale } = useCurrencyFormatter();
 
@@ -111,11 +124,15 @@ export const ProductsPage: React.FC = () => {
                 width: '52px',
                 cell: (row: Product) => (
                     <div className="products-table__thumb">
-                        {(row as any).image_url ? (
-                            <img src={(row as any).image_url} alt="" className="products-table__thumb-img" />
-                        ) : (
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
-                        )}
+                        <ImageIcon className="products-table__thumb-placeholder" aria-hidden="true" />
+                        {row.image_url ? (
+                            <img
+                                src={buildAssetUrl(apiUrl, row.image_url) || undefined}
+                                alt=""
+                                className="products-table__thumb-img"
+                                onError={(event) => { event.currentTarget.hidden = true; }}
+                            />
+                        ) : null}
                     </div>
                 )
             },
@@ -159,7 +176,7 @@ export const ProductsPage: React.FC = () => {
                 cell: (row: Product) => formatDate(row.updated_at)
             }
         ],
-        [formatCurrency, formatDate, t]
+        [apiUrl, formatCurrency, formatDate, t]
     );
 
     const categoryOptions = useMemo(() => {
@@ -182,6 +199,7 @@ export const ProductsPage: React.FC = () => {
                             tooltip={t('errors.products.createDenied')}
                         >
                             <Button variant="primary" onClick={() => navigate('/products/new')}>
+                                <Plus aria-hidden="true" />
                                 {t('products.actions.newProduct')}
                             </Button>
                         </PermissionGate>
@@ -190,6 +208,7 @@ export const ProductsPage: React.FC = () => {
                             tooltip={t('errors.products.manageCategoriesDenied')}
                         >
                             <Button variant="secondary" onClick={() => setIsCategoryOpen(true)}>
+                                <Tags aria-hidden="true" />
                                 {t('products.actions.manageCategories')}
                             </Button>
                         </PermissionGate>
@@ -198,6 +217,7 @@ export const ProductsPage: React.FC = () => {
                             tooltip={t('errors.products.manageUnitsDenied')}
                         >
                             <Button variant="secondary" onClick={() => setIsUnitOpen(true)}>
+                                <Ruler aria-hidden="true" />
                                 {t('products.actions.manageUnits')}
                             </Button>
                         </PermissionGate>
@@ -205,8 +225,16 @@ export const ProductsPage: React.FC = () => {
                 )}
             />
 
-            {error && <div className="products-page__error">{error}</div>}
-            {isLoading && <div className="products-page__loading">{t('products.loading')}</div>}
+            {error && (
+                <div className="products-page__error" role="alert">
+                    <span>{error}</span>
+                    <Button variant="ghost" size="sm" onClick={handleRefreshCatalog}>
+                        <RefreshCw aria-hidden="true" />
+                        {t('common.retry')}
+                    </Button>
+                </div>
+            )}
+            {isLoading && <div className="products-page__loading" role="status">{t('products.loading')}</div>}
 
             <div className="products-page__grid">
                 <Card>
@@ -244,6 +272,14 @@ export const ProductsPage: React.FC = () => {
                         {search.trim().length > 0 && search.trim().length < 2 && (
                             <div className="products-page__search-hint">
                                 {t('common.searchMinHint')}
+                            </div>
+                        )}
+                        {(search || categoryId || statusFilter !== 'active') && (
+                            <div className="products-page__filter-actions">
+                                <Button variant="ghost" size="sm" onClick={clearFilters}>
+                                    <X aria-hidden="true" />
+                                    {t('products.filters.clear')}
+                                </Button>
                             </div>
                         )}
                     </CardContent>
@@ -309,9 +345,27 @@ export const ProductsPage: React.FC = () => {
                     />
                     {!isLoading && !error && products.length === 0 && (
                         <div className="products-page__empty">
-                            <div className="products-page__empty-title">{t('products.empty.title')}</div>
+                            <PackageSearch aria-hidden="true" />
+                            <div className="products-page__empty-title">
+                                {hasAppliedFilters ? t('products.empty.filteredTitle') : t('products.empty.title')}
+                            </div>
                             <div className="products-page__empty-description">
-                                {t('products.empty.description')}
+                                {hasAppliedFilters ? t('products.empty.filteredDescription') : t('products.empty.description')}
+                            </div>
+                            <div className="products-page__empty-actions">
+                                {hasAppliedFilters ? (
+                                    <Button variant="secondary" onClick={clearFilters}>
+                                        <X aria-hidden="true" />
+                                        {t('products.filters.clear')}
+                                    </Button>
+                                ) : (
+                                    <PermissionGate perm={PERMISSIONS.PRD_CREATE} tooltip={t('errors.products.createDenied')}>
+                                        <Button variant="primary" onClick={() => navigate('/products/new')}>
+                                            <Plus aria-hidden="true" />
+                                            {t('products.actions.newProduct')}
+                                        </Button>
+                                    </PermissionGate>
+                                )}
                             </div>
                         </div>
                     )}

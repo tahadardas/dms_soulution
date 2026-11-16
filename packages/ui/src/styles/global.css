@@ -8,6 +8,14 @@
   gap: 8px;
 }
 
+.dms-image-uploader--disabled {
+  opacity: 0.72;
+}
+
+.dms-image-uploader--disabled .dms-image-uploader__dropzone {
+  cursor: not-allowed;
+}
+
 .dms-image-uploader__dropzone {
   display: flex;
   flex-direction: column;
@@ -190,3 +198,40 @@ button {
 a, button, input, select, textarea, .dms-btn, .dms-card {
     transition: background-color var(--transition-base), border-color var(--transition-base), color var(--transition-base), box-shadow var(--transition-base), transform var(--transition-base);
 }
+
+/* Financial Accounting Typography & Alignment */
+.font-financial,
+.font-tabular {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+}
+
+.financial-amount {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+    white-space: nowrap;
+    direction: ltr;
+    display: inline-block;
+}
+
+.financial-debit {
+    color: var(--color-success-text, #047857);
+    font-weight: var(--font-medium);
+}
+
+.financial-credit {
+    color: var(--color-info-text, #1D4ED8);
+    font-weight: var(--font-medium);
+}
+
+.financial-negative {
+    color: var(--color-danger, #EF4444);
+    font-weight: var(--font-semibold);
+}
+
+.financial-totals-row {
+    font-weight: var(--font-bold);
+    border-top: 2px solid var(--border-strong);
+    border-bottom: 3px double var(--border-strong);
+}
+

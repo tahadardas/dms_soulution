@@ -111,16 +111,38 @@ export function upsertStockRow(
 }
 
 export function insertInventoryMovement(db: DatabaseType, movement: InsertInventoryMovementInput): void {
+    const accountingRow = db.prepare("SELECT value FROM settings WHERE key = 'accounting'").get() as { value: string } | undefined;
+    let currencyCode = 'SYP';
+    try {
+        const accounting = accountingRow ? JSON.parse(accountingRow.value) : {};
+        currencyCode = String(accounting.baseCurrencyCode || accounting.currencyCode || 'SYP').toUpperCase();
+    } catch {
+        currencyCode = 'SYP';
+    }
+    const documentTypeCode = movement.source_type === 'TRANSFER' || ['TRANSFER_IN', 'TRANSFER_OUT'].includes(movement.type)
+        ? 'INVENTORY_TRANSFER'
+        : movement.source_type === 'PURCHASE' || movement.type === 'PURCHASE'
+            ? 'INVENTORY_PURCHASE'
+            : movement.source_type === 'SALE' || ['SALE', 'RECIPE_CONSUMPTION'].includes(movement.type)
+                ? 'INVENTORY_SALE'
+                : movement.source_type === 'STOCKTAKE' || movement.source_type === 'SETTLEMENT'
+                    ? 'INVENTORY_STOCKTAKE'
+                    : 'INVENTORY_ADJUSTMENT';
+    const totalAmount = Math.abs(movement.quantity) * Math.max(0, Number(movement.unit_cost || 0));
     db.prepare(`
         INSERT INTO inventory_movements (
             id, date, type, product_id, quantity, unit_cost, reference_id,
             source_type, entered_unit_id, entered_quantity, base_quantity,
-            description, branch_id, reason, created_by
+            description, branch_id, reason, created_by,
+            document_status, document_type_code, currency_code, base_currency_code,
+            exchange_rate, total_before_discount, base_total_amount
         )
         VALUES (
             @id, @date, @type, @product_id, @quantity, @unit_cost, @reference_id,
             @source_type, @entered_unit_id, @entered_quantity, @base_quantity,
-            @description, @branch_id, @reason, @created_by
+            @description, @branch_id, @reason, @created_by,
+            'POSTED', @document_type_code, @currency_code, @currency_code,
+            1, @total_amount, @total_amount
         )
     `).run({
         id: movement.id,
@@ -137,7 +159,10 @@ export function insertInventoryMovement(db: DatabaseType, movement: InsertInvent
         description: movement.description ?? null,
         branch_id: movement.branch_id ?? null,
         reason: movement.reason ?? null,
-        created_by: movement.created_by ?? null
+        created_by: movement.created_by ?? null,
+        document_type_code: documentTypeCode,
+        currency_code: currencyCode,
+        total_amount: totalAmount
     });
 }
 

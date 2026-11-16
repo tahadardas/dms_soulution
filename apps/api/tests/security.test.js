@@ -6,7 +6,9 @@ process.env.DMS_DB_PATH = ':memory:';
 const { resetDB, getDB } = require('../src/database');
 const { AuthService } = require('../src/services/auth');
 const { authenticate } = require('../src/middleware/auth');
-const { getCorsOrigins, getJwtSecret } = require('../src/config/security');
+const Fastify = require('fastify');
+const cors = require('@fastify/cors');
+const { CORS_METHODS, getCorsOrigins, getJwtSecret } = require('../src/config/security');
 
 const freshSingletonDb = () => {
     resetDB();
@@ -84,6 +86,60 @@ test('production rejects default secrets and open CORS', () => {
     if (originalJwt === undefined) delete process.env.JWT_SECRET; else process.env.JWT_SECRET = originalJwt;
     if (originalCors === undefined) delete process.env.DMS_CORS_ORIGINS; else process.env.DMS_CORS_ORIGINS = originalCors;
     if (originalDesktop === undefined) delete process.env.DMS_DESKTOP; else process.env.DMS_DESKTOP = originalDesktop;
+});
+
+test('production HOST never enables wildcard CORS merely because it was launched by Electron', () => {
+    const previous = {
+        NODE_ENV: process.env.NODE_ENV,
+        DMS_DESKTOP: process.env.DMS_DESKTOP,
+        DMS_INSTALLATION_MODE: process.env.DMS_INSTALLATION_MODE,
+        DMS_CORS_ORIGINS: process.env.DMS_CORS_ORIGINS
+    };
+    try {
+        process.env.NODE_ENV = 'production';
+        process.env.DMS_DESKTOP = 'true';
+        process.env.DMS_INSTALLATION_MODE = 'HOST';
+        delete process.env.DMS_CORS_ORIGINS;
+        assert.throws(() => getCorsOrigins(), /DMS_CORS_ORIGINS/);
+        process.env.DMS_CORS_ORIGINS = 'dms-app://bundle,http://127.0.0.1:4780';
+        assert.deepEqual(getCorsOrigins(), ['dms-app://bundle', 'http://127.0.0.1:4780']);
+        process.env.DMS_CORS_ORIGINS = 'null';
+        assert.throws(() => getCorsOrigins(), /null\/file/);
+    } finally {
+        for (const [key, value] of Object.entries(previous)) {
+            if (value === undefined) delete process.env[key]; else process.env[key] = value;
+        }
+    }
+});
+
+test('desktop CORS preflight permits onboarding and settings mutation methods', async () => {
+    const app = Fastify();
+    await app.register(cors, {
+        origin: ['dms-app://bundle'],
+        methods: CORS_METHODS
+    });
+    app.put('/api/onboarding/progress', async () => ({ success: true }));
+
+    try {
+        const response = await app.inject({
+            method: 'OPTIONS',
+            url: '/api/onboarding/progress',
+            headers: {
+                origin: 'dms-app://bundle',
+                'access-control-request-method': 'PUT',
+                'access-control-request-headers': 'content-type'
+            }
+        });
+
+        assert.equal(response.statusCode, 204);
+        assert.equal(response.headers['access-control-allow-origin'], 'dms-app://bundle');
+        const allowedMethods = String(response.headers['access-control-allow-methods'] || '');
+        for (const method of ['PUT', 'PATCH', 'DELETE']) {
+            assert.match(allowedMethods, new RegExp(`(?:^|,\\s*)${method}(?:,|$)`));
+        }
+    } finally {
+        await app.close();
+    }
 });
 
 test('basic permissions are successfully seeded and assigned to admin', () => {

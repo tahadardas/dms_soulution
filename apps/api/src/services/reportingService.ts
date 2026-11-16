@@ -1,4 +1,5 @@
 import Database, { Database as DatabaseType } from 'better-sqlite3';
+import { CashReconciliationService } from './cashReconciliationService';
 
 export class ReportingService {
     private db: DatabaseType;
@@ -15,24 +16,24 @@ export class ReportingService {
 
         // Revenue: Credit sum on REVENUE accounts
         const revenue = this.db.prepare(`
-            SELECT SUM(jl.credit) as total
+            SELECT SUM(jl.credit - jl.debit) as total
             FROM journal_lines jl
             JOIN accounts a ON jl.account_id = a.id
             JOIN journal_entries je ON jl.entry_id = je.id
             WHERE a.type = 'REVENUE'
-            AND je.date BETWEEN ? AND ?
+            AND datetime(je.date) BETWEEN datetime(?) AND datetime(?)
             AND je.posted = 1
         `).get(startDate, endDate) as { total: number };
 
         // COGS: Debit sum on EXPENSE accounts (specifically COGS)
         // Adjust filter for 'Cost of Goods Sold' code '5100' or similar
         const cogs = this.db.prepare(`
-            SELECT SUM(jl.debit) as total
+            SELECT SUM(jl.debit - jl.credit) as total
             FROM journal_lines jl
             JOIN accounts a ON jl.account_id = a.id
             JOIN journal_entries je ON jl.entry_id = je.id
             WHERE a.code LIKE '51%' 
-            AND je.date BETWEEN ? AND ?
+            AND datetime(je.date) BETWEEN datetime(?) AND datetime(?)
             AND je.posted = 1
         `).get(startDate, endDate) as { total: number };
 
@@ -70,40 +71,14 @@ export class ReportingService {
             SELECT count(DISTINCT source_id) as count
             FROM journal_entries
             WHERE source_type = 'POS_SALES'
-            AND date BETWEEN ? AND ?
+            AND datetime(date) BETWEEN datetime(?) AND datetime(?)
         `).get(startDate, endDate) as { count: number };
 
         const totalSales = revenue.total || 0;
         const totalCOGS = cogs.total || 0;
         const totalOrders = orders.count || 0;
 
-        const cashOpening = this.db.prepare(`
-            SELECT SUM(opening_cash) as total
-            FROM pos_sessions
-            WHERE status = 'OPEN'
-        `).get() as { total: number };
-
-        const cashPayments = this.db.prepare(`
-            SELECT SUM(p.amount) as total
-            FROM payments p
-            LEFT JOIN orders o ON o.id = p.order_id
-            JOIN pos_sessions s ON s.id = COALESCE(p.session_id, o.session_id)
-            WHERE s.status = 'OPEN'
-              AND p.method = 'CASH'
-              AND p.status = 'COMPLETED'
-        `).get() as { total: number };
-
-        const cashRefunds = this.db.prepare(`
-            SELECT SUM(p.amount) as total
-            FROM payments p
-            LEFT JOIN orders o ON o.id = p.order_id
-            JOIN pos_sessions s ON s.id = COALESCE(p.session_id, o.session_id)
-            WHERE s.status = 'OPEN'
-              AND p.method = 'CASH'
-              AND p.status = 'REFUNDED'
-        `).get() as { total: number };
-
-        const cashOnHand = (cashOpening.total || 0) + (cashPayments.total || 0) - (cashRefunds.total || 0);
+        const cashOnHand = new CashReconciliationService(this.db).getOpenSessions().expectedCash;
 
         return {
             totalSales,
@@ -120,140 +95,182 @@ export class ReportingService {
     getDailySales(startDate: string, endDate: string) {
         return this.db.prepare(`
             SELECT 
-                je.date,
-                SUM(jl.credit) as revenue
+                date(je.date) as date,
+                SUM(jl.credit - jl.debit) as revenue
             FROM journal_entries je
             JOIN journal_lines jl ON je.id = jl.entry_id
             JOIN accounts a ON jl.account_id = a.id
             WHERE a.type = 'REVENUE'
-            AND je.date BETWEEN ? AND ?
-            GROUP BY je.date
-            ORDER BY je.date
+            AND datetime(je.date) BETWEEN datetime(?) AND datetime(?)
+            AND je.posted = 1
+            GROUP BY date(je.date)
+            ORDER BY date(je.date)
         `).all(startDate, endDate);
+    }
+
+    getDailyExceptions() {
+        const returns = this.db.prepare(`
+            SELECT COUNT(*) AS count, COALESCE(SUM(total_refund), 0) AS amount
+            FROM returns WHERE date(created_at, 'localtime') = date('now', 'localtime')
+        `).get() as { count: number; amount: number };
+        const voids = this.db.prepare(`
+            SELECT COUNT(*) AS count, COALESCE(SUM(total_amount), 0) AS amount
+            FROM orders WHERE status = 'VOID' AND date(created_at, 'localtime') = date('now', 'localtime')
+        `).get() as { count: number; amount: number };
+        const highDiscounts = this.db.prepare(`
+            SELECT COUNT(*) AS count, COALESCE(SUM(discount_amount), 0) AS amount
+            FROM orders
+            WHERE status <> 'VOID'
+              AND date(created_at, 'localtime') = date('now', 'localtime')
+              AND COALESCE(discount_amount, 0) > 0
+              AND COALESCE(discount_amount, 0) >= (COALESCE(total_amount, 0) + COALESCE(discount_amount, 0)) * 0.1
+        `).get() as { count: number; amount: number };
+        const cashVariance = this.db.prepare(`
+            SELECT COUNT(*) AS count, COALESCE(SUM(cash_difference), 0) AS amount
+            FROM pos_sessions
+            WHERE date(end_time, 'localtime') = date('now', 'localtime')
+              AND ABS(COALESCE(cash_difference, 0)) > 0.001
+        `).get() as { count: number; amount: number };
+        const negativeStock = this.db.prepare(`
+            SELECT COUNT(*) AS count FROM inventory_stock WHERE quantity_on_hand < 0
+        `).get() as { count: number };
+        const waste = this.db.prepare(`
+            SELECT COUNT(*) AS count, COALESCE(SUM(total_cost), 0) AS amount
+            FROM waste_events WHERE date(created_at, 'localtime') = date('now', 'localtime')
+        `).get() as { count: number; amount: number };
+        const failedPrinting = this.db.prepare(`
+            SELECT COUNT(*) AS count FROM print_jobs
+            WHERE status = 'FAILED' AND date(updated_at, 'localtime') = date('now', 'localtime')
+        `).get() as { count: number };
+        return {
+            returns,
+            voids,
+            highDiscounts,
+            cashVariance,
+            negativeStock: { count: Number(negativeStock.count || 0) },
+            waste,
+            failedPrinting: { count: Number(failedPrinting.count || 0) }
+        };
     }
 
     getSalesReport(filters: { startDate: string; endDate: string; branchId?: number; groupBy?: string }) {
         const branchClause = filters.branchId ? 'AND s.branch_id = ?' : '';
-        const params: any[] = [filters.startDate, filters.endDate];
-        if (filters.branchId) params.push(filters.branchId);
-
         const groupBy = filters.groupBy || 'item';
-        if (groupBy === 'category') {
+        if (groupBy === 'payment') {
+            const params: any[] = [filters.startDate, filters.endDate];
+            if (filters.branchId) params.push(filters.branchId);
             const items = this.db.prepare(`
-                SELECT 
-                    COALESCE(c.id, 0) as key,
-                    COALESCE(c.name, 'Uncategorized') as label,
-                    SUM(ol.quantity) as quantity,
-                    SUM(ol.total_price) as revenue,
-                    SUM(ol.cost_at_time * ol.quantity) as cost
+                SELECT
+                    COALESCE(p.method, 'CASH') as key,
+                    COALESCE(p.method, 'CASH') as label,
+                    COUNT(DISTINCT p.order_id) as orders,
+                    SUM(CASE WHEN p.type = 'REFUND' THEN -p.amount ELSE p.amount END) as revenue
+                FROM payments p
+                LEFT JOIN orders o ON o.id = p.order_id
+                JOIN pos_sessions s ON s.id = COALESCE(p.session_id, o.session_id)
+                WHERE datetime(p.created_at) BETWEEN datetime(?) AND datetime(?)
+                  AND (
+                    (p.type = 'PAYMENT' AND p.status = 'COMPLETED')
+                    OR (p.type = 'REFUND' AND p.status = 'REFUNDED')
+                  )
+                  ${branchClause}
+                GROUP BY COALESCE(p.method, 'CASH')
+                ORDER BY revenue DESC
+            `).all(...params);
+            return { items, groupBy };
+        }
+
+        const activityParams: any[] = [filters.startDate, filters.endDate];
+        if (filters.branchId) activityParams.push(filters.branchId);
+        activityParams.push(filters.startDate, filters.endDate);
+        if (filters.branchId) activityParams.push(filters.branchId);
+
+        const keyExpression = groupBy === 'category' ? 'COALESCE(c.id, 0)' : 'p.id';
+        const labelExpression = groupBy === 'category' ? "COALESCE(c.name, 'Uncategorized')" : 'p.name';
+        const items = this.db.prepare(`
+            WITH sales_activity AS (
+                SELECT
+                    ol.product_id,
+                    ol.quantity,
+                    ol.total_price as revenue,
+                    CASE WHEN COALESCE(ol.cost_recognition_status, 'POSTED') = 'POSTED'
+                        THEN COALESCE(ol.cost_at_time, 0) * ol.quantity ELSE 0 END as cost
                 FROM order_lines ol
                 JOIN orders o ON o.id = ol.order_id
                 JOIN pos_sessions s ON s.id = o.session_id
-                JOIN products p ON p.id = ol.product_id
-                LEFT JOIN categories c ON c.id = p.category_id
-                WHERE o.created_at BETWEEN ? AND ?
-                  AND o.status = 'COMPLETED'
+                WHERE datetime(o.created_at) BETWEEN datetime(?) AND datetime(?)
+                  AND o.status IN ('COMPLETED', 'RETURNED')
                   ${branchClause}
-                GROUP BY COALESCE(c.id, 0)
-                ORDER BY revenue DESC
-            `).all(...params);
-            return { items, groupBy };
-        }
 
-        if (groupBy === 'payment') {
-            const items = this.db.prepare(`
-                WITH order_payment AS (
-                    SELECT p1.order_id, p1.method
-                    FROM payments p1
-                    WHERE p1.status = 'COMPLETED'
-                      AND p1.id = (
-                          SELECT p2.id
-                          FROM payments p2
-                          WHERE p2.order_id = p1.order_id
-                            AND p2.status = 'COMPLETED'
-                          ORDER BY p2.created_at DESC, p2.id DESC
-                          LIMIT 1
-                      )
-                )
-                SELECT 
-                    COALESCE(op.method, o.payment_method, 'CASH') as key,
-                    COALESCE(op.method, o.payment_method, 'CASH') as label,
-                    COUNT(DISTINCT o.id) as orders,
-                    SUM(o.total_amount) as revenue
-                FROM orders o
+                UNION ALL
+
+                SELECT
+                    ol.product_id,
+                    -rl.quantity as quantity,
+                    -rl.total_price as revenue,
+                    -CASE WHEN COALESCE(ol.cost_recognition_status, 'POSTED') = 'POSTED'
+                        THEN COALESCE(ol.cost_at_time, 0) * rl.quantity ELSE 0 END as cost
+                FROM return_lines rl
+                JOIN returns r ON r.id = rl.return_id
+                JOIN order_lines ol ON ol.id = rl.order_line_id
+                JOIN orders o ON o.id = r.original_order_id
                 JOIN pos_sessions s ON s.id = o.session_id
-                LEFT JOIN order_payment op ON op.order_id = o.id
-                WHERE o.created_at BETWEEN ? AND ?
-                  AND o.status = 'COMPLETED'
+                WHERE datetime(r.created_at) BETWEEN datetime(?) AND datetime(?)
                   ${branchClause}
-                GROUP BY COALESCE(op.method, o.payment_method, 'CASH')
-                ORDER BY revenue DESC
-            `).all(...params);
-            return { items, groupBy };
-        }
-
-        const items = this.db.prepare(`
-            SELECT 
-                p.id as key,
-                p.name as label,
-                c.name as category_name,
-                SUM(ol.quantity) as quantity,
-                SUM(ol.total_price) as revenue,
-                SUM(ol.cost_at_time * ol.quantity) as cost
-            FROM order_lines ol
-            JOIN orders o ON o.id = ol.order_id
-            JOIN pos_sessions s ON s.id = o.session_id
-            JOIN products p ON p.id = ol.product_id
+            )
+            SELECT
+                ${keyExpression} as key,
+                ${labelExpression} as label,
+                ${groupBy === 'category' ? 'NULL' : 'c.name'} as category_name,
+                SUM(sa.quantity) as quantity,
+                SUM(sa.revenue) as revenue,
+                SUM(sa.cost) as cost
+            FROM sales_activity sa
+            JOIN products p ON p.id = sa.product_id
             LEFT JOIN categories c ON c.id = p.category_id
-            WHERE o.created_at BETWEEN ? AND ?
-              AND o.status = 'COMPLETED'
-              ${branchClause}
-            GROUP BY p.id
+            GROUP BY ${keyExpression}, ${labelExpression}
             ORDER BY revenue DESC
-        `).all(...params);
+        `).all(...activityParams);
 
         return { items, groupBy };
     }
 
     getSalesTransactions(filters: { startDate: string; endDate: string; branchId?: number; groupBy: string; key: string }) {
         const branchClause = filters.branchId ? 'AND s.branch_id = ?' : '';
-        const params: any[] = [filters.startDate, filters.endDate];
-        if (filters.branchId) params.push(filters.branchId);
-
         if (filters.groupBy === 'payment') {
             const paymentParams: any[] = [filters.startDate, filters.endDate, filters.key];
             if (filters.branchId) paymentParams.push(filters.branchId);
 
             const items = this.db.prepare(`
-                WITH order_payment AS (
-                    SELECT p1.order_id, p1.method
-                    FROM payments p1
-                    WHERE p1.status = 'COMPLETED'
-                      AND p1.id = (
-                          SELECT p2.id
-                          FROM payments p2
-                          WHERE p2.order_id = p1.order_id
-                            AND p2.status = 'COMPLETED'
-                          ORDER BY p2.created_at DESC, p2.id DESC
-                          LIMIT 1
-                      )
-                )
-                SELECT 
+                SELECT
+                    p.id as id,
                     o.id as order_id,
                     o.order_number,
-                    o.created_at,
-                    o.total_amount,
-                    COALESCE(op.method, o.payment_method, 'CASH') as payment_method,
+                    p.created_at,
+                    CASE WHEN p.type = 'REFUND' THEN -p.amount ELSE p.amount END as total_amount,
+                    COALESCE(p.method, 'CASH') as payment_method,
+                    p.type as transaction_type,
                     je.id as journal_entry_id
-                FROM orders o
-                JOIN pos_sessions s ON s.id = o.session_id
-                LEFT JOIN order_payment op ON op.order_id = o.id
-                LEFT JOIN journal_entries je ON je.source_id = o.id AND je.source_type = 'POS_SALES'
-                WHERE o.created_at BETWEEN ? AND ?
-                  AND o.status = 'COMPLETED'
-                  AND COALESCE(op.method, o.payment_method, 'CASH') = ?
+                FROM payments p
+                LEFT JOIN orders o ON o.id = p.order_id
+                JOIN pos_sessions s ON s.id = COALESCE(p.session_id, o.session_id)
+                LEFT JOIN journal_entries je ON je.source_id = CASE WHEN p.type = 'REFUND' THEN (
+                    SELECT r.id
+                    FROM returns r
+                    WHERE r.original_order_id = p.order_id
+                      AND datetime(r.created_at) = datetime(p.created_at)
+                    ORDER BY r.created_at DESC
+                    LIMIT 1
+                ) ELSE p.order_id END
+                AND je.source_type = CASE WHEN p.type = 'REFUND' THEN 'POS_RETURNS' ELSE 'POS_SALES' END
+                WHERE datetime(p.created_at) BETWEEN datetime(?) AND datetime(?)
+                  AND COALESCE(p.method, 'CASH') = ?
+                  AND (
+                    (p.type = 'PAYMENT' AND p.status = 'COMPLETED')
+                    OR (p.type = 'REFUND' AND p.status = 'REFUNDED')
+                  )
                   ${branchClause}
-                ORDER BY o.created_at DESC
+                ORDER BY p.created_at DESC
             `).all(...paymentParams);
             return { items };
         }
@@ -261,8 +278,11 @@ export class ReportingService {
         const filterClause = filters.groupBy === 'category' ? 'AND COALESCE(p.category_id, 0) = ?' : 'AND p.id = ?';
         const itemParams: any[] = [filters.startDate, filters.endDate, filters.key];
         if (filters.branchId) itemParams.push(filters.branchId);
+        itemParams.push(filters.startDate, filters.endDate, filters.key);
+        if (filters.branchId) itemParams.push(filters.branchId);
         const items = this.db.prepare(`
-            SELECT 
+            SELECT
+                'sale:' || ol.id as id,
                 o.id as order_id,
                 o.order_number,
                 o.created_at,
@@ -271,7 +291,10 @@ export class ReportingService {
                 ol.quantity,
                 ol.unit_price,
                 ol.total_price,
-                ol.cost_at_time,
+                CASE WHEN COALESCE(ol.cost_recognition_status, 'POSTED') = 'POSTED'
+                    THEN ol.cost_at_time ELSE 0 END as cost_at_time,
+                COALESCE(ol.cost_recognition_status, 'POSTED') as cost_recognition_status,
+                'PAYMENT' as transaction_type,
                 je.id as journal_entry_id
             FROM order_lines ol
             JOIN orders o ON o.id = ol.order_id
@@ -279,17 +302,67 @@ export class ReportingService {
             JOIN products p ON p.id = ol.product_id
             LEFT JOIN categories c ON c.id = p.category_id
             LEFT JOIN journal_entries je ON je.source_id = o.id AND je.source_type = 'POS_SALES'
-            WHERE o.created_at BETWEEN ? AND ?
-              AND o.status = 'COMPLETED'
+            WHERE datetime(o.created_at) BETWEEN datetime(?) AND datetime(?)
+              AND o.status IN ('COMPLETED', 'RETURNED')
               ${filterClause}
               ${branchClause}
-            ORDER BY o.created_at DESC
+
+            UNION ALL
+
+            SELECT
+                'return:' || rl.id as id,
+                o.id as order_id,
+                o.order_number,
+                r.created_at,
+                p.name as product_name,
+                c.name as category_name,
+                -rl.quantity as quantity,
+                rl.unit_price,
+                -rl.total_price as total_price,
+                CASE WHEN COALESCE(ol.cost_recognition_status, 'POSTED') = 'POSTED'
+                    THEN ol.cost_at_time ELSE 0 END as cost_at_time,
+                COALESCE(ol.cost_recognition_status, 'POSTED') as cost_recognition_status,
+                'REFUND' as transaction_type,
+                je.id as journal_entry_id
+            FROM return_lines rl
+            JOIN returns r ON r.id = rl.return_id
+            JOIN order_lines ol ON ol.id = rl.order_line_id
+            JOIN orders o ON o.id = r.original_order_id
+            JOIN pos_sessions s ON s.id = o.session_id
+            JOIN products p ON p.id = ol.product_id
+            LEFT JOIN categories c ON c.id = p.category_id
+            LEFT JOIN journal_entries je ON je.source_id = r.id AND je.source_type = 'POS_RETURNS'
+            WHERE datetime(r.created_at) BETWEEN datetime(?) AND datetime(?)
+              ${filterClause}
+              ${branchClause}
+            ORDER BY 3 DESC
         `).all(...itemParams);
         return { items };
     }
 
     getMarginReport(filters: { startDate: string; endDate: string; branchId?: number; groupBy?: string }) {
-        return this.getSalesReport({ ...filters, groupBy: filters.groupBy || 'item' });
+        const report = this.getSalesReport({ ...filters, groupBy: filters.groupBy || 'item' });
+        const branchClause = filters.branchId ? 'AND s.branch_id = ?' : '';
+        const params: any[] = [filters.startDate, filters.endDate];
+        if (filters.branchId) params.push(filters.branchId);
+        const readiness = this.db.prepare(`
+            SELECT COUNT(DISTINCT p.id) AS incomplete_items
+            FROM order_lines ol
+            JOIN orders o ON o.id = ol.order_id
+            JOIN pos_sessions s ON s.id = o.session_id
+            JOIN products p ON p.id = ol.product_id
+            WHERE datetime(o.created_at) BETWEEN datetime(?) AND datetime(?)
+              AND o.status IN ('COMPLETED', 'RETURNED')
+              AND p.type <> 'SERVICE'
+              AND COALESCE(ol.total_price, 0) > 0
+              AND (
+                    COALESCE(ol.cost_at_time, 0) <= 0
+                    OR COALESCE(ol.cost_recognition_status, 'POSTED') != 'POSTED'
+              )
+              ${branchClause}
+        `).get(...params) as { incomplete_items: number };
+        const incompleteCostItems = Number(readiness.incomplete_items || 0);
+        return { ...report, costReady: incompleteCostItems === 0, incompleteCostItems };
     }
 
     getMarginTransactions(filters: { startDate: string; endDate: string; branchId?: number; groupBy: string; key: string }) {
@@ -428,22 +501,22 @@ export class ReportingService {
             LEFT JOIN branches b ON b.id = s.branch_id
             LEFT JOIN users u ON u.id = s.user_id
             LEFT JOIN users approver ON approver.id = s.close_approved_by
-            WHERE s.start_time BETWEEN ? AND ?
+            WHERE datetime(s.start_time) BETWEEN datetime(?) AND datetime(?)
               ${branchClause}
             ORDER BY s.start_time DESC
         `).all(...params) as Array<Record<string, string | number | null>>;
 
         return {
             items: items.map(item => {
-                const amount = (key: string) => Number(item[key] || 0);
-                const computedExpectedCash = amount('opening_cash')
-                    + amount('cash_sales')
-                    + amount('delivery_cash_collected')
-                    + amount('cash_in')
-                    - amount('cash_refunds')
-                    - amount('cash_out');
+                const reconciliation = new CashReconciliationService(this.db).getSession(String(item.session_id));
+                const computedExpectedCash = reconciliation.expectedCash;
                 return {
                     ...item,
+                    opening_cash: reconciliation.openingCash,
+                    cash_sales: reconciliation.cashSales,
+                    cash_in: reconciliation.cashIn,
+                    cash_refunds: reconciliation.cashRefunds,
+                    cash_out: reconciliation.cashOut,
                     expected_cash: item.status === 'OPEN' || item.expected_cash === null || item.expected_cash === 0
                         ? computedExpectedCash
                         : item.expected_cash,
@@ -475,6 +548,138 @@ export class ReportingService {
         return { items };
     }
 
+    getSessionReport(filters: { sessionId: string }) {
+        const sessionRow = this.db.prepare(`
+            SELECT id, branch_id
+            FROM pos_sessions
+            WHERE id = ?
+        `).get(filters.sessionId) as { id: string; branch_id?: number | null } | undefined;
+        if (!sessionRow) throw new Error('جلسة نقطة البيع غير موجودة.');
+
+        const sessionSummaries = this.getSessionsReport({
+            startDate: '1900-01-01T00:00:00.000Z',
+            endDate: '9999-12-31T23:59:59.999Z',
+            branchId: sessionRow.branch_id ?? undefined
+        }) as { items: Array<Record<string, any>> };
+        const summary = sessionSummaries.items.find(item => item.session_id === filters.sessionId);
+        if (!summary) throw new Error('تعذر إنشاء ملخص الجلسة.');
+
+        const orders = this.db.prepare(`
+            SELECT
+                o.id as order_id,
+                o.order_number,
+                o.created_at,
+                o.status,
+                o.order_type,
+                o.payment_method,
+                o.payment_status,
+                o.table_number,
+                o.total_amount,
+                o.discount_amount,
+                o.service_charge,
+                o.tips_amount,
+                c.name as customer_name
+            FROM orders o
+            LEFT JOIN customers c ON c.id = o.customer_id
+            WHERE o.session_id = ?
+            ORDER BY o.created_at
+        `).all(filters.sessionId);
+
+        const payments = this.db.prepare(`
+            SELECT
+                p.id,
+                p.order_id,
+                o.order_number,
+                p.type,
+                p.method,
+                p.amount,
+                p.status,
+                p.notes,
+                p.created_at
+            FROM payments p
+            LEFT JOIN orders o ON o.id = p.order_id
+            WHERE COALESCE(p.session_id, o.session_id) = ?
+            ORDER BY p.created_at
+        `).all(filters.sessionId);
+
+        const cashMovements = this.db.prepare(`
+            SELECT
+                cm.id,
+                cm.type,
+                cm.method,
+                cm.amount,
+                cm.reason,
+                cm.status,
+                cm.created_at,
+                creator.username as created_by_name,
+                approver.username as approved_by_name
+            FROM cash_movements cm
+            LEFT JOIN users creator ON creator.id = cm.created_by
+            LEFT JOIN users approver ON approver.id = cm.approved_by
+            WHERE cm.session_id = ?
+            ORDER BY cm.created_at
+        `).all(filters.sessionId);
+
+        const returns = this.db.prepare(`
+            SELECT
+                r.id,
+                r.original_order_id,
+                o.order_number,
+                r.reason,
+                r.total_refund,
+                r.created_at,
+                u.username as created_by_name
+            FROM returns r
+            JOIN orders o ON o.id = r.original_order_id
+            LEFT JOIN users u ON u.id = r.created_by
+            WHERE o.session_id = ?
+            ORDER BY r.created_at
+        `).all(filters.sessionId);
+
+        const products = this.db.prepare(`
+            SELECT
+                p.id as product_id,
+                p.name as product_name,
+                SUM(ol.quantity) as sold_quantity,
+                SUM(ol.total_price) as gross_sales,
+                COALESCE((
+                    SELECT SUM(rl.quantity)
+                    FROM return_lines rl
+                    JOIN returns r ON r.id = rl.return_id
+                    JOIN order_lines original_line ON original_line.id = rl.order_line_id
+                    JOIN orders original_order ON original_order.id = r.original_order_id
+                    WHERE original_order.session_id = ? AND original_line.product_id = p.id
+                ), 0) as returned_quantity,
+                COALESCE((
+                    SELECT SUM(rl.total_price)
+                    FROM return_lines rl
+                    JOIN returns r ON r.id = rl.return_id
+                    JOIN order_lines original_line ON original_line.id = rl.order_line_id
+                    JOIN orders original_order ON original_order.id = r.original_order_id
+                    WHERE original_order.session_id = ? AND original_line.product_id = p.id
+                ), 0) as returned_amount
+            FROM order_lines ol
+            JOIN orders o ON o.id = ol.order_id
+            JOIN products p ON p.id = ol.product_id
+            WHERE o.session_id = ? AND o.status != 'VOID'
+            GROUP BY p.id, p.name
+            ORDER BY gross_sales DESC, p.name
+        `).all(filters.sessionId, filters.sessionId, filters.sessionId) as Array<Record<string, any>>;
+
+        return {
+            summary,
+            orders,
+            payments,
+            cashMovements,
+            returns,
+            products: products.map(product => ({
+                ...product,
+                net_quantity: Number(product.sold_quantity || 0) - Number(product.returned_quantity || 0),
+                net_sales: Number(product.gross_sales || 0) - Number(product.returned_amount || 0)
+            }))
+        };
+    }
+
     getInventoryMovementsReport(filters: { startDate: string; endDate: string; branchId?: number; groupBy?: string }) {
         const branchClause = filters.branchId ? 'AND m.branch_id = ?' : '';
         const params: any[] = [filters.startDate, filters.endDate];
@@ -491,7 +696,7 @@ export class ReportingService {
                     SUM(m.quantity) as net
                 FROM inventory_movements m
                 JOIN products p ON p.id = m.product_id
-                WHERE m.date BETWEEN ? AND ?
+                WHERE datetime(m.date) BETWEEN datetime(?) AND datetime(?)
                   ${branchClause}
                 GROUP BY p.id
                 ORDER BY p.name
@@ -506,7 +711,7 @@ export class ReportingService {
                     m.type as label,
                     SUM(m.quantity) as net
                 FROM inventory_movements m
-                WHERE m.date BETWEEN ? AND ?
+                WHERE datetime(m.date) BETWEEN datetime(?) AND datetime(?)
                   ${branchClause}
                 GROUP BY m.type
                 ORDER BY m.type
@@ -524,7 +729,7 @@ export class ReportingService {
             JOIN products p ON p.id = m.product_id
             LEFT JOIN branches b ON b.id = m.branch_id
             LEFT JOIN journal_entries je ON je.source_id = m.reference_id
-            WHERE m.date BETWEEN ? AND ?
+            WHERE datetime(m.date) BETWEEN datetime(?) AND datetime(?)
               ${branchClause}
             ORDER BY m.date DESC
         `).all(...params);
@@ -551,7 +756,7 @@ export class ReportingService {
             JOIN products p ON p.id = m.product_id
             LEFT JOIN branches b ON b.id = m.branch_id
             LEFT JOIN journal_entries je ON je.source_id = m.reference_id
-            WHERE m.date BETWEEN ? AND ?
+            WHERE datetime(m.date) BETWEEN datetime(?) AND datetime(?)
               ${filterClause}
               ${branchClause}
             ORDER BY m.date DESC
@@ -572,7 +777,7 @@ export class ReportingService {
                     SUM(COALESCE(m.base_quantity, m.quantity)) as quantity_on_hand,
                     SUM(COALESCE(m.base_quantity, m.quantity) * COALESCE(m.unit_cost, 0)) as signed_value
                 FROM inventory_movements m
-                WHERE m.date <= ?
+                WHERE datetime(m.date) <= datetime(?)
                   ${branchClause}
                 GROUP BY m.product_id, m.branch_id
             )

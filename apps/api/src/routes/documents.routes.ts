@@ -29,7 +29,7 @@ export async function documentRoutes(fastify: FastifyInstance) {
             return;
         }
         const branchId = query.branchId ? Number(query.branchId) : null;
-        return { document_number: service.nextDocumentNumber(query.documentType, branchId) };
+        return { document_number: service.peekDocumentNumber(query.documentType, branchId) };
     });
 
     fastify.get('/documents/:documentType/:sourceId', {

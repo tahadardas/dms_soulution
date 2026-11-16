@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { ApiError, NetworkError, apiFetch, setOnUnauthorized, buildApiUrl } from '../lib/api';
 import { useAppConfig } from './AppConfigContext';
 import i18n from '../i18n';
+import { clearAuthSession, readAuthSession, writeAuthSession } from '../lib/authSessionStorage';
 
 export interface AuthUser {
     id: number;
@@ -23,6 +24,8 @@ interface AuthContextValue {
     sessionMessage: string | null;
     login: (username: string, password: string) => Promise<AuthUser>;
     changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
+    forgotPassword: (username: string, recoveryCode: string) => Promise<void>;
+    resetPassword: (username: string, recoveryCode: string, newPassword: string) => Promise<void>;
     refreshSession: () => Promise<string | null>;
     logout: (message?: string) => void;
     clearSessionMessage: () => void;
@@ -31,8 +34,6 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
-
-const STORAGE_KEY = 'dms-auth';
 
 const SESSION_MESSAGE_KEY = 'dms-session-message';
 
@@ -59,53 +60,21 @@ const translateAuthError = (error: unknown, fallbackKey = 'errors.auth.loginFail
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const { apiUrl } = useAppConfig();
-    const [user, setUser] = useState<AuthUser | null>(() => {
-        const stored = localStorage.getItem(STORAGE_KEY);
-        if (!stored) return null;
-        try {
-            const parsed = JSON.parse(stored);
-            return parsed.user || null;
-        } catch {
-            return null;
-        }
-    });
-    const [accessToken, setAccessToken] = useState<string | null>(() => {
-        const stored = localStorage.getItem(STORAGE_KEY);
-        if (!stored) return null;
-        try {
-            const parsed = JSON.parse(stored);
-            return parsed.accessToken || null;
-        } catch {
-            return null;
-        }
-    });
-    const [refreshToken, setRefreshToken] = useState<string | null>(() => {
-        const stored = localStorage.getItem(STORAGE_KEY);
-        if (!stored) return null;
-        try {
-            const parsed = JSON.parse(stored);
-            return parsed.refreshToken || null;
-        } catch {
-            return null;
-        }
-    });
-    const [permissions, setPermissions] = useState<string[]>(() => {
-        const stored = localStorage.getItem(STORAGE_KEY);
-        if (!stored) return [];
-        try {
-            const parsed = JSON.parse(stored);
-            return parsed.permissions || [];
-        } catch {
-            return [];
-        }
-    });
+    const initialAuth = useMemo(
+        () => readAuthSession<AuthUser>(sessionStorage, localStorage),
+        []
+    );
+    const [user, setUser] = useState<AuthUser | null>(initialAuth.user);
+    const [accessToken, setAccessToken] = useState<string | null>(initialAuth.accessToken);
+    const [refreshToken, setRefreshToken] = useState<string | null>(initialAuth.refreshToken);
+    const [permissions, setPermissions] = useState<string[]>(initialAuth.permissions);
     const [isLoading, setIsLoading] = useState(false);
     const [sessionMessage, setSessionMessage] = useState<string | null>(() => {
         return sessionStorage.getItem(SESSION_MESSAGE_KEY);
     });
 
     const persistAuth = (payload: { user: AuthUser; accessToken: string; refreshToken: string; permissions: string[] }) => {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+        writeAuthSession(sessionStorage, payload);
         setUser(payload.user);
         setAccessToken(payload.accessToken);
         setRefreshToken(payload.refreshToken);
@@ -119,7 +88,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             refreshToken,
             permissions
         };
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+        writeAuthSession(sessionStorage, payload);
         setUser(nextUser);
     }, [accessToken, permissions, refreshToken]);
 
@@ -129,7 +98,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, []);
 
     const logout = useCallback((message?: string) => {
-        localStorage.removeItem(STORAGE_KEY);
+        window.dispatchEvent(new CustomEvent('dms:auth-logout'));
+        clearAuthSession(sessionStorage, localStorage);
         setUser(null);
         setAccessToken(null);
         setRefreshToken(null);
@@ -164,8 +134,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             clearSessionMessage();
             return data.user;
         } catch (error) {
-            // eslint-disable-next-line preserve-caught-error
-            throw new Error(translateAuthError(error));
+            throw new Error(translateAuthError(error), { cause: error });
         } finally {
             setIsLoading(false);
         }
@@ -193,6 +162,45 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } catch (error) {
             // eslint-disable-next-line preserve-caught-error
             throw new Error(translateAuthError(error));
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    const forgotPassword = async (username: string, recoveryCode: string) => {
+        setIsLoading(true);
+        try {
+            await apiFetch<{ message: string }>(apiUrl, '/auth/forgot-password', {
+                method: 'POST',
+                body: JSON.stringify({ username, recoveryCode })
+            });
+        } catch (error) {
+            throw new Error(translateAuthError(error), { cause: error });
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    const resetPassword = async (username: string, recoveryCode: string, newPassword: string) => {
+        setIsLoading(true);
+        try {
+            const data = await apiFetch<{
+                user: AuthUser;
+                accessToken: string;
+                refreshToken: string;
+                permissions: string[];
+            }>(apiUrl, '/auth/reset-password', {
+                method: 'POST',
+                body: JSON.stringify({ username, recoveryCode, newPassword })
+            });
+            persistAuth({
+                user: data.user,
+                accessToken: data.accessToken,
+                refreshToken: data.refreshToken,
+                permissions: data.permissions || []
+            });
+        } catch (error) {
+            throw new Error(translateAuthError(error), { cause: error });
         } finally {
             setIsLoading(false);
         }
@@ -323,12 +331,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         sessionMessage,
         login,
         changePassword,
+        forgotPassword,
+        resetPassword,
         refreshSession,
         logout,
         clearSessionMessage,
         hasPermission,
         updateUserSettings
-    }), [user, accessToken, refreshToken, permissions, isLoading, sessionMessage, refreshSession, login, changePassword, logout, clearSessionMessage, hasPermission, updateUserSettings]);
+    }), [user, accessToken, refreshToken, permissions, isLoading, sessionMessage, refreshSession, login, changePassword, forgotPassword, resetPassword, logout, clearSessionMessage, hasPermission, updateUserSettings]);
 
     return (
         <AuthContext.Provider value={value}>

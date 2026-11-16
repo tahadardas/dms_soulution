@@ -1,10 +1,20 @@
-import { createContext, useContext, useEffect, useState, useCallback, ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, useCallback, useRef, ReactNode } from 'react';
 import { useApi } from '../hooks/useApi';
 import { useAuth } from './AuthContext';
 import { OrderType } from '../types/orders';
 import { CreatePOSOrderSchema } from '@dms/shared';
 import { withQuery } from '../lib/query';
-import { saveOrderOffline, generateClientOrderUuid, startSyncScheduler, stopSyncScheduler, getPendingCount, onPendingCountChanged } from '../services/outboxSyncService';
+import { NetworkError } from '../lib/api';
+import {
+    saveOrderOffline,
+    saveAddItemsOffline,
+    generateClientOrderUuid,
+    startSyncScheduler,
+    stopSyncScheduler,
+    getPendingCount,
+    onPendingCountChanged,
+    syncPendingOrders
+} from '../services/outboxSyncService';
 
 export interface Product {
     id: number;
@@ -19,12 +29,41 @@ export interface Product {
     category_name?: string | null;
     image_url?: string | null;
     type?: string;
+    has_recipe?: boolean;
     min_stock_level?: number | null;
+    pos_sort_order?: number;
 }
 
 export interface CartItem extends Product {
+    lineKey: string;
     quantity: number;
     note?: string;
+    addons: CartAddon[];
+}
+
+export interface ProductAddon {
+    id: number;
+    name: string;
+    description?: string | null;
+    price: number;
+}
+
+export interface CartAddon extends ProductAddon {
+    quantity: number;
+}
+
+export const getCartItemUnitPrice = (item: CartItem): number => (
+    Number(item.price || 0) + item.addons.reduce(
+        (sum, addon) => sum + Number(addon.price || 0) * Number(addon.quantity || 0),
+        0
+    )
+);
+
+export interface POSSubmitOptions {
+    printNow?: boolean;
+    printTypes?: Array<'RECEIPT' | 'KOT'>;
+    receiptIntent?: 'NONE' | 'PRINT' | 'DEFAULT';
+    kitchenIntent?: 'NONE' | 'PRINT' | 'DEFAULT';
 }
 
 export interface POSSession {
@@ -43,7 +82,9 @@ interface POSContextType {
     paymentMethod: 'CASH' | 'CARD' | 'TRANSFER' | 'CREDIT';
     customerId: number | null;
     setCustomerId: (id: number | null) => void;
-    deliveryInfo: { 
+    deliveryInfo: {
+        customerName?: string;
+        customerPhone?: string;
         personName?: string; 
         phone?: string; 
         address?: string; 
@@ -53,10 +94,11 @@ interface POSContextType {
         commissionAmount?: number;
         commissionType?: 'NONE' | 'FIXED_PER_ORDER' | 'PERCENT_OF_ORDER' | 'MANUAL';
     };
-    addToCart: (product: Product) => void;
-    removeFromCart: (productId: number) => void;
-    updateQuantity: (productId: number, delta: number) => void;
-    updateItemNote: (productId: number, note: string) => void;
+    pickupInfo: { customerName?: string; customerPhone?: string };
+    addToCart: (product: Product, addons?: CartAddon[]) => void;
+    removeFromCart: (lineKey: string) => void;
+    updateQuantity: (lineKey: string, delta: number) => void;
+    updateItemNote: (lineKey: string, note: string) => void;
     clearCart: () => void;
     addNote: (note: string) => void;
     removeNote: (index: number) => void;
@@ -66,6 +108,7 @@ interface POSContextType {
     setPaymentMode: (mode: 'PAY_NOW' | 'PAY_LATER') => void;
     setPaymentMethod: (method: 'CASH' | 'CARD' | 'TRANSFER' | 'CREDIT') => void;
     setDeliveryInfo: (info: Partial<POSContextType['deliveryInfo']>) => void;
+    setPickupInfo: (info: Partial<POSContextType['pickupInfo']>) => void;
     setDiscount: (amount: number, type?: 'PERCENTAGE' | 'FIXED') => void;
     discount: { amount: number; type: 'PERCENTAGE' | 'FIXED' };
     couponCode: string;
@@ -81,11 +124,18 @@ interface POSContextType {
         managerUsername?: string;
         managerPassword?: string;
     }) => Promise<void>;
-    submitOrder: () => Promise<any>;
+    submitOrder: (
+        approval?: { managerUsername?: string; managerPassword?: string; discountReason?: string },
+        options?: POSSubmitOptions
+    ) => Promise<any>;
     lastOrder: { orderId: string; orderNumber: string; totalAmount: number } | null;
     isOnline: boolean;
     pendingSyncCount: number;
     retryFailedSync: () => Promise<void>;
+    applicableDiscounts: { rules: any[]; coupons: any[] } | null;
+    bestDiscount: any | null;
+    clearCustomerDiscount: () => void;
+    selectCustomerDiscount: (item: any, type: 'RULE' | 'COUPON') => void;
 }
 
 const POSContext = createContext<POSContextType | undefined>(undefined);
@@ -96,18 +146,19 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     const [activeTable, setActiveTable] = useState<string | null>(null);
     const [activeTableId, setActiveTableId] = useState<number | null>(null);
     const [notes, setNotes] = useState<string[]>([]);
-    const [orderType, setOrderType] = useState<OrderType>('DINE_IN');
+    const [orderType, setOrderType] = useState<OrderType>('TAKEAWAY');
     const [paymentMode, setPaymentMode] = useState<'PAY_NOW' | 'PAY_LATER'>('PAY_NOW');
     const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CARD' | 'TRANSFER' | 'CREDIT'>('CASH');
     const [customerId, setCustomerId] = useState<number | null>(null);
     const [deliveryInfo, setDeliveryInfoState] = useState<POSContextType['deliveryInfo']>({});
+    const [pickupInfo, setPickupInfoState] = useState<POSContextType['pickupInfo']>({});
     const [discount, setDiscountState] = useState<{ amount: number; type: 'PERCENTAGE' | 'FIXED' }>({ amount: 0, type: 'PERCENTAGE' });
     const [couponCode, setCouponCode] = useState('');
     const [serviceCharge, setServiceCharge] = useState<number>(0);
     const [tipsAmount, setTipsAmount] = useState<number>(0);
     const [lastOrder, setLastOrder] = useState<POSContextType['lastOrder']>(null);
-    const [posSettings, setPosSettings] = useState<{ tablesEnabled?: boolean }>({});
-    const [stationId] = useState(() => {
+    const [posSettings, setPosSettings] = useState<{ tablesEnabled?: boolean; restaurantMode?: 'COUNTER' | 'TABLE_SERVICE'; defaultDineInPaymentMode?: 'PAY_NOW' | 'PAY_LATER' }>({});
+    const [stationId, setStationId] = useState(() => {
         let sid = localStorage.getItem('pos_station_id');
         if (!sid) {
             sid = Math.random().toString(36).substring(2, 15);
@@ -117,14 +168,37 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     });
     const api = useApi();
     const { user } = useAuth();
-    const [isOnline, setIsOnline] = useState(navigator.onLine);
+    // The desktop application talks to an API on 127.0.0.1. navigator.onLine
+    // describes internet/LAN connectivity and can therefore be false while the
+    // local POS server is healthy. Treat the API request itself as the source
+    // of truth instead.
+    const [isOnline, setIsOnline] = useState(true);
     const [pendingSyncCount, setPendingSyncCount] = useState(0);
+    const autoAppliedRef = useRef<{ customerId: number | null; type: 'RULE' | 'COUPON'; id: number; code?: string } | null>(null);
+    const discountRef = useRef(discount);
+    const couponRef = useRef(couponCode);
+    useEffect(() => { discountRef.current = discount; }, [discount]);
+    useEffect(() => { couponRef.current = couponCode; }, [couponCode]);
+    const [applicableDiscounts, setApplicableDiscounts] = useState<{ rules: any[]; coupons: any[] } | null>(null);
+    const [bestDiscount, setBestDiscount] = useState<any | null>(null);
+    const autoApplyDisabledRef = useRef(false);
+    const prevCustomerIdRef = useRef<number | null>(null);
 
     useEffect(() => {
-        const handleOnline = () => setIsOnline(true);
-        const handleOffline = () => setIsOnline(false);
-        window.addEventListener('online', handleOnline);
-        window.addEventListener('offline', handleOffline);
+        let mounted = true;
+        window.electronAPI?.getDeviceInfo?.()
+            .then(info => {
+                if (!mounted || !info?.deviceKey) return;
+                localStorage.setItem('pos_station_id', info.deviceKey);
+                setStationId(info.deviceKey);
+            })
+            .catch(() => undefined);
+        return () => {
+            mounted = false;
+        };
+    }, []);
+
+    useEffect(() => {
         startSyncScheduler();
         getPendingCount().then(setPendingSyncCount);
         const unsub = onPendingCountChanged((count) => {
@@ -138,15 +212,19 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         const stored = localStorage.getItem('dms_pending_sync');
         if (stored) setPendingSyncCount(Number(stored));
         return () => {
-            window.removeEventListener('online', handleOnline);
-            window.removeEventListener('offline', handleOffline);
             stopSyncScheduler();
             unsub();
         };
     }, []);
 
+    useEffect(() => {
+        if (!user || user.mustChangePassword) return;
+        // The provider is mounted before login, so retry immediately once an
+        // authenticated token exists instead of waiting for the 30s timer.
+        void syncPendingOrders();
+    }, [user]);
+
     const retryFailedSync = useCallback(async () => {
-        const { syncPendingOrders } = await import('../services/outboxSyncService');
         await syncPendingOrders();
     }, []);
 
@@ -171,7 +249,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             setSession(null);
             return;
         }
-        api<{ id: string; status: POSSession['status'] } | null>(withQuery('/pos/sessions/active', { stationId }))
+        api<{ id: string; status: POSSession['status'] } | null>(withQuery('/pos/sessions/active', { stationId, strictStation: 'true' }))
             .then((data) => {
                 if (mounted && data?.id) {
                     setSession({ id: data.id, status: data.status || 'OPEN' });
@@ -183,36 +261,138 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         return () => {
             mounted = false;
         };
-    }, [api, user]);
+    }, [api, stationId, user]);
 
-    const addToCart = (product: Product) => {
-        setCart((prev: CartItem[]) => {
-            const existing = prev.find((i: CartItem) => i.id === product.id);
-            if (existing) {
-                return prev.map((i: CartItem) => i.id === product.id ? { ...i, quantity: i.quantity + 1 } : i);
+    // Auto-apply customer-specific discount when customer or cart changes
+    useEffect(() => {
+        // Track customer change to reset auto-apply disabled flag
+        if (prevCustomerIdRef.current !== customerId) {
+            prevCustomerIdRef.current = customerId;
+            if (customerId) autoApplyDisabledRef.current = false;
+        }
+
+        if (!customerId) {
+            setApplicableDiscounts(null);
+            setBestDiscount(null);
+            if (autoAppliedRef.current) {
+                const wasCoupon = autoAppliedRef.current.type === 'COUPON';
+                const wasRule = autoAppliedRef.current.type === 'RULE';
+                if (wasCoupon && couponRef.current === autoAppliedRef.current.code) {
+                    setCouponCode('');
+                }
+                if (wasRule && discountRef.current.amount !== 0) {
+                    setDiscountState({ amount: 0, type: 'PERCENTAGE' });
+                }
+                autoAppliedRef.current = null;
             }
-            return [...prev, { ...product, quantity: 1 }];
+            return;
+        }
+
+        const subtotal = cart.reduce((sum, item) => sum + getCartItemUnitPrice(item) * item.quantity, 0);
+        if (subtotal <= 0) {
+            // Still fetch applicable for display even with 0 subtotal (for min amount 0 rules)
+        }
+
+        let cancelled = false;
+        const timer = setTimeout(async () => {
+            try {
+                const data = await api<any>(withQuery('/pos/discounts/applicable', { customerId, subtotal }));
+                if (cancelled) return;
+                const applicable = { rules: data?.rules || [], coupons: data?.coupons || [] };
+                setApplicableDiscounts(applicable);
+
+                const candidates: any[] = [];
+                for (const r of applicable.rules) candidates.push({ type: 'RULE', id: r.id, name: r.name, amount: r.computedAmount, ruleType: r.type, ruleValue: Number(r.value), requiresManagerApproval: Number(r.requires_manager_approval) === 1 });
+                for (const c of applicable.coupons) candidates.push({ type: 'COUPON', id: c.id, code: c.code, name: c.rule_name || c.code, amount: c.computedAmount, ruleType: c.rule_type, ruleValue: Number(c.rule_value), requiresManagerApproval: Number(c.requires_manager_approval) === 1 });
+                candidates.sort((a, b) => b.amount - a.amount);
+                const best = candidates[0] || null;
+                setBestDiscount(best);
+                if (!best) {
+                    if (autoAppliedRef.current) {
+                        if (autoAppliedRef.current.type === 'COUPON' && couponRef.current === autoAppliedRef.current.code) setCouponCode('');
+                        if (autoAppliedRef.current.type === 'RULE') setDiscountState({ amount: 0, type: 'PERCENTAGE' });
+                        autoAppliedRef.current = null;
+                    }
+                    return;
+                }
+
+                if (autoApplyDisabledRef.current) return;
+
+                const currentCoupon = couponRef.current;
+                const currentDiscount = discountRef.current;
+
+                if (best.type === 'COUPON' && (best as any).code) {
+                    if (currentCoupon !== (best as any).code || discountRef.current.amount !== (best.ruleType === 'PERCENTAGE' ? best.ruleValue : best.amount)) {
+                        setCouponCode((best as any).code);
+                        if (best.ruleType === 'PERCENTAGE') {
+                            setDiscountState({ amount: best.ruleValue, type: 'PERCENTAGE' });
+                        } else {
+                            setDiscountState({ amount: best.amount, type: 'FIXED' });
+                        }
+                        autoAppliedRef.current = { customerId, type: 'COUPON', id: best.id, code: (best as any).code };
+                    }
+                } else if (best.type === 'RULE') {
+                    const ruleType = (best as any).ruleType || 'PERCENTAGE';
+                    const ruleValue = (best as any).ruleValue ?? best.amount;
+                    if (autoAppliedRef.current?.type !== 'RULE' || autoAppliedRef.current.id !== best.id || currentDiscount.amount !== ruleValue || currentDiscount.type !== ruleType) {
+                        setCouponCode('');
+                        setDiscountState({ amount: ruleValue, type: ruleType as any });
+                        autoAppliedRef.current = { customerId, type: 'RULE', id: best.id };
+                    }
+                }
+            } catch {
+                if (!cancelled) {
+                    setApplicableDiscounts(null);
+                    setBestDiscount(null);
+                }
+            }
+        }, 400);
+
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
+    }, [customerId, cart, api]);
+
+    const addToCart = (product: Product, addons: CartAddon[] = []) => {
+        const addonSignature = addons
+            .filter(addon => addon.quantity > 0)
+            .map(addon => `${addon.id}:${addon.quantity}`)
+            .sort()
+            .join('|');
+        const lineKey = `${product.id}::${addonSignature || 'base'}`;
+        setCart((prev: CartItem[]) => {
+            const existing = prev.find((i: CartItem) => i.lineKey === lineKey);
+            if (existing) {
+                return prev.map((i: CartItem) => i.lineKey === lineKey ? { ...i, quantity: i.quantity + 1 } : i);
+            }
+            return [...prev, {
+                ...product,
+                lineKey,
+                quantity: 1,
+                addons: addons.filter(addon => addon.quantity > 0)
+            }];
         });
     };
 
-    const removeFromCart = (productId: number) => {
-        setCart((prev: CartItem[]) => prev.filter((i: CartItem) => i.id !== productId));
+    const removeFromCart = (lineKey: string) => {
+        setCart((prev: CartItem[]) => prev.filter((i: CartItem) => i.lineKey !== lineKey));
     };
 
     const clearCart = () => setCart([]);
 
-    const updateQuantity = (productId: number, delta: number) => {
+    const updateQuantity = (lineKey: string, delta: number) => {
         setCart((prev: CartItem[]) => {
             return prev
-                .map((i: CartItem) => i.id === productId ? { ...i, quantity: Math.max(0, i.quantity + delta) } : i)
+                .map((i: CartItem) => i.lineKey === lineKey ? { ...i, quantity: Math.max(0, i.quantity + delta) } : i)
                 .filter((i: CartItem) => i.quantity > 0);
         });
     };
 
-    const updateItemNote = (productId: number, note: string) => {
+    const updateItemNote = (lineKey: string, note: string) => {
         setCart((prev: CartItem[]) =>
             prev.map((i: CartItem) =>
-                i.id === productId ? { ...i, note: note || undefined } : i
+                i.lineKey === lineKey ? { ...i, note: note || undefined } : i
             )
         );
     };
@@ -238,8 +418,9 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
                 setSession({ id: data.id, status: 'OPEN' });
             }
         } catch (err: any) {
-            if (String(err?.message || '').includes('open session')) {
-                const active = await api<{ id: string; status: POSSession['status'] } | null>(withQuery('/pos/sessions/active', { stationId }));
+            // The API now answers with a code (the free-text message is not exposed).
+            if (err?.code === 'SESSION_ALREADY_OPEN' || String(err?.message || '').includes('open session')) {
+                const active = await api<{ id: string; status: POSSession['status'] } | null>(withQuery('/pos/sessions/active', { stationId, strictStation: 'true' }));
                 if (active?.id) {
                     setSession({ id: active.id, status: active.status || 'OPEN' });
                     return;
@@ -254,9 +435,9 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         reason?: string;
         managerUsername?: string;
         managerPassword?: string;
-    } = {}) => {
-        if (!session) return;
-        await api('/pos/sessions/close', {
+    } = {}): Promise<any> => {
+        if (!session) return Promise.resolve(undefined);
+        const result = await api<any>('/pos/sessions/close', {
             method: 'POST',
             body: JSON.stringify({
                 sessionId: session.id,
@@ -270,31 +451,164 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         setSession(null);
         clearCart();
         clearNotes();
+        return result;
     };
 
     const resetOrderState = () => {
         clearCart();
         setTable(null);
         clearNotes();
-        setOrderType('DINE_IN');
+        setOrderType('TAKEAWAY');
         setPaymentMode('PAY_NOW');
         setPaymentMethod('CASH');
         setCustomerId(null);
         setDeliveryInfoState({});
+        setPickupInfoState({});
         setDiscountState({ amount: 0, type: 'PERCENTAGE' });
         setCouponCode('');
         setServiceCharge(0);
         setTipsAmount(0);
+        setApplicableDiscounts(null);
+        setBestDiscount(null);
+        autoAppliedRef.current = null;
+        autoApplyDisabledRef.current = false;
+        prevCustomerIdRef.current = null;
     };
 
     const setDiscount = (amount: number, type: 'PERCENTAGE' | 'FIXED' = 'PERCENTAGE') => {
+        autoApplyDisabledRef.current = true;
+        autoAppliedRef.current = null;
+        setCouponCode('');
         setDiscountState({ amount, type });
     };
 
-    const submitOrder = async () => {
+    const clearCustomerDiscount = () => {
+        autoApplyDisabledRef.current = true;
+        setDiscountState({ amount: 0, type: 'PERCENTAGE' });
+        setCouponCode('');
+        autoAppliedRef.current = null;
+        setBestDiscount(null);
+    };
+
+    const selectCustomerDiscount = (item: any, type: 'RULE' | 'COUPON') => {
+        autoApplyDisabledRef.current = false;
+        if (type === 'RULE') {
+            setCouponCode('');
+            setDiscountState({ amount: Number(item.value), type: item.type as any });
+            autoAppliedRef.current = { customerId, type: 'RULE', id: item.id };
+        } else {
+            setCouponCode(item.code);
+            if (item.rule_type === 'PERCENTAGE') {
+                setDiscountState({ amount: Number(item.rule_value), type: 'PERCENTAGE' });
+            } else {
+                setDiscountState({ amount: Number(item.computedAmount || item.rule_value), type: 'FIXED' });
+            }
+            autoAppliedRef.current = { customerId, type: 'COUPON', id: item.id, code: item.code };
+        }
+    };
+
+    const queueOfflineOrder = async (orderData: Record<string, unknown>, clientOrderUuid: string) => {
+        await saveOrderOffline(orderData, clientOrderUuid);
+        setLastOrder({
+            orderId: `offline-${clientOrderUuid}`,
+            orderNumber: `OFFLINE-${clientOrderUuid.slice(0, 8)}`,
+            totalAmount: 0
+        });
+        resetOrderState();
+        return { offline: true as const, clientOrderUuid };
+    };
+
+    // Known open checks per table (orderId) so later additions join the same
+    // account instead of opening a second one, including while offline.
+    const openCheckCacheRef = useRef<Map<number, string>>(new Map());
+
+    const submitAddItems = async (
+        orderId: string,
+        _approval?: { managerUsername?: string; managerPassword?: string; discountReason?: string },
+        options?: POSSubmitOptions
+    ) => {
+        const clientOperationUuid = generateClientOrderUuid();
+        const payload = {
+            items: cart.map(i => ({
+                productId: i.id,
+                quantity: i.quantity,
+                note: i.note,
+                addons: i.addons.map(addon => ({ addonId: addon.id, quantity: addon.quantity }))
+            })),
+            clientOperationUuid
+        };
+        try {
+            const data = await api<any>(`/pos/orders/${orderId}/add-items`, {
+                method: 'POST',
+                body: JSON.stringify(payload)
+            });
+            setIsOnline(true);
+            setLastOrder({
+                orderId: data.orderId,
+                orderNumber: data.orderNumber,
+                totalAmount: data.totalAmount
+            });
+            if (options?.kitchenIntent === 'PRINT' || options?.receiptIntent === 'PRINT') {
+                const printTypes: Array<'RECEIPT' | 'KOT'> = [];
+                if (options?.receiptIntent === 'PRINT') printTypes.push('RECEIPT');
+                if (options?.kitchenIntent === 'PRINT') printTypes.push('KOT');
+                await api<any>(`/pos/orders/${orderId}/print`, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        types: printTypes,
+                        onlyLineIds: data.addedLineIds,
+                        workstationKey: stationId
+                    })
+                }).catch(() => undefined);
+            }
+            clearCart();
+            clearNotes();
+            return data;
+        } catch (err) {
+            const isNetworkError = err instanceof NetworkError
+                || (err && typeof err === 'object' && 'name' in err && (err as any).name === 'NetworkError');
+            if (isNetworkError) {
+                setIsOnline(false);
+                await saveAddItemsOffline(orderId, payload as Record<string, unknown>, clientOperationUuid);
+                setLastOrder({ orderId, orderNumber: orderId.slice(0, 8), totalAmount: 0 });
+                clearCart();
+                clearNotes();
+                return { offline: true as const, orderId, clientOperationUuid };
+            }
+            throw err;
+        }
+    };
+
+    const submitOrder = async (
+        approval?: { managerUsername?: string; managerPassword?: string; discountReason?: string },
+        options?: POSSubmitOptions
+    ) => {
         if (!session || cart.length === 0) return;
         if (orderType === 'DINE_IN' && posSettings.tablesEnabled !== false && !activeTableId && !activeTable?.trim()) {
             throw new Error('اختيار الطاولة مطلوب لطلبات الصالة.');
+        }
+
+        // Dine-in on a table with an open unpaid check joins that account;
+        // it must never open a second one by accident.
+        if (orderType === 'DINE_IN' && activeTableId) {
+            try {
+                const check = await api<{ order?: { id: string } | null }>(`/restaurant/tables/${activeTableId}/open-check`);
+                if (check?.order?.id) {
+                    openCheckCacheRef.current.set(activeTableId, check.order.id);
+                    return submitAddItems(check.order.id, approval, options);
+                }
+                openCheckCacheRef.current.delete(activeTableId);
+            } catch (err) {
+                const isNetworkError = err instanceof NetworkError
+                    || (err && typeof err === 'object' && 'name' in err && (err as any).name === 'NetworkError');
+                if (isNetworkError) {
+                    const cachedOrderId = openCheckCacheRef.current.get(activeTableId);
+                    if (cachedOrderId) {
+                        return submitAddItems(cachedOrderId, approval, options);
+                    }
+                }
+                throw err;
+            }
         }
 
         const clientOrderUuid = generateClientOrderUuid();
@@ -302,13 +616,24 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
 
         const orderData = {
             sessionId: session.id,
-            items: cart.map(i => ({ productId: i.id, quantity: i.quantity, note: i.note })),
+            items: cart.map(i => ({
+                productId: i.id,
+                quantity: i.quantity,
+                note: i.note,
+                addons: i.addons.map(addon => ({ addonId: addon.id, quantity: addon.quantity }))
+            })),
             tableId: activeTableId || undefined,
             tableNumber: activeTable,
             notes,
             orderType,
             paymentMode,
             paymentMethod,
+            customerName: orderType === 'DELIVERY'
+                ? (deliveryInfo.customerName || pickupInfo.customerName)
+                : (pickupInfo.customerName || deliveryInfo.customerName),
+            customerPhone: orderType === 'DELIVERY'
+                ? (deliveryInfo.customerPhone || pickupInfo.customerPhone)
+                : (pickupInfo.customerPhone || deliveryInfo.customerPhone),
             deliveryPersonName: deliveryInfo.personName,
             deliveryPhone: deliveryInfo.phone,
             deliveryAddress: deliveryInfo.address,
@@ -319,12 +644,23 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             deliveryCommissionType: deliveryInfo.commissionType,
             discountAmount: discount.amount,
             discountType: discount.type,
+            discountRuleId: autoAppliedRef.current?.type === 'RULE' ? autoAppliedRef.current.id : undefined,
             couponCode: couponCode.trim() || undefined,
             serviceCharge,
             tipsAmount,
             customerId,
             clientOrderUuid,
-            clientSubmittedAt
+            clientSubmittedAt,
+            // Independent print intent per paper type. The legacy printNow/printTypes
+            // pair is still forwarded for backward compatibility but the server no
+            // longer uses it as a global lock across both printers.
+            managerUsername: approval?.managerUsername,
+            managerPassword: approval?.managerPassword,
+            discountReason: approval?.discountReason,
+            printNow: options?.printNow,
+            printTypes: options?.printTypes,
+            receiptIntent: options?.receiptIntent,
+            kitchenIntent: options?.kitchenIntent
         };
 
         const validation = CreatePOSOrderSchema.safeParse(orderData);
@@ -333,22 +669,13 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             throw new Error(validation.error.issues[0].message);
         }
 
-        if (!isOnline) {
-            await saveOrderOffline(validation.data as Record<string, unknown>, clientOrderUuid);
-            setLastOrder({
-                orderId: `offline-${clientOrderUuid}`,
-                orderNumber: `OFFLINE-${clientOrderUuid.slice(0, 8)}`,
-                totalAmount: 0
-            });
-            resetOrderState();
-            return { offline: true, clientOrderUuid };
-        }
-
         try {
             const data = await api<any>('/pos/orders', {
                 method: 'POST',
                 body: JSON.stringify(validation.data)
             });
+
+            setIsOnline(true);
 
             if (data?.orderId) {
                 setLastOrder({
@@ -356,20 +683,18 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
                     orderNumber: data.orderNumber,
                     totalAmount: data.totalAmount
                 });
+                if (orderType === 'DINE_IN' && activeTableId) {
+                    openCheckCacheRef.current.set(activeTableId, data.orderId);
+                }
                 resetOrderState();
             }
             return data;
         } catch (err) {
-            const isNetworkError = err && typeof err === 'object' && 'name' in err && (err as any).name === 'NetworkError';
+            const isNetworkError = err instanceof NetworkError
+                || (err && typeof err === 'object' && 'name' in err && (err as any).name === 'NetworkError');
             if (isNetworkError) {
-                await saveOrderOffline(validation.data as Record<string, unknown>, clientOrderUuid);
-                setLastOrder({
-                    orderId: `offline-${clientOrderUuid}`,
-                    orderNumber: `OFFLINE-${clientOrderUuid.slice(0, 8)}`,
-                    totalAmount: 0
-                });
-                resetOrderState();
-                return { offline: true, clientOrderUuid };
+                setIsOnline(false);
+                return queueOfflineOrder(validation.data as Record<string, unknown>, clientOrderUuid);
             }
             console.error('Order submission failed:', err);
             throw err;
@@ -387,6 +712,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             paymentMode,
             paymentMethod,
             deliveryInfo,
+            pickupInfo,
             addToCart,
             removeFromCart,
             updateQuantity,
@@ -400,6 +726,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             setPaymentMode,
             setPaymentMethod,
             setDeliveryInfo: (info) => setDeliveryInfoState(prev => ({ ...prev, ...info })),
+            setPickupInfo: (info) => setPickupInfoState(prev => ({ ...prev, ...info })),
             setDiscount,
             discount,
             couponCode,
@@ -416,7 +743,11 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             lastOrder,
             isOnline,
             pendingSyncCount,
-            retryFailedSync
+            retryFailedSync,
+            applicableDiscounts,
+            bestDiscount,
+            clearCustomerDiscount,
+            selectCustomerDiscount
         }}>
             {children}
         </POSContext.Provider>

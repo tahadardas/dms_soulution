@@ -155,6 +155,19 @@ export async function tableRoutes(fastify: FastifyInstance) {
         return service.getBoard();
     });
 
+    fastify.get('/restaurant/tables/:tableId/open-check', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.REST_TABLE_VIEW)]
+    }, async (request, reply) => {
+        const params = tableIdParam.parse(request.params);
+        try {
+            const { POSService } = await import('../services/pos.service');
+            const posService = new POSService(getDB());
+            return posService.getOpenCheckByTable(params.tableId);
+        } catch (err: any) {
+            reply.status(400).send({ error: err.message });
+        }
+    });
+
     fastify.post('/restaurant/tables/:tableId/open', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.REST_TABLE_OPEN), auditAction('Restaurant.TableOpen')]
     }, async (request, reply) => {

@@ -1,0 +1,141 @@
+.smart-recommendations-page {
+  direction: rtl;
+  display: grid;
+  gap: 18px;
+}
+
+.smart-recommendations-page__notice,
+.smart-recommendations-page__error {
+  padding: 12px 14px;
+  border-radius: 10px;
+}
+
+.smart-recommendations-page__notice {
+  border: 1px solid color-mix(in srgb, #d97706 42%, transparent);
+  background: color-mix(in srgb, #d97706 9%, var(--bg-surface));
+  color: var(--text-main);
+}
+
+.smart-recommendations-page__error {
+  border: 1px solid color-mix(in srgb, #dc2626 40%, transparent);
+  background: color-mix(in srgb, #dc2626 9%, var(--bg-surface));
+  color: #dc2626;
+}
+
+.smart-recommendations-page__summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.smart-recommendations-page__summary > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+  background: var(--bg-surface);
+}
+
+.smart-recommendations-page__summary span,
+.smart-recommendation-card__meta,
+.smart-recommendation-card__header span,
+.smart-recommendation-card__comparison span,
+.smart-recommendation-details span {
+  color: var(--text-secondary);
+}
+
+.smart-recommendations-page__summary strong {
+  color: var(--text-main);
+  font-size: 1.35rem;
+}
+
+.smart-recommendations-page__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+  gap: 14px;
+}
+
+.smart-recommendation-card {
+  display: grid;
+  gap: 13px;
+}
+
+.smart-recommendation-card__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.smart-recommendation-card h2 {
+  margin: 4px 0 0;
+  color: var(--text-main);
+  font-size: 1rem;
+}
+
+.smart-recommendation-card p {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.8;
+}
+
+.smart-recommendation-card__comparison {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.smart-recommendation-card__comparison > div {
+  display: grid;
+  gap: 5px;
+  padding: 10px;
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  background: var(--bg-subtle, var(--bg-surface));
+}
+
+.smart-recommendation-card__comparison strong,
+.smart-recommendation-details strong {
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.smart-recommendation-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.smart-recommendation-details {
+  display: grid;
+  gap: 10px;
+}
+
+.smart-recommendation-details > div {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.35fr) minmax(0, 1fr);
+  gap: 14px;
+  padding-block: 10px;
+  border-bottom: 1px solid var(--border-default);
+}
+
+.smart-recommendations-page__empty {
+  padding: 28px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 720px) {
+  .smart-recommendations-page__summary,
+  .smart-recommendation-card__comparison {
+    grid-template-columns: 1fr;
+  }
+
+  .smart-recommendations-page__grid {
+    grid-template-columns: 1fr;
+  }
+}

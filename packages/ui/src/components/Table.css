@@ -7,6 +7,45 @@
     box-shadow: var(--shadow-sm);
 }
 
+.dms-table-container--sticky {
+    max-height: min(calc(100vh - 20rem), 44rem);
+    overflow: auto;
+}
+
+.dms-table-container--sticky .dms-table th {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+}
+
+.dms-table-container--sticky-first .dms-table th:first-child,
+.dms-table-container--sticky-first .dms-table td:first-child {
+    position: sticky;
+    inset-inline-start: 0;
+    z-index: 2;
+    background-color: var(--bg-surface);
+    box-shadow: inset -1px 0 0 var(--border-default);
+}
+
+.dms-table-container--sticky-first .dms-table th:first-child {
+    z-index: 4;
+    background-color: var(--bg-secondary);
+}
+
+[dir="rtl"] .dms-table-container--sticky-first .dms-table th:first-child,
+[dir="rtl"] .dms-table-container--sticky-first .dms-table td:first-child {
+    box-shadow: inset 1px 0 0 var(--border-default);
+}
+
+.dms-table-container--sticky-first .dms-table tr:hover td:first-child {
+    background-color: var(--bg-surface-hover);
+}
+
+.dms-table-container--sticky-first .dms-table td[colspan]:first-child {
+    position: static;
+    box-shadow: none;
+}
+
 .dms-table {
     width: 100%;
     border-collapse: collapse;
@@ -51,11 +90,37 @@
     font-weight: var(--font-medium);
 }
 
-.dms-table td.numeric {
+.dms-table th.numeric,
+.dms-table td.numeric,
+.dms-table-footer td.numeric {
     text-align: right;
+    direction: ltr;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+}
+
+[dir="rtl"] .dms-table th.numeric,
+[dir="rtl"] .dms-table td.numeric,
+[dir="rtl"] .dms-table-footer td.numeric {
+    text-align: left;
     direction: ltr;
 }
 
-[dir="rtl"] .dms-table td.numeric {
-    text-align: left;
+.dms-table-footer tr {
+    background-color: var(--bg-secondary);
+    border-top: 2px solid var(--border-strong);
+    border-bottom: 3px double var(--border-strong);
+    font-weight: var(--font-bold);
+}
+
+.dms-table-footer td {
+    padding: var(--space-3) var(--space-4);
+    color: var(--text-main);
+    font-weight: var(--font-bold);
+}
+
+.dms-table--compact th,
+.dms-table--compact td {
+    padding: 6px 12px;
+    font-size: var(--text-xs);
 }

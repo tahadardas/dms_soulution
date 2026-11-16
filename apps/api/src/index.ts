@@ -2,8 +2,8 @@ import Fastify, { FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
-import path from 'path';
 import fs from 'fs';
+import path from 'path';
 import { getDB } from './database';
 import { PrintingService } from './services/printingService';
 import { authRoutes } from './routes/auth';
@@ -27,18 +27,30 @@ import { kdsRoutes } from './routes/kds.routes';
 import { realtimeRoutes } from './routes/realtime.routes';
 import { wasteRoutes } from './routes/waste.routes';
 import { discountRoutes } from './routes/discount.routes';
-import { getCorsOrigins } from './config/security';
+import { posLayoutRoutes } from './routes/posLayout.routes';
+import { onboardingRoutes } from './routes/onboarding.routes';
+import { posAddonRoutes } from './routes/posAddon.routes';
+import { lanRoutes } from './routes/lan.routes';
+import { CORS_METHODS, getCorsOrigins } from './config/security';
 import { resolveDbPath } from './db/connection';
+import { resolveUploadsDirectory } from './config/storagePaths';
+import { LanIdentityService } from './services/lanIdentityService';
+import { acquireServerLock } from './runtime/serverLock';
+import { registerPackagedWebHosting } from './runtime/webHosting';
+import { registerErrorHandling } from './errors/errorContract';
 
 const fastify = Fastify({
     logger: true
 });
+registerErrorHandling(fastify);
 
+const serverLock = acquireServerLock(resolveDbPath());
 const db = getDB();
 (fastify as any).db = db;
 
 fastify.register(cors, {
-    origin: getCorsOrigins()
+    origin: getCorsOrigins(),
+    methods: CORS_METHODS
 });
 
 const MAX_FILE_SIZE = Number(process.env.MAX_UPLOAD_SIZE_MB || 2) * 1024 * 1024;
@@ -49,7 +61,7 @@ fastify.register(multipart, {
     }
 });
 
-const dataUploadsDir = path.resolve(__dirname, '..', '..', '..', 'data', 'uploads');
+const dataUploadsDir = resolveUploadsDirectory();
 if (!fs.existsSync(dataUploadsDir)) {
     fs.mkdirSync(dataUploadsDir, { recursive: true });
 }
@@ -80,6 +92,10 @@ const registerRoutes = async (instance: FastifyInstance) => {
     instance.register(wasteRoutes);
     instance.register(discountRoutes);
     instance.register(realtimeRoutes);
+    instance.register(posLayoutRoutes);
+    instance.register(onboardingRoutes);
+    instance.register(posAddonRoutes);
+    instance.register(lanRoutes);
     instance.register(printingRoutes, { prefix: '/printing' });
 };
 
@@ -93,22 +109,11 @@ if (enableLegacyRootRoutes) {
 }
 fastify.register(registerRoutes, { prefix: '/api' });
 
-fastify.get('/', async () => {
-    return { hello: 'world' };
-});
-
 const healthResponse = () => {
     return {
         status: 'ok',
         timestamp: new Date().toISOString()
     };
-};
-
-const maskPath = (value: string) => {
-    if (!value || value === ':memory:') return value;
-    const parts = value.split(/[\\/]+/).filter(Boolean);
-    const fileName = parts[parts.length - 1] || 'database';
-    return `***${fileName ? `/${fileName}` : ''}`;
 };
 
 fastify.get('/health', async () => healthResponse());
@@ -124,28 +129,92 @@ fastify.get('/api/meta', async () => {
         version: process.env.DMS_APP_VERSION || process.env.npm_package_version || '0.0.1',
         apiVersion: 'v1',
         environment: process.env.NODE_ENV || 'development',
-        dbPath: maskPath(resolveDbPath()),
         timestamp: new Date().toISOString()
     };
 });
 
+const lanIdentityService = new LanIdentityService(db);
+const isHostRuntime = process.env.DMS_INSTALLATION_MODE === 'HOST';
+if (isHostRuntime) lanIdentityService.setHostLifecycle('STARTING', process.pid);
+fastify.addHook('onRequest', async (request, reply) => {
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) return;
+    const routePath = request.url.split('?')[0];
+    const allowedDuringMaintenance = [
+        '/api/auth/login', '/api/auth/refresh', '/api/lan/maintenance',
+        '/api/lan/agent/heartbeat', '/api/admin/backups/restore', '/api/onboarding/'
+    ];
+    if (allowedDuringMaintenance.some(prefix => routePath.startsWith(prefix))) return;
+    const runtime = lanIdentityService.getRuntimeState();
+    if (runtime.maintenanceMode) {
+        return reply.code(503).send({
+            code: 'MAINTENANCE_MODE',
+            error: runtime.maintenanceReason || 'خادم المطعم في وضع الصيانة.'
+        });
+    }
+});
+
+const webDist = process.env.DMS_WEB_DIST
+    ? path.resolve(process.env.DMS_WEB_DIST)
+    : path.resolve(__dirname, '../../web/dist');
+registerPackagedWebHosting(fastify, webDist, process.env.DMS_SERVE_WEB === 'true');
+
 const printingService = new PrintingService(db);
-setInterval(() => {
+const printingTimer = setInterval(() => {
     printingService.processQueue(10).catch((err) => {
         fastify.log.error({ err }, 'Background printing error');
     });
 }, 5000);
+printingTimer.unref();
 
 const start = async () => {
     try {
         const port = Number(process.env.DMS_PORT || 3000);
         const host = process.env.DMS_HOST || '0.0.0.0';
         await fastify.listen({ port, host });
+        if (isHostRuntime) lanIdentityService.setHostLifecycle('READY', process.pid);
         fastify.log.info(`API listening on http://${host}:${port}`);
     } catch (err) {
+        if (isHostRuntime) lanIdentityService.setHostLifecycle('DEGRADED', process.pid, String(err));
         fastify.log.error(err);
         process.exit(1);
     }
 };
+
+const hostHeartbeatTimer = isHostRuntime
+    ? setInterval(() => {
+        try { lanIdentityService.heartbeatHost(process.pid); } catch (error) { fastify.log.error({ error }, 'Host heartbeat failed'); }
+    }, 15_000)
+    : null;
+hostHeartbeatTimer?.unref();
+
+let runtimeReleased = false;
+const releaseRuntime = () => {
+    if (runtimeReleased) return;
+    runtimeReleased = true;
+    if (hostHeartbeatTimer) clearInterval(hostHeartbeatTimer);
+    clearInterval(printingTimer);
+    if (isHostRuntime) {
+        try { lanIdentityService.setHostLifecycle('STOPPED', null); } catch { /* process teardown */ }
+    }
+    serverLock?.release();
+};
+
+let shuttingDown = false;
+const shutdown = async (signal: 'SIGINT' | 'SIGTERM') => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    fastify.log.info({ signal }, 'Shutting down DMS API');
+    try {
+        await fastify.close();
+    } catch (error) {
+        fastify.log.error({ error }, 'Error while closing DMS API');
+    } finally {
+        releaseRuntime();
+        process.exit(0);
+    }
+};
+process.once('SIGINT', () => { void shutdown('SIGINT'); });
+process.once('SIGTERM', () => { void shutdown('SIGTERM'); });
+process.once('exit', releaseRuntime);
 
 start();

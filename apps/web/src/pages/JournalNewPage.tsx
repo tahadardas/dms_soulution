@@ -9,6 +9,7 @@ import { PERMISSIONS } from '../lib/permissions';
 import { Account } from '../types/accounting';
 import { JournalLine } from '../types/journal';
 import { useTranslation } from 'react-i18next';
+import { toLocalDateInputValue } from '../utils/format';
 import '../styles/JournalEntryPage.css';
 
 const toIso = (value: string) => {
@@ -30,8 +31,9 @@ export const JournalNewPage: React.FC = () => {
     const { t } = useTranslation();
     const [accounts, setAccounts] = useState<Account[]>([]);
     const [lines, setLines] = useState<JournalLine[]>(createInitialLines());
-    const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+    const [date, setDate] = useState(() => toLocalDateInputValue());
     const [description, setDescription] = useState('');
+    const [unbalancedReason, setUnbalancedReason] = useState('');
     const [isLoading, setIsLoading] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
     const [error, setError] = useState('');
@@ -55,8 +57,37 @@ export const JournalNewPage: React.FC = () => {
     const totals = useMemo(() => {
         const debit = lines.reduce((sum, line) => sum + (Number(line.debit) || 0), 0);
         const credit = lines.reduce((sum, line) => sum + (Number(line.credit) || 0), 0);
-        return { debit, credit, balanced: Math.abs(debit - credit) < 0.001 };
+        const difference = Math.round((debit - credit) * 100) / 100;
+        return { debit, credit, difference, balanced: Math.abs(debit - credit) < 0.001 };
     }, [lines]);
+
+    const handleAutoBalance = () => {
+        const diff = totals.difference;
+        if (Math.abs(diff) < 0.001) return;
+
+        const lastIdx = lines.length - 1;
+        const lastLine = lines[lastIdx];
+        if (lastLine && Number(lastLine.debit || 0) === 0 && Number(lastLine.credit || 0) === 0) {
+            const next = [...lines];
+            next[lastIdx] = {
+                ...lastLine,
+                debit: diff < 0 ? Math.abs(diff) : 0,
+                credit: diff > 0 ? diff : 0
+            };
+            setLines(next);
+        } else {
+            setLines([
+                ...lines,
+                {
+                    account_id: 0,
+                    debit: diff < 0 ? Math.abs(diff) : 0,
+                    credit: diff > 0 ? diff : 0,
+                    description: 'موازنة تلقائية'
+                }
+            ]);
+        }
+        toast.info(t('journals.autoBalanced', 'تمت إضافة سطر موازنة تلقائي لمطابقة القيد.'));
+    };
 
     const handleSave = async () => {
         setError('');
@@ -74,12 +105,15 @@ export const JournalNewPage: React.FC = () => {
         }
         setIsSaving(true);
         try {
+            const reason = unbalancedReason.trim() || (!totals.balanced ? t('journals.defaultUnbalancedReason', 'مسودة قيد قيد المراجعة والموازنة') : undefined);
             const payload = {
                 date: toIso(date),
                 description: description.trim(),
                 source_type: 'MANUAL',
                 source_id: null,
                 allowUnbalanced: true,
+                unbalancedReason: reason,
+                unbalanced_reason: reason,
                 lines: lines.map((line) => ({
                     account_id: line.account_id,
                     debit: Number(line.debit || 0),
@@ -143,13 +177,33 @@ export const JournalNewPage: React.FC = () => {
                             onChange={(event) => setDescription(event.target.value)}
                             placeholder={t('journals.entry.descriptionPlaceholder')}
                         />
-                        <div className="journal-entry-page__status">
+                        <div className="journal-entry-page__status" style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
                             <StatusBadge variant={totals.balanced ? 'success' : 'warning'} size="sm">
-                                {totals.balanced ? t('journals.entry.balanced') : t('journals.entry.unbalanced')}
+                                {totals.balanced ? t('journals.entry.balanced', 'متوازن') : t('journals.entry.unbalanced', 'غير متوازن')}
                             </StatusBadge>
-                            <span>{t('journals.entry.totalDebit', { value: totals.debit.toFixed(2) })}</span>
-                            <span>{t('journals.entry.totalCredit', { value: totals.credit.toFixed(2) })}</span>
+                            <span className="font-financial financial-debit">{t('journals.entry.totalDebit', { value: totals.debit.toFixed(2) })}</span>
+                            <span className="font-financial financial-credit">{t('journals.entry.totalCredit', { value: totals.credit.toFixed(2) })}</span>
+                            {!totals.balanced && (
+                                <>
+                                    <span className="font-financial financial-negative">
+                                        الفرق: {Math.abs(totals.difference).toFixed(2)}
+                                    </span>
+                                    <Button size="sm" variant="secondary" onClick={handleAutoBalance}>
+                                        ⚡ موازنة تلقائية
+                                    </Button>
+                                </>
+                            )}
                         </div>
+                        {!totals.balanced && (
+                            <div style={{ marginTop: '8px' }}>
+                                <Input
+                                    label="سبب عدم التوازن (مطلوب لحفظ المسودة)"
+                                    value={unbalancedReason}
+                                    onChange={(e) => setUnbalancedReason(e.target.value)}
+                                    placeholder="مثال: قيد تسوية تحت المراجعة واستكمال المستندات"
+                                />
+                            </div>
+                        )}
                     </div>
                 </CardContent>
             </Card>

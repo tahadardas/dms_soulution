@@ -18,6 +18,7 @@ export const ReportsPage: React.FC = () => {
     const navigate = useNavigate();
     const { t } = useTranslation();
     const canViewReports = useCan(undefined, [PERMISSIONS.RPT_VIEW, PERMISSIONS.ACC_VIEW_REPORTS]);
+    const canViewWaste = useCan(PERMISSIONS.RPT_WASTE_VIEW);
 
     const reportCards = useMemo<ReportCard[]>(
         () => [
@@ -27,6 +28,12 @@ export const ReportsPage: React.FC = () => {
                 description: t('reports.hub.cards.sales.description'),
                 path: '/reports/sales'
             },
+            ...(canViewWaste ? [{
+                id: 'waste',
+                title: t('reports.hub.cards.waste.title'),
+                description: t('reports.hub.cards.waste.description'),
+                path: '/reports/waste'
+            }] : []),
             {
                 id: 'sessions',
                 title: t('reports.hub.cards.sessionsZ.title'),
@@ -47,12 +54,24 @@ export const ReportsPage: React.FC = () => {
             },
             {
                 id: 'trial-balance',
-                title: t('reports.hub.cards.trialBalance.title'),
-                description: t('reports.hub.cards.trialBalance.description'),
-                path: '/reports/trial-balance'
+                title: t('reports.hub.cards.trialBalance.title', 'ميزان المراجعة'),
+                description: t('reports.hub.cards.trialBalance.description', 'الأرصدة المدينة والدائنة لجميع الحسابات ضمن الفترة'),
+                path: '/trial-balance'
+            },
+            {
+                id: 'income-statement',
+                title: t('reports.incomeStatement.title', 'قائمة الدخل والأرباح'),
+                description: t('reports.incomeStatement.subtitle', 'بيان الإيرادات وتكلفة المبيعات وهوامش الأرباح التشغيلية والصافية'),
+                path: '/income-statement'
+            },
+            {
+                id: 'balance-sheet',
+                title: t('reports.balanceSheet.title', 'الميزانية العمومية'),
+                description: t('reports.balanceSheet.subtitle', 'الأصول المتداولة والثابتة، الالتزامات، حقوق الملكية والتوازن المحاسبي'),
+                path: '/balance-sheet'
             }
         ],
-        [t]
+        [canViewWaste, t]
     );
 
     return (

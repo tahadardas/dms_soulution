@@ -1,0 +1,49 @@
+.driver-popover.dms-guided-tour {
+    font-family: inherit;
+    color: var(--text-main);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-lg);
+    direction: inherit;
+}
+
+.dms-guided-tour .driver-popover-title,
+.dms-guided-tour .driver-popover-description {
+    color: inherit;
+}
+
+.dms-guided-tour .driver-popover-description {
+    line-height: 1.7;
+}
+
+.dms-guided-tour .driver-popover-next-btn,
+.dms-guided-tour .driver-popover-prev-btn,
+.dms-guided-tour .driver-popover-close-btn {
+    font: inherit;
+    text-shadow: none;
+    border-radius: var(--radius-md);
+}
+
+.dms-guided-tour .driver-popover-next-btn {
+    color: var(--color-primary-foreground);
+    background: var(--color-primary);
+}
+
+.dms-guided-tour .driver-popover-close-btn {
+    position: static;
+    width: auto;
+    height: auto;
+    padding: 4px 8px;
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .driver-popover.dms-guided-tour { transition: none !important; }
+}
+
+@media print {
+    .driver-overlay,
+    .driver-popover { display: none !important; }
+}

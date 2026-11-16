@@ -1,7 +1,8 @@
 import fs from 'fs';
 import path from 'path';
-import { Database as DatabaseType } from 'better-sqlite3';
+import Database, { Database as DatabaseType } from 'better-sqlite3';
 import { resolveDbPath, resetDatabaseInstance } from '../db/connection';
+import { resolveBackupDirectory } from '../config/storagePaths';
 
 export interface BackupInfo {
     filename: string;
@@ -29,7 +30,7 @@ export class BackupService {
         }
         
         if (!backupPath) {
-            backupPath = path.resolve(process.cwd(), 'backups');
+            backupPath = resolveBackupDirectory(path.resolve(process.cwd(), 'backups'));
         }
 
         if (!fs.existsSync(backupPath)) {
@@ -52,6 +53,18 @@ export class BackupService {
         }
 
         return backupPath;
+    }
+
+    private assertIntegrity(filePath: string): void {
+        const candidate = new Database(filePath, { readonly: true, fileMustExist: true });
+        try {
+            const result = candidate.pragma('integrity_check', { simple: true });
+            if (String(result).toLowerCase() !== 'ok') {
+                throw new Error(`SQLite integrity check failed: ${String(result)}`);
+            }
+        } finally {
+            candidate.close();
+        }
     }
 
     async createBackup(): Promise<string> {
@@ -106,6 +119,8 @@ export class BackupService {
             throw new Error('Cannot restore to an in-memory database');
         }
 
+        this.assertIntegrity(backupPath);
+
         const openSession = this.db.prepare(`
             SELECT id
             FROM pos_sessions
@@ -129,6 +144,7 @@ export class BackupService {
 
             try {
                 fs.copyFileSync(backupPath, dbPath);
+                this.assertIntegrity(dbPath);
                 // Clean up temp copy
                 if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
             } catch (err) {
@@ -179,6 +195,6 @@ export class BackupService {
                 // ignore
             }
         }
-        return { backupPath: path.resolve(process.cwd(), 'backups') };
+        return { backupPath: resolveBackupDirectory(path.resolve(process.cwd(), 'backups')) };
     }
 }

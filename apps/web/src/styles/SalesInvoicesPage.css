@@ -1,0 +1,13 @@
+.sales-invoices-page__filters {
+    display: grid;
+    grid-template-columns: minmax(260px, 1fr) minmax(180px, 240px);
+    gap: 1rem;
+    align-items: end;
+    margin-block-end: 1rem;
+}
+
+@media (max-width: 720px) {
+    .sales-invoices-page__filters {
+        grid-template-columns: 1fr;
+    }
+}

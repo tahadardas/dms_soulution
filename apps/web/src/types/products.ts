@@ -3,6 +3,9 @@ export interface Category {
     name: string;
     description?: string | null;
     color?: string | null;
+    kitchen_station_id?: number | null;
+    kitchen_station_name?: string | null;
+    product_count?: number;
     is_active?: number;
 }
 
@@ -57,4 +60,12 @@ export interface RecipeLine {
     unit_abbr?: string | null;
     waste_percent?: number | null;
     notes?: string | null;
+}
+
+export interface ProductNotePreset {
+    id: number;
+    product_id: number;
+    label: string;
+    is_active?: number;
+    sort_order?: number;
 }

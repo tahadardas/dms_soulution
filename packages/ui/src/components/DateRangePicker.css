@@ -8,9 +8,107 @@
     display: flex;
     align-items: center;
     gap: var(--space-2);
+    flex-wrap: wrap;
 }
 
 .dms-date-separator {
     color: var(--text-secondary);
     font-size: var(--text-sm);
+}
+
+.dms-date-calendar-trigger {
+    inline-size: 42px;
+    block-size: 42px;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    color: var(--text-main);
+    cursor: pointer;
+}
+
+.dms-date-calendar-trigger:focus-visible,
+.dms-date-popover button:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+}
+
+.dms-date-popover {
+    max-height: calc(100dvh - 24px);
+    overflow: auto;
+    padding: var(--space-3);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-lg);
+    background: var(--bg-surface);
+    color: var(--text-main);
+    box-shadow: var(--shadow-lg);
+}
+
+.dms-date-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    padding-block-end: var(--space-3);
+    border-bottom: 1px solid var(--border-subtle);
+}
+
+.dms-date-presets button,
+.dms-date-popover__footer button {
+    min-height: 34px;
+    padding: 5px 10px;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
+    background: var(--bg-secondary);
+    color: var(--text-main);
+    cursor: pointer;
+    font: inherit;
+}
+
+.dms-date-popover .rdp-root {
+    --rdp-accent-color: var(--color-primary);
+    --rdp-accent-background-color: var(--color-primary-subtle);
+    --rdp-day_button-border-radius: var(--radius-md);
+    margin: var(--space-3) auto;
+}
+
+.dms-date-popover .rdp-day_button {
+    color: var(--text-main);
+}
+
+.dms-date-popover .rdp-outside .rdp-day_button,
+.dms-date-popover .rdp-disabled .rdp-day_button {
+    color: var(--text-muted);
+}
+
+.dms-date-popover__footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding-block-start: var(--space-3);
+    border-top: 1px solid var(--border-subtle);
+    direction: ltr;
+}
+
+.dms-date-popover__loading {
+    min-height: 320px;
+    display: grid;
+    place-items: center;
+    color: var(--text-secondary);
+}
+
+.dms-date-popover__footer span {
+    font-variant-numeric: tabular-nums;
+    unicode-bidi: isolate;
+}
+
+@media (max-width: 640px) {
+    .dms-date-inputs .dms-input-wrapper {
+        flex: 1 1 130px;
+    }
+
+    .dms-date-separator { display: none; }
+}
+
+@media print {
+    .dms-date-popover { display: none !important; }
 }

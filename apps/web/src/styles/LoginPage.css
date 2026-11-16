@@ -32,3 +32,30 @@
     padding: var(--space-2) var(--space-3);
     border-radius: var(--radius-md);
 }
+
+.login-forgot {
+    margin-top: var(--space-4);
+    text-align: center;
+}
+
+.login-forgot button {
+    padding: var(--space-2);
+    color: #1d4ed8;
+    background: none;
+    border: 0;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    font-size: var(--text-sm);
+    font-weight: var(--font-semibold);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+
+.login-forgot button:focus-visible {
+    outline: 3px solid color-mix(in srgb, #2563eb 40%, transparent);
+    outline-offset: 2px;
+}
+
+.dark .login-forgot button {
+    color: #93c5fd;
+}

@@ -47,3 +47,22 @@ test('complete POS session: open, sale, return, cash out, close', async () => {
     assert.equal(db.prepare('SELECT status FROM pos_sessions WHERE id = ?').get(session.id).status, 'CLOSED');
     db.close();
 });
+
+test('active session can be resumed after the local station identifier changes', () => {
+    const db = initDB();
+    const admin = db.prepare("SELECT id FROM users WHERE username = 'admin'").get();
+    const pos = new POSService(db);
+
+    const session = pos.openSession({
+        userId: admin.id,
+        branchId: 1,
+        openingCash: 0,
+        stationId: 'old-station-id'
+    });
+
+    const resumed = pos.getActiveSession(admin.id, 'new-station-id');
+    assert.equal(resumed.id, session.id);
+    assert.equal(resumed.station_id, 'old-station-id');
+
+    db.close();
+});

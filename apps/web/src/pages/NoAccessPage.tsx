@@ -3,7 +3,7 @@ import { Button } from '@dms/ui';
 import { useNavigate } from 'react-router-dom';
 import StandardPage from '../components/StandardPage';
 import { useAuth } from '../context/AuthContext';
-import { getFallbackPathForRole } from '../routes';
+import { getFallbackPathForAccess } from '../routes';
 import { PermissionCode } from '../lib/permissions';
 import { useTranslation } from 'react-i18next';
 
@@ -13,9 +13,9 @@ export interface NoAccessPageProps {
 
 export const NoAccessPage: React.FC<NoAccessPageProps> = ({ requiredPermissions }) => {
     const navigate = useNavigate();
-    const { user } = useAuth();
+    const { user, permissions } = useAuth();
     const { t } = useTranslation();
-    const fallbackPath = getFallbackPathForRole(user?.role);
+    const fallbackPath = getFallbackPathForAccess(permissions, user?.role);
     const permissionsText = requiredPermissions && requiredPermissions.length > 0
         ? t('errors.noAccess.requiredPermissions', { perms: requiredPermissions.join(', ') })
         : t('errors.noAccess.contactAdmin');

@@ -6,7 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { withQuery } from '../lib/query';
 import { useTranslation } from 'react-i18next';
 import { useCurrency } from '../hooks/useCurrency';
-import { formatDate, formatMoney, normalizeLocale } from '../utils/format';
+import { formatDate, formatMoney, normalizeLocale, toLocalDateInputValue } from '../utils/format';
 import { 
     TrendingUp, 
     ShoppingCart, 
@@ -34,6 +34,17 @@ interface DailySale {
     date: string;
     revenue: number;
     id?: string;
+}
+
+type ExceptionMetric = { count: number; amount?: number };
+interface DailyExceptions {
+    returns: ExceptionMetric;
+    voids: ExceptionMetric;
+    highDiscounts: ExceptionMetric;
+    cashVariance: ExceptionMetric;
+    negativeStock: ExceptionMetric;
+    waste: ExceptionMetric;
+    failedPrinting: ExceptionMetric;
 }
 
 const toRangeIso = (value: string, end: boolean) => {
@@ -97,6 +108,7 @@ export const DashboardPage: React.FC = () => {
     const { t, i18n } = useTranslation();
     const [stats, setStats] = useState<DashboardStats | null>(null);
     const [sales, setSales] = useState<DailySale[]>([]);
+    const [exceptions, setExceptions] = useState<DailyExceptions | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [quickRange, setQuickRange] = useState<'today' | 'week' | 'month' | 'custom'>('today');
@@ -104,8 +116,8 @@ export const DashboardPage: React.FC = () => {
         const now = new Date();
         const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
         return {
-            startDate: start.toISOString().slice(0, 10),
-            endDate: now.toISOString().slice(0, 10)
+            startDate: toLocalDateInputValue(start),
+            endDate: toLocalDateInputValue(now)
         };
     });
 
@@ -123,15 +135,15 @@ export const DashboardPage: React.FC = () => {
     const setRangeForQuick = (value: 'today' | 'week' | 'month') => {
         const now = new Date();
         if (value === 'today') {
-            const today = now.toISOString().slice(0, 10);
+            const today = toLocalDateInputValue(now);
             setRange({ startDate: today, endDate: today });
         } else if (value === 'week') {
             const start = new Date(now);
             start.setDate(now.getDate() - 6);
-            setRange({ startDate: start.toISOString().slice(0, 10), endDate: now.toISOString().slice(0, 10) });
+            setRange({ startDate: toLocalDateInputValue(start), endDate: toLocalDateInputValue(now) });
         } else {
             const start = new Date(now.getFullYear(), now.getMonth(), 1);
-            setRange({ startDate: start.toISOString().slice(0, 10), endDate: now.toISOString().slice(0, 10) });
+            setRange({ startDate: toLocalDateInputValue(start), endDate: toLocalDateInputValue(now) });
         }
         setQuickRange(value);
     };
@@ -142,7 +154,7 @@ export const DashboardPage: React.FC = () => {
             setLoading(true);
             setError('');
             try {
-                const [statsData, dailySales] = await Promise.all([
+                const [statsData, dailySales, dailyExceptions] = await Promise.all([
                     api<DashboardStats>(
                         withQuery('/reports/dashboard', {
                             startDate: toRangeIso(range.startDate, false),
@@ -154,10 +166,12 @@ export const DashboardPage: React.FC = () => {
                             startDate: toRangeIso(range.startDate, false),
                             endDate: toRangeIso(range.endDate, true)
                         })
-                    )
+                    ),
+                    api<DailyExceptions>('/reports/daily-exceptions')
                 ]);
                 setStats(statsData);
                 setSales(dailySales);
+                setExceptions(dailyExceptions);
             } catch (err: any) {
                 setError(err?.message || t('errors.dashboard.loadFailed'));
             } finally {
@@ -175,15 +189,35 @@ export const DashboardPage: React.FC = () => {
         [formatCurrency, formatDateLabel, t]
     );
 
+    const attentionItems = useMemo(() => {
+        if (!exceptions) return [];
+        const pendingOffline = Number(localStorage.getItem('dms_pending_sync') || 0);
+        const items: Array<ExceptionMetric & { key: string; path?: string }> = [
+            // These aggregate metrics do not yet include entity identifiers. Keep
+            // them visible, but do not imply that a generic report is a drill-down.
+            { key: 'returns', ...exceptions.returns },
+            { key: 'voids', ...exceptions.voids },
+            { key: 'highDiscounts', ...exceptions.highDiscounts },
+            { key: 'cashVariance', ...exceptions.cashVariance, path: '/reports/sessions-z' },
+            { key: 'negativeStock', ...exceptions.negativeStock, path: '/inventory/low-stock-alerts' },
+            { key: 'waste', ...exceptions.waste, path: '/reports/waste' },
+            { key: 'failedPrinting', ...exceptions.failedPrinting, path: '/printers/jobs?status=FAILED' },
+            // POS is not an outbox inspector. Until that screen exists, show the
+            // condition without a misleading action.
+            { key: 'pendingSync', count: pendingOffline }
+        ];
+        return items.filter(item => Number(item.count || 0) > 0);
+    }, [exceptions]);
+
     return (
-        <div className="dashboard-v2">
+        <div className="dashboard-v2" data-tour="dashboard-page">
             <div className="dashboard-hero">
                 <div className="dashboard-hero__content">
                     <div className="hero-badge">{t('common.welcomeBack')}</div>
                     <h1>{t('nav.routes.dashboard.title')}</h1>
                     <p>{t('nav.routes.dashboard.subtitle')}</p>
                 </div>
-                <div className="dashboard-hero__actions">
+                <div className="dashboard-hero__actions" data-tour="dashboard-filters">
                     <div className="premium-filter-group">
                         <Button
                             variant={quickRange === 'today' ? 'primary' : 'ghost'}
@@ -293,6 +327,22 @@ export const DashboardPage: React.FC = () => {
                 </Card>
 
                 <div className="side-cards">
+                    <Card className="glass-card status-card dashboard-attention">
+                        <CardHeader><CardTitle className="with-icon"><AlertTriangle size={18} />{t('reports.dashboard.attention.title', 'يحتاج انتباهك اليوم')}</CardTitle></CardHeader>
+                        <CardContent>
+                            {attentionItems.length === 0 ? <div className="premium-alert-item success"><div className="alert-dot" /><p className="alert-title">{t('reports.dashboard.attention.clear', 'لا توجد استثناءات مهمة اليوم')}</p></div> : <div className="dashboard-attention__list">{attentionItems.map(item => {
+                                const actionPath = item.path;
+                                const content = <>
+                                    <span>{t(`reports.dashboard.attention.${item.key}`)}</span>
+                                    <strong>{item.count}{item.amount !== undefined ? ` · ${formatCurrency(Number(item.amount || 0))}` : ''}</strong>
+                                    {actionPath ? <ChevronRight size={16} className="flip-rtl" /> : <span className="dashboard-attention__no-link" aria-hidden="true">—</span>}
+                                </>;
+                                return actionPath
+                                    ? <button type="button" key={item.key} onClick={() => navigate(actionPath)}>{content}</button>
+                                    : <div className="dashboard-attention__item" key={item.key}>{content}</div>;
+                            })}</div>}
+                        </CardContent>
+                    </Card>
                     <Card className="glass-card status-card">
                         <CardHeader>
                             <CardTitle className="with-icon">

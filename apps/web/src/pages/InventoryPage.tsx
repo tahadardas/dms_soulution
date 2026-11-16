@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Card, CardContent, CardHeader, CardTitle, Input, PageHeader, Select, StatusBadge, Table, Column } from '@dms/ui';
+import { Button, Card, CardContent, CardHeader, CardTitle, Input, Modal, PageHeader, Select, StatusBadge, Table, Column, useConfirmDialog, useToast } from '@dms/ui';
 import { useNavigate } from 'react-router-dom';
 import { BackButton } from '../components/BackButton';
 import PermissionGate from '../components/PermissionGate';
@@ -9,6 +9,7 @@ import { PERMISSIONS } from '../lib/permissions';
 import { Category } from '../types/products';
 import { Branch, InventoryAlert, InventoryItem } from '../types/inventory';
 import { useTranslation } from 'react-i18next';
+import { parseStockSettlement, requiresLargeStockSettlementConfirmation } from '../features/inventory/stockSettlementModel';
 import '../styles/InventoryPage.css';
 
 const PAGE_SIZE = 20;
@@ -16,7 +17,10 @@ const PAGE_SIZE = 20;
 export const InventoryPage: React.FC = () => {
     const api = useApi();
     const navigate = useNavigate();
+    const toast = useToast();
+    const { confirm, confirmationDialog } = useConfirmDialog();
     const canViewCategories = useCan(PERMISSIONS.PRD_VIEW);
+    const canAdjust = useCan(PERMISSIONS.INV_ADJUST);
     const { t } = useTranslation();
     const [items, setItems] = useState<InventoryItem[]>([]);
     const [alerts, setAlerts] = useState<InventoryAlert[]>([]);
@@ -31,6 +35,11 @@ export const InventoryPage: React.FC = () => {
     const [total, setTotal] = useState(0);
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState('');
+    const [settleOpen, setSettleOpen] = useState(false);
+    const [settleProduct, setSettleProduct] = useState<InventoryItem | null>(null);
+    const [settleActual, setSettleActual] = useState('');
+    const [settleReason, setSettleReason] = useState('');
+    const [settleSaving, setSettleSaving] = useState(false);
 
     useEffect(() => {
         const handler = setTimeout(() => {
@@ -154,10 +163,82 @@ export const InventoryPage: React.FC = () => {
                         </StatusBadge>
                     );
                 }
+            },
+            {
+                header: t('common.actions'),
+                cell: (row: InventoryItem) => (
+                    <Button variant="ghost" size="sm" onClick={() => openSettle(row)}>
+                        {t('inventory.actions.settle')}
+                    </Button>
+                )
             }
         ],
-        [t]
+        [t, canAdjust]
     );
+
+    const openSettle = (row: InventoryItem) => {
+        if (!canAdjust) {
+            toast.error(t('errors.inventory.adjustDenied'));
+            return;
+        }
+        setSettleProduct(row);
+        setSettleActual('');
+        setSettleReason('');
+        setSettleOpen(true);
+    };
+
+    const handleSettle = async () => {
+        if (!settleProduct) return;
+        const settlement = parseStockSettlement(Number(settleProduct.on_hand ?? 0), settleActual);
+        if (!settlement) {
+            toast.error(t('errors.inventory.actualInvalid'));
+            return;
+        }
+        if (!settleReason.trim()) {
+            toast.error(t('errors.inventory.reasonRequired'));
+            return;
+        }
+        if (requiresLargeStockSettlementConfirmation(settlement)) {
+            const approved = await confirm({
+                title: t('inventory.settle.largeChangeTitle'),
+                message: t('inventory.settle.largeChangeMessage', {
+                    registered: settlement.registeredQuantity,
+                    actual: settlement.actualQuantity,
+                    difference: settlement.difference
+                }),
+                confirmLabel: t('inventory.settle.confirmAdjustment'),
+                destructive: settlement.difference < 0
+            });
+            if (!approved) return;
+        }
+
+        setSettleSaving(true);
+        try {
+            await api('/inventory/settle', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    product_id: settleProduct.id,
+                    branch_id: settleProduct.branch_id,
+                    actualQuantity: settlement.actualQuantity,
+                    reason: settleReason.trim(),
+                }),
+            });
+            setSettleOpen(false);
+            setSettleProduct(null);
+            toast.success(t('inventory.settle.success'));
+            loadItems();
+            loadAlerts();
+        } catch (err: any) {
+            toast.error(err?.message || t('errors.inventory.settleFailed'));
+        } finally {
+            setSettleSaving(false);
+        }
+    };
+
+    const settlementPreview = settleProduct
+        ? parseStockSettlement(Number(settleProduct.on_hand ?? 0), settleActual)
+        : null;
 
     const alertColumns: Column<any>[] = useMemo(() => [
         {
@@ -358,6 +439,51 @@ export const InventoryPage: React.FC = () => {
                     )}
                 </CardContent>
             </Card>
+            {settleOpen && settleProduct && (
+                <Modal
+                    isOpen={settleOpen}
+                    onClose={() => setSettleOpen(false)}
+                    title={t('inventory.settle.title')}
+                >
+                    <div className="inventory-page__settle">
+                        <div className="inventory-page__settle-summary" aria-live="polite">
+                            <div>
+                                <span>{t('inventory.settle.registered')}</span>
+                                <strong>{settleProduct.on_hand ?? 0}</strong>
+                            </div>
+                            <div>
+                                <span>{t('inventory.settle.actual')}</span>
+                                <strong>{settlementPreview?.actualQuantity ?? t('common.placeholder')}</strong>
+                            </div>
+                            <div className={settlementPreview && settlementPreview.difference !== 0 ? 'is-changed' : ''}>
+                                <span>{t('inventory.settle.difference')}</span>
+                                <strong>{settlementPreview?.difference ?? t('common.placeholder')}</strong>
+                            </div>
+                        </div>
+                        <Input
+                            label={t('inventory.settle.actual')}
+                            type="number"
+                            value={settleActual}
+                            onChange={(event) => setSettleActual(event.target.value)}
+                        />
+                        <Input
+                            label={t('inventory.settle.reason')}
+                            value={settleReason}
+                            onChange={(event) => setSettleReason(event.target.value)}
+                            placeholder={t('inventory.settle.reasonPlaceholder')}
+                        />
+                        <div className="inventory-page__settle-actions">
+                            <Button variant="ghost" onClick={() => setSettleOpen(false)} disabled={settleSaving}>
+                                {t('common.cancel')}
+                            </Button>
+                            <Button variant="primary" onClick={handleSettle} disabled={settleSaving}>
+                                {t('common.save')}
+                            </Button>
+                        </div>
+                    </div>
+                </Modal>
+            )}
+            {confirmationDialog}
         </div>
     );
 };

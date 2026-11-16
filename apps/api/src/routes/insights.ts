@@ -1,7 +1,7 @@
 import { FastifyInstance } from 'fastify';
 import { InsightService } from '../services/insightService';
 import { authenticate } from '../middleware/auth';
-import { requireAnyPermission } from '../middleware/rbac';
+import { requireAnyPermission, requirePermission } from '../middleware/rbac';
 import { PERMISSIONS } from '../config/permissions';
 import { getDB } from '../database';
 
@@ -20,7 +20,7 @@ export async function insightRoutes(fastify: FastifyInstance) {
 
     // Apply (Approve) insight
     fastify.post('/insights/:id/apply', {
-        preHandler: [authenticate, requireAnyPermission(insightPermissions)]
+        preHandler: [authenticate, requirePermission(PERMISSIONS.INSIGHTS_REVIEW)]
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
         const userId = request.user!.userId;
@@ -34,7 +34,7 @@ export async function insightRoutes(fastify: FastifyInstance) {
 
     // Dismiss (Reject) insight
     fastify.post('/insights/:id/dismiss', {
-        preHandler: [authenticate, requireAnyPermission(insightPermissions)]
+        preHandler: [authenticate, requirePermission(PERMISSIONS.INSIGHTS_REVIEW)]
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
         const userId = request.user!.userId;

@@ -1,108 +1,94 @@
-import { FastifyInstance, FastifyRequest } from 'fastify';
-import jwt from 'jsonwebtoken';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
 import { getDB } from '../database';
-import { getJwtSecret } from '../config/security';
-import { TokenPayload } from '../services/auth';
-import { RealtimeEvent, RealtimeService } from '../services/realtime.service';
+import { authenticate } from '../middleware/auth';
 import { PERMISSIONS } from '../config/permissions';
+import { PermissionService } from '../services/permissionService';
+import { RealtimeEvent, RealtimeService } from '../services/realtime.service';
+import { RealtimeScope, RealtimeTicketService } from '../services/realtimeTicketService';
 
-const SECRET_KEY = getJwtSecret();
+const ticketBodySchema = z.object({ scope: z.enum(['ALL', 'KDS']).default('ALL') }).strict();
 
-const readToken = (request: FastifyRequest): string | null => {
-    const query = request.query as { token?: string };
-    if (query.token) return query.token;
-    const authHeader = request.headers.authorization;
-    if (!authHeader) return null;
-    const [scheme, token] = authHeader.split(' ');
-    return scheme === 'Bearer' && token ? token : null;
-};
-
-const resolveEventUser = (request: FastifyRequest, requiredPermission?: string): TokenPayload => {
-    const token = readToken(request);
-    if (!token) {
-        const err = new Error('No token provided') as Error & { statusCode?: number };
-        err.statusCode = 401;
-        throw err;
-    }
-
-    const decoded = jwt.verify(token, SECRET_KEY) as TokenPayload;
+const resolveEventBranch = (event: RealtimeEvent): number | null => {
+    const direct = Number(event.payload.branchId || 0);
+    if (direct > 0) return direct;
     const db = getDB();
-    const user = db.prepare(`
-        SELECT id, username, role_id, branch_id, is_active, token_version, must_change_password
-        FROM users
-        WHERE id = ?
-    `).get(decoded.userId) as {
-        id: number;
-        username: string;
-        role_id: string;
-        branch_id?: number | null;
-        is_active?: number | null;
-        token_version?: number | null;
-        must_change_password?: number | null;
-    } | undefined;
-
-    if (!user || Number(user.is_active ?? 1) === 0 || Number(user.token_version || 0) !== Number(decoded.tokenVersion)) {
-        const err = new Error('Invalid or expired token') as Error & { statusCode?: number };
-        err.statusCode = 401;
-        throw err;
+    if (event.payload.orderId) {
+        const row = db.prepare('SELECT branch_id FROM orders WHERE id = ?').get(event.payload.orderId) as { branch_id?: number } | undefined;
+        return Number(row?.branch_id || 0) || null;
     }
-
-    if (requiredPermission && user.role_id !== 'admin') {
-        const hasPermission = db.prepare(`
-            SELECT 1
-            FROM role_permissions
-            WHERE role_id = ? AND permission_code = ?
-        `).get(user.role_id, requiredPermission);
-        if (!hasPermission) {
-            const err = new Error('Forbidden') as Error & { statusCode?: number };
-            err.statusCode = 403;
-            throw err;
-        }
+    if (event.payload.ticketId) {
+        const row = db.prepare(`
+            SELECT o.branch_id FROM kitchen_tickets kt JOIN orders o ON o.id = kt.order_id WHERE kt.id = ?
+        `).get(event.payload.ticketId) as { branch_id?: number } | undefined;
+        return Number(row?.branch_id || 0) || null;
     }
-
-    return {
-        userId: user.id,
-        username: user.username,
-        role: user.role_id,
-        branchId: user.branch_id ?? undefined,
-        mustChangePassword: Number(user.must_change_password || 0) === 1,
-        tokenVersion: Number(user.token_version || 0)
-    };
+    if (event.payload.tableId) {
+        const row = db.prepare('SELECT branch_id FROM restaurant_tables WHERE id = ?').get(event.payload.tableId) as { branch_id?: number } | undefined;
+        return Number(row?.branch_id || 0) || null;
+    }
+    return null;
 };
 
-const startStream = (
-    request: FastifyRequest,
-    reply: any,
-    filter?: (event: RealtimeEvent) => boolean
-) => {
+const startStream = (request: FastifyRequest, reply: any, filter: (event: RealtimeEvent) => boolean) => {
     reply.hijack();
     reply.raw.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache, no-transform',
         Connection: 'keep-alive',
-        'X-Accel-Buffering': 'no'
+        'X-Accel-Buffering': 'no',
+        'Referrer-Policy': 'no-referrer'
     });
-
     const unsubscribe = RealtimeService.subscribe(reply.raw, filter);
     request.raw.on('close', unsubscribe);
 };
 
+const consumeTicket = (request: FastifyRequest, scope: RealtimeScope) => {
+    const query = request.query as { ticket?: string };
+    const user = query.ticket ? RealtimeTicketService.consume(query.ticket, scope) : null;
+    if (!user) {
+        const error = new Error('Realtime ticket is invalid or expired.') as Error & { statusCode?: number };
+        error.statusCode = 401;
+        throw error;
+    }
+    return user;
+};
+
 export async function realtimeRoutes(fastify: FastifyInstance) {
+    fastify.post('/events/ticket', { preHandler: [authenticate] }, async (request, reply) => {
+        if (!request.user) return reply.code(401).send({ error: 'Unauthorized' });
+        const { scope } = ticketBodySchema.parse(request.body || {});
+        if (scope === 'KDS') {
+            const allowed = new PermissionService(getDB()).hasPermission(request.user.userId, request.user.role, PERMISSIONS.KDS_VIEW);
+            if (!allowed) return reply.code(403).send({ error: 'Forbidden' });
+        }
+        return RealtimeTicketService.issue(request.user, scope);
+    });
+
     fastify.get('/events', async (request, reply) => {
         try {
-            resolveEventUser(request);
-            startStream(request, reply);
-        } catch (err: any) {
-            reply.status(err.statusCode || 401).send({ error: err.message });
+            const user = consumeTicket(request, 'ALL');
+            startStream(request, reply, event => {
+                if (user.role === 'admin' || !user.branchId) return true;
+                const branchId = resolveEventBranch(event);
+                return branchId !== null && branchId === user.branchId;
+            });
+        } catch (error: any) {
+            return reply.status(error.statusCode || 401).send({ error: error.message });
         }
     });
 
     fastify.get('/kds/events', async (request, reply) => {
         try {
-            resolveEventUser(request, PERMISSIONS.KDS_VIEW);
-            startStream(request, reply, event => event.type.startsWith('kitchen.'));
-        } catch (err: any) {
-            reply.status(err.statusCode || 401).send({ error: err.message });
+            const user = consumeTicket(request, 'KDS');
+            startStream(request, reply, event => {
+                if (!event.type.startsWith('kitchen.')) return false;
+                if (user.role === 'admin' || !user.branchId) return true;
+                const branchId = resolveEventBranch(event);
+                return branchId !== null && branchId === user.branchId;
+            });
+        } catch (error: any) {
+            return reply.status(error.statusCode || 401).send({ error: error.message });
         }
     });
 }

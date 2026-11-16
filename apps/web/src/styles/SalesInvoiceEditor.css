@@ -1,0 +1,11 @@
+/* ==========================================================================
+   SalesInvoiceEditor.css - Classic Syrian ERP (Al-Ameen style) Desktop Theme
+   ========================================================================== */
+
+@import './PurchaseInvoiceEditor.css';
+
+/* Specific Sales Invoice overrides if any */
+.alameen-tab-tag__title--sales {
+    color: #0369a1;
+    border-bottom-color: #0369a1;
+}

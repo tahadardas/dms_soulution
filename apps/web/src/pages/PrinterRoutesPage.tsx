@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Card, CardContent, CardHeader, CardTitle, Modal, PageHeader, Select, StatusBadge, Switch, Table, useToast, Column } from '@dms/ui';
+import { Button, Card, CardContent, CardHeader, CardTitle, Modal, PageHeader, Select, StatusBadge, Switch, Table, useToast, useConfirmDialog, Column } from '@dms/ui';
 import { BackButton } from '../components/BackButton';
 import PermissionGate from '../components/PermissionGate';
 import { useApi } from '../hooks/useApi';
@@ -15,6 +15,7 @@ const STATIONS = ['KITCHEN', 'BAR', 'CASHIER'];
 const PrinterRoutesPage: React.FC = () => {
     const api = useApi();
     const toast = useToast();
+    const { confirm, confirmationDialog } = useConfirmDialog();
     const { t } = useTranslation();
     const [routes, setRoutes] = useState<PrinterRoute[]>([]);
     const [printers, setPrinters] = useState<Printer[]>([]);
@@ -156,7 +157,10 @@ const PrinterRoutesPage: React.FC = () => {
     };
 
     const handleDelete = async (route: PrinterRoute) => {
-        if (!window.confirm(t('settings.printing.routes.confirmDelete'))) return;
+        if (!await confirm({
+            message: t('settings.printing.routes.confirmDelete'),
+            confirmLabel: t('common.confirm'), cancelLabel: t('common.cancel'), destructive: true
+        })) return;
         try {
             await api(`/printing/routes/${route.id}`, { method: 'DELETE' });
             toast.success(t('toast.printerRoutes.deleted'));
@@ -168,8 +172,13 @@ const PrinterRoutesPage: React.FC = () => {
 
     const availableTemplates = useMemo(() => {
         const type = form.job_type === 'REPORT' ? 'Z_REPORT' : form.job_type;
-        return templates.filter(template => template.type === type);
-    }, [form.job_type, templates]);
+        const printerWidth = printers.find(printer => printer.id === form.printer_id)?.paper_width;
+        return templates.filter(template => {
+            if (template.type !== type) return false;
+            if (template.paper_width == null || printerWidth == null) return true;
+            return Number(template.paper_width) === Number(printerWidth);
+        });
+    }, [form.job_type, form.printer_id, printers, templates]);
 
     useEffect(() => {
         if (!form.template_id) return;
@@ -249,6 +258,7 @@ const PrinterRoutesPage: React.FC = () => {
 
     return (
         <div className="printer-routes-page">
+            {confirmationDialog}
             <PageHeader
                 title={t('settings.printing.routes.title')}
                 subtitle={t('settings.printing.routes.subtitle')}
@@ -297,10 +307,13 @@ const PrinterRoutesPage: React.FC = () => {
                     <CardTitle>{t('settings.printing.routes.table.title')}</CardTitle>
                 </CardHeader>
                 <CardContent>
-                    <Table data={routes} columns={columns} isLoading={isLoading} />
-                    {!isLoading && routes.length === 0 && (
-                        <div className="printer-routes-page__empty">{t('settings.printing.routes.empty')}</div>
-                    )}
+                    <Table
+                        data={routes}
+                        columns={columns}
+                        isLoading={isLoading}
+                        loadingMessage={t('settings.printing.routes.loading')}
+                        emptyMessage={t('settings.printing.routes.empty')}
+                    />
                 </CardContent>
             </Card>
 
@@ -308,6 +321,7 @@ const PrinterRoutesPage: React.FC = () => {
                 isOpen={isModalOpen}
                 onClose={() => setIsModalOpen(false)}
                 title={form.id ? t('settings.printing.routes.modal.editTitle') : t('settings.printing.routes.modal.addTitle')}
+                closeLabel={t('common.close')}
                 footer={(
                     <div className="printer-routes-page__modal-actions">
                         <Button variant="secondary" onClick={() => setIsModalOpen(false)}>

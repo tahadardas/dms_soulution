@@ -1,8 +1,8 @@
 import React from 'react';
-import InvoiceEditor from '../components/InvoiceEditor';
+import SalesInvoiceEditor from '../components/SalesInvoiceEditor';
 
 const SalesInvoiceFormPage: React.FC = () => {
-    return <InvoiceEditor type="sales" />;
+    return <SalesInvoiceEditor />;
 };
 
 export default SalesInvoiceFormPage;

@@ -14,11 +14,11 @@ export const usePOSProducts = (branchId: number) => {
         setLoading(true);
         try {
             const [prodRes, catRes] = await Promise.all([
-                api<any[]>(`/pos/products?branch_id=${branchId}`),
-                api<any[]>('/pos/categories')
+                api<{ items: any[] }>(`/pos/products?branch_id=${branchId}`),
+                api<{ items: any[] }>('/pos/categories')
             ]);
-            setProducts(prodRes);
-            setCategories(catRes);
+            setProducts(prodRes.items || []);
+            setCategories(catRes.items || []);
         } catch (err) {
             console.error('Failed to load POS products', err);
         } finally {

@@ -1,0 +1,111 @@
+.dms-command-modal {
+    max-height: min(720px, calc(100dvh - 32px));
+}
+
+.dms-command-modal__body {
+    padding: 0;
+    overflow: hidden;
+}
+
+.dms-command {
+    color: var(--text-main);
+    background: var(--bg-surface);
+}
+
+.dms-command__search {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-height: 58px;
+    padding-inline: var(--space-4);
+    border-bottom: 1px solid var(--border-subtle);
+}
+
+.dms-command__search svg {
+    inline-size: 20px;
+    color: var(--text-secondary);
+}
+
+.dms-command__search input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--text-main);
+    font: inherit;
+    font-size: var(--text-base);
+}
+
+.dms-command__search kbd {
+    padding: 3px 7px;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    background: var(--bg-secondary);
+    font-size: var(--text-xs);
+}
+
+.dms-command__list {
+    max-height: min(520px, calc(100dvh - 220px));
+    padding: var(--space-2);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.dms-command [cmdk-group-heading] {
+    padding: var(--space-2) var(--space-3);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    font-weight: var(--font-bold);
+}
+
+.dms-command [cmdk-item] {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-height: 52px;
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-md);
+    cursor: pointer;
+}
+
+.dms-command [cmdk-item][data-selected="true"] {
+    color: var(--color-primary);
+    background: var(--color-primary-subtle);
+}
+
+.dms-command [cmdk-item] > svg {
+    inline-size: 20px;
+    flex: 0 0 auto;
+}
+
+.dms-command [cmdk-item] > span {
+    display: grid;
+    min-width: 0;
+}
+
+.dms-command [cmdk-item] small {
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dms-command__state,
+.dms-command__hint,
+.dms-command__warning,
+.dms-command [cmdk-empty] {
+    padding: var(--space-4);
+    color: var(--text-secondary);
+    text-align: center;
+}
+
+.dms-command__warning {
+    color: var(--color-warning);
+}
+
+@media (max-width: 640px) {
+    .dms-command__search kbd { display: none; }
+    .dms-command__list { max-height: calc(100dvh - 190px); }
+}

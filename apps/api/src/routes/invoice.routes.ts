@@ -3,10 +3,11 @@ import z from 'zod';
 import { InvoiceService } from '../services/invoiceService';
 import { getDB } from '../database';
 import { authenticate } from '../middleware/auth';
-import { requirePermission } from '../middleware/rbac';
+import { requireAnyPermission, requirePermission } from '../middleware/rbac';
 import { auditAction } from '../middleware/audit';
 import { PERMISSIONS } from '../config/permissions';
 import { parseBody } from './validation';
+import { sendAppError } from '../errors/errorContract';
 
 const optionalTextSchema = z.preprocess(
     value => value === null ? undefined : value,
@@ -29,9 +30,9 @@ const PartyCreateSchema = z.object({
     opening_balance: optionalNumberSchema
 }).passthrough();
 
-const PartyUpdateSchema = PartyCreateSchema.partial().extend({
+const PartyUpdateSchema = PartyCreateSchema.omit({ opening_balance: true }).partial().extend({
     is_active: optionalNumberSchema
-}).passthrough();
+}).strip();
 
 const PartyPaymentSchema = z.object({
     branch_id: idNumberSchema,
@@ -77,7 +78,8 @@ const PurchaseInvoiceSchema = z.object({
 const SalesInvoiceSchema = z.object({
     customer_id: idNumberSchema,
     branch_id: idNumberSchema,
-    invoice_number: z.string().trim().min(1),
+    // Kept optional for backward compatibility; the service always allocates it.
+    invoice_number: optionalTextSchema,
     date: z.string().min(1),
     lines: z.array(InvoiceLineSchema).min(1),
     notes: optionalTextSchema,
@@ -85,7 +87,7 @@ const SalesInvoiceSchema = z.object({
 }).passthrough();
 
 const ReversalReasonSchema = z.object({
-    reason: optionalTextSchema
+    reason: z.string().trim().min(3)
 }).passthrough();
 
 export async function invoiceRoutes(fastify: FastifyInstance) {
@@ -96,14 +98,53 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
 
     fastify.get('/suppliers', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_PURCHASE)]
+    }, async (request) => {
+        const query = request.query as { search?: string; pageSize?: string };
+        const items = service.listSuppliers({
+            search: query.search,
+            pageSize: query.pageSize ? Number(query.pageSize) : undefined
+        });
+        return { items, count: items.length };
+    });
+
+    fastify.get('/suppliers/payment-accounts', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.INV_PURCHASE)]
     }, async () => {
-        return { items: service.listSuppliers() };
+        return { items: service.listSupplierPaymentAccounts() };
+    });
+
+    fastify.get('/suppliers/:id', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.INV_PURCHASE)]
+    }, async (request, reply) => {
+        const supplier = service.getSupplier(Number((request.params as { id: string }).id));
+        if (!supplier) return reply.status(404).send({ error: 'المورد غير موجود.' });
+        return supplier;
     });
 
     fastify.get('/customers', {
+        preHandler: [authenticate, requireAnyPermission([PERMISSIONS.INV_SALES_INV, PERMISSIONS.POS_SALE])]
+    }, async (request) => {
+        const query = request.query as { search?: string; pageSize?: string };
+        const items = service.listCustomers({
+            search: query.search,
+            pageSize: query.pageSize ? Number(query.pageSize) : undefined
+        });
+        return { items, count: items.length };
+    });
+
+    fastify.get('/customers/:id', {
+        preHandler: [authenticate, requireAnyPermission([PERMISSIONS.INV_SALES_INV, PERMISSIONS.POS_SALE])]
+    }, async (request, reply) => {
+        const { id } = request.params as { id: string };
+        const customer = service.getCustomer(Number(id));
+        if (!customer) return reply.status(404).send({ error: 'الزبون غير موجود.' });
+        return customer;
+    });
+
+    fastify.get('/customers/payment-accounts', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_SALES_INV)]
     }, async () => {
-        return { items: service.listCustomers() };
+        return { items: service.listCustomerPaymentAccounts() };
     });
 
     fastify.post('/customers', {
@@ -112,7 +153,10 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         const body = parseBody(PartyCreateSchema, request.body, reply);
         if (!body) return;
         try {
-            return service.createCustomer(body);
+            return service.createCustomer(body, {
+                branchId: request.user?.branchId ?? null,
+                userId: request.user?.userId ?? null
+            });
         } catch (err: any) {
             reply.status(400).send({ error: err.message });
         }
@@ -169,7 +213,10 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         const body = parseBody(PartyCreateSchema, request.body, reply);
         if (!body) return;
         try {
-            return service.createSupplier(body);
+            return service.createSupplier(body, {
+                branchId: request.user?.branchId ?? null,
+                userId: request.user?.userId ?? null
+            });
         } catch (err: any) {
             reply.status(400).send({ error: err.message });
         }
@@ -234,7 +281,7 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
         const invoice = service.getPurchaseInvoice(id);
-        if (!invoice) return reply.status(404).send({ error: 'Invoice not found' });
+        if (!invoice) return sendAppError(reply, new Error('Invoice not found'), 404);
         return invoice;
     });
 
@@ -247,7 +294,7 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         try {
             return service.createPurchaseInvoice(body, userId);
         } catch (err: any) {
-            reply.status(400).send({ error: err.message });
+            return sendAppError(reply, err, 400);
         }
     });
 
@@ -260,7 +307,7 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         try {
             return service.updatePurchaseInvoice(id, body);
         } catch (err: any) {
-            reply.status(400).send({ error: err.message });
+            return sendAppError(reply, err, 400);
         }
     });
 
@@ -272,7 +319,7 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         try {
             return service.postPurchaseInvoice(id, userId);
         } catch (err: any) {
-            reply.status(400).send({ error: err.message });
+            return sendAppError(reply, err, 400);
         }
     });
 
@@ -286,7 +333,7 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         try {
             return service.reversePostedPurchaseInvoice(id, userId, body?.reason);
         } catch (err: any) {
-            reply.status(400).send({ error: err.message });
+            return sendAppError(reply, err, 400);
         }
     });
 
@@ -296,7 +343,17 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_SALES_INV)]
     }, async (request) => {
         const query = request.query as any;
-        return { items: service.listSalesInvoices(query) };
+        if (query.page !== undefined || query.pageSize !== undefined || query.search || query.sortBy) {
+            const result = service.listSalesInvoicesPage(query);
+            return {
+                ...result,
+                summary: service.getSalesInvoiceSummary(query)
+            };
+        }
+        return {
+            items: service.listSalesInvoices(query),
+            summary: service.getSalesInvoiceSummary(query)
+        };
     });
 
     fastify.get('/sales-invoices/:id', {
@@ -304,7 +361,7 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
         const invoice = service.getSalesInvoice(id);
-        if (!invoice) return reply.status(404).send({ error: 'Invoice not found' });
+        if (!invoice) return sendAppError(reply, new Error('Invoice not found'), 404);
         return invoice;
     });
 
@@ -316,8 +373,8 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         if (!body) return;
         try {
             return service.createSalesInvoice(body, userId);
-        } catch (err: any) {
-            reply.status(400).send({ error: err.message });
+        } catch (err: unknown) {
+            return sendAppError(reply, err, 400);
         }
     });
 
@@ -329,8 +386,8 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         if (!body) return;
         try {
             return service.updateSalesInvoice(id, body);
-        } catch (err: any) {
-            reply.status(400).send({ error: err.message });
+        } catch (err: unknown) {
+            return sendAppError(reply, err, 400);
         }
     });
 
@@ -341,8 +398,8 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         const userId = (request as any).user?.userId;
         try {
             return service.postSalesInvoice(id, userId);
-        } catch (err: any) {
-            reply.status(400).send({ error: err.message });
+        } catch (err: unknown) {
+            return sendAppError(reply, err, 400);
         }
     });
 
@@ -355,8 +412,8 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         if (!body) return;
         try {
             return service.recordSalesInvoicePayment(id, body, userId);
-        } catch (err: any) {
-            reply.status(400).send({ error: err.message });
+        } catch (err: unknown) {
+            return sendAppError(reply, err, 400);
         }
     });
 
@@ -369,8 +426,8 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         if (!body) return;
         try {
             return service.reversePostedSalesInvoice(id, userId, body?.reason);
-        } catch (err: any) {
-            reply.status(400).send({ error: err.message });
+        } catch (err: unknown) {
+            return sendAppError(reply, err, 400);
         }
     });
 }

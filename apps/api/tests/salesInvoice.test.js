@@ -82,3 +82,120 @@ test('sales invoice supports partial and full payments', () => {
     assert.equal(paid.payment_status, 'PAID');
     db.close();
 });
+
+test('sales invoice keeps its server number through draft edits and exposes authoritative posted totals', () => {
+    const db = initDB();
+    const service = new InvoiceService(db);
+    const customer = service.createCustomer({ name: 'زبون عقد الفاتورة', phone: '0988000010' });
+    const firstProductId = createProductWithStock(db);
+    const secondProductId = Number(db.prepare(`
+        INSERT INTO products (name, sku, type, price, cost, stock_quantity, min_stock_level)
+        VALUES ('Second Sales Product', 'SAL-2', 'FINISHED_GOOD', 50, 10, 0, 0)
+    `).run().lastInsertRowid);
+    new InventoryService(db).stockIn({ branchId: 1, productId: secondProductId, quantity: 10, unitCost: 10, referenceId: 'OPEN-SALES-2' });
+
+    const draft = service.createSalesInvoice({
+        customer_id: customer.id,
+        branch_id: 1,
+        date: '2026-09-26',
+        discount_amount: 10,
+        lines: [
+            { product_id: firstProductId, quantity: 2, unit_price: 100, discount_rate: 10, tax_amount: 9 },
+            { product_id: secondProductId, quantity: 1, unit_price: 50, tax_amount: 1 }
+        ]
+    }, 1);
+
+    assert.match(draft.invoice_number, /^SI-B1-2026-\d{6}$/);
+    assert.equal(draft.total_amount, 220);
+    assert.equal(draft.tax_amount, 10);
+    assert.equal(draft.invoice_total, 230);
+    assert.deepEqual(service.getSalesInvoiceSummary(), { posted_count: 0, total_sales: 0, outstanding_amount: 0 });
+
+    const edited = service.updateSalesInvoice(draft.id, {
+        customer_id: customer.id,
+        branch_id: 1,
+        invoice_number: 'CLIENT-MUST-NOT-CHANGE-NUMBER',
+        date: '2026-09-27',
+        notes: 'تم تعديل المسودة',
+        discount_amount: 10,
+        lines: [
+            { product_id: firstProductId, quantity: 2, unit_price: 100, discount_rate: 10, tax_amount: 9 },
+            { product_id: secondProductId, quantity: 1, unit_price: 50, tax_amount: 1 }
+        ]
+    });
+    assert.equal(edited.invoice_number, draft.invoice_number);
+    assert.equal(edited.notes, 'تم تعديل المسودة');
+
+    service.postSalesInvoice(draft.id, 1);
+    assert.throws(() => service.updateSalesInvoice(draft.id, {
+        customer_id: customer.id,
+        branch_id: 1,
+        date: '2026-09-28',
+        lines: [{ product_id: firstProductId, quantity: 1, unit_price: 1 }]
+    }), /Only draft invoices can be updated/);
+    assert.deepEqual(service.getSalesInvoiceSummary(), { posted_count: 1, total_sales: 230, outstanding_amount: 230 });
+
+    const cash = db.prepare("SELECT id FROM accounts WHERE code = '1010'").get();
+    service.recordSalesInvoicePayment(draft.id, {
+        account_id: cash.id,
+        amount: 30,
+        date: '2026-09-28',
+        payment_method: 'CASH'
+    }, 1);
+    assert.equal(service.getSalesInvoice(draft.id).due_amount, 200);
+    assert.equal(service.getSalesInvoiceSummary().outstanding_amount, 200);
+
+    service.recordSalesInvoicePayment(draft.id, {
+        account_id: cash.id,
+        amount: 200,
+        date: '2026-09-29',
+        payment_method: 'CASH'
+    }, 1);
+    const refreshed = service.getSalesInvoice(draft.id);
+    assert.equal(refreshed.payment_status, 'PAID');
+    assert.equal(refreshed.paid_amount, 230);
+    assert.equal(refreshed.due_amount, 0);
+    assert.throws(() => service.reversePostedSalesInvoice(draft.id, 1, 'مرتجع بعد القبض'), /cannot be returned before reversing/i);
+    db.close();
+});
+
+test('sales invoice quantizes fractional money and percentage discounts deterministically', () => {
+    const db = initDB();
+    const service = new InvoiceService(db);
+    const customer = service.createCustomer({ name: 'زبون الكسور المالية', phone: '0988000011' });
+    const firstProductId = createProductWithStock(db);
+    const secondProductId = Number(db.prepare(`
+        INSERT INTO products (name, sku, type, price, cost, stock_quantity, min_stock_level)
+        VALUES ('Large Total Product', 'SAL-LARGE', 'FINISHED_GOOD', 1250000, 1, 0, 0)
+    `).run().lastInsertRowid);
+    new InventoryService(db).stockIn({ branchId: 1, productId: secondProductId, quantity: 2, unitCost: 1, referenceId: 'OPEN-LARGE' });
+
+    const invoice = service.createSalesInvoice({
+        customer_id: customer.id,
+        branch_id: 1,
+        date: '2026-09-28',
+        discount_amount: 0.02,
+        lines: [
+            { product_id: firstProductId, quantity: 3, unit_price: 0.1, discount_rate: 10, tax_amount: 0.05 },
+            { product_id: secondProductId, quantity: 1, unit_price: 1250000, discount_rate: 12.5 }
+        ]
+    }, 1);
+
+    assert.equal(invoice.lines[0].total_price, 0.27);
+    assert.equal(invoice.lines[0].discount_amount, 0.03);
+    assert.equal(invoice.lines[1].discount_amount, 156250);
+    assert.equal(invoice.total_amount, 1093750.25);
+    assert.equal(invoice.tax_amount, 0.05);
+    assert.equal(invoice.invoice_total, 1093750.3);
+    const document = db.prepare(`
+        SELECT total_before_discount, discount_amount, tax_amount, total_amount
+        FROM documents WHERE document_type_code = 'SALES_INVOICE' AND source_id = ?
+    `).get(invoice.id);
+    assert.deepEqual(document, {
+        total_before_discount: 1250000.3,
+        discount_amount: 156250.05,
+        tax_amount: 0.05,
+        total_amount: 1093750.3
+    });
+    db.close();
+});

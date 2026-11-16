@@ -3,11 +3,22 @@ import { getDatabaseInstance, openDatabase, resetDatabaseInstance, resolveDbPath
 import { migrateDatabase } from './db/migrate';
 import { seedDatabase } from './db/seed';
 
+const recordApplicationRelease = (db: DatabaseType): void => {
+    const version = process.env.DMS_APP_VERSION?.trim();
+    if (!version) return;
+    db.prepare(`
+        INSERT INTO application_releases (version, first_started_at, last_started_at)
+        VALUES (?, datetime('now'), datetime('now'))
+        ON CONFLICT(version) DO UPDATE SET last_started_at = datetime('now')
+    `).run(version);
+};
+
 export const initDB = (): DatabaseType => {
     const dbPath = resolveDbPath();
     const db = openDatabase(dbPath);
     migrateDatabase(db, { dbPath });
     seedDatabase(db);
+    recordApplicationRelease(db);
     return db;
 };
 

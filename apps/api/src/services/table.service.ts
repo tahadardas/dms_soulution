@@ -189,7 +189,15 @@ export class TableService {
         const byArea = new Map<number, any[]>();
         const unassignedTables: any[] = [];
         for (const table of tables) {
-            const item = this.toBoardTable(table);
+            const bills = table.order_id ? this.getOrderFamilyBills(String(table.order_id)) : [];
+            const openBills = bills.filter(bill => bill.status === 'OPEN_CHECK' && bill.payment_status === 'UNPAID');
+            const item = this.toBoardTable({
+                ...table,
+                family_bills: bills,
+                family_total_amount: openBills.reduce((sum, bill) => sum + Number(bill.total_amount || 0), 0),
+                family_payment_status: openBills.length > 0 ? 'UNPAID' : table.payment_status,
+                family_order_status: openBills.length > 0 ? 'OPEN_CHECK' : table.order_status
+            });
             if (table.area_id) {
                 const list = byArea.get(table.area_id) || [];
                 list.push(item);
@@ -232,13 +240,35 @@ export class TableService {
             });
             return this.getTableSession(sessionId);
         });
-        return txn();
+        try {
+            return txn();
+        } catch (error: any) {
+            // Partial unique index uq_table_sessions_open_table: a concurrent
+            // open won the race after our check read. Report the business rule.
+            if (String(error?.message || '').includes('uq_table_sessions_open_table')) {
+                throw new Error('توجد جلسة مفتوحة مسبقاً على هذه الطاولة.');
+            }
+            throw error;
+        }
     }
 
     closeSession(sessionId: string, userId?: number | null, notes?: string | null) {
         const txn = this.db.transaction(() => {
             const session = this.getOpenSession(sessionId);
             if (!session) throw new Error('جلسة الطاولة غير موجودة أو مغلقة.');
+
+            // Never free a table while its check is unpaid: settle it first, or
+            // void it through the authorized (audited, reasoned) void flow.
+            if (session.order_id) {
+                const unpaidBills = this.getOrderFamilyBills(String(session.order_id))
+                    .filter(order => order.payment_status === 'UNPAID' && order.status === 'OPEN_CHECK');
+                if (unpaidBills.length > 0) {
+                    const total = unpaidBills.reduce((sum, order) => sum + Number(order.total_amount || 0), 0);
+                    throw new Error(
+                        `لا يمكن إغلاق الطاولة: يوجد ${unpaidBills.length} حساب غير مدفوع بإجمالي ${total}. حصّل الحساب أولاً أو اعتمد إلغاءً مصرحًا به.`
+                    );
+                }
+            }
 
             this.db.prepare(`
                 UPDATE table_sessions
@@ -297,6 +327,14 @@ export class TableService {
                 if (sessionId === targetId) continue;
                 const session = this.getOpenSession(sessionId);
                 if (!session) throw new Error('كل الجلسات المحددة يجب أن تكون مفتوحة.');
+                if (session.order_id && target.order_id && session.order_id !== target.order_id) {
+                    const sourceOrder = this.db.prepare(
+                        'SELECT merged_into_order_id FROM orders WHERE id = ?'
+                    ).get(session.order_id) as { merged_into_order_id?: string | null } | undefined;
+                    if (sourceOrder?.merged_into_order_id !== target.order_id) {
+                        throw new Error('ادمج فواتير الطاولات أولاً قبل دمج الجلسات، حتى لا يضيع حساب مفتوح.');
+                    }
+                }
                 this.db.prepare(`
                     UPDATE table_sessions
                     SET status = 'MERGED', closed_by = ?, closed_at = datetime('now'),
@@ -400,6 +438,24 @@ export class TableService {
         RealtimeService.emit('table.status.changed', { tableId, status });
     }
 
+    private getOrderFamilyBills(rootOrderId: string): any[] {
+        return this.db.prepare(`
+            WITH RECURSIVE order_family(id) AS (
+                SELECT id FROM orders WHERE id = ?
+                UNION ALL
+                SELECT child.id
+                FROM orders child
+                JOIN order_family parent ON child.split_from_order_id = parent.id
+            )
+            SELECT id, order_number, status, payment_status, total_amount,
+                   total_before_discount, discount_amount, service_charge,
+                   tips_amount, split_from_order_id, created_at
+            FROM orders
+            WHERE id IN (SELECT id FROM order_family)
+            ORDER BY created_at, id
+        `).all(rootOrderId) as any[];
+    }
+
     private recordEvent(sessionId: string, eventType: TableSessionEventType, input: {
         oldTableId?: number | null;
         newTableId?: number | null;
@@ -437,9 +493,10 @@ export class TableService {
                 opened_at: row.opened_at,
                 order_id: row.order_id,
                 order_number: row.order_number,
-                order_status: row.order_status,
-                payment_status: row.payment_status,
-                total_amount: row.total_amount
+                order_status: row.family_order_status ?? row.order_status,
+                payment_status: row.family_payment_status ?? row.payment_status,
+                total_amount: row.family_total_amount ?? row.total_amount,
+                bills: row.family_bills || []
             } : null
         };
     }

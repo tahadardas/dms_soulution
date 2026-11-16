@@ -18,6 +18,8 @@ export interface InventoryItem {
     unit_abbr?: string | null;
     is_active?: number;
     on_hand: number;
+    branch_id?: number | null;
+    branch_name?: string | null;
 }
 
 export interface InventoryMovement {

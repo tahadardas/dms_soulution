@@ -4,6 +4,8 @@ import { SettingsService } from './settingsService';
 import { AuditService } from './audit';
 import bcrypt from 'bcryptjs';
 import { PERMISSIONS } from '../config/permissions';
+import { PermissionService } from './permissionService';
+import { CashReconciliationService } from './cashReconciliationService';
 
 export class PolicyService {
     private db: DatabaseType;
@@ -60,10 +62,7 @@ export class PolicyService {
         }
 
         // Strictly enforce permissions
-        const rolePerms = this.db.prepare(
-            'SELECT permission_code FROM role_permissions WHERE role_id = ?'
-        ).all(manager.role_id) as { permission_code: string }[];
-        const permCodes = new Set(rolePerms.map(p => p.permission_code));
+        const permCodes = new Set(new PermissionService(this.db).getEffectivePermissions(manager.id, manager.role_id));
 
         // Manager must have either ALL_ACCESS, MANAGER_APPROVAL, or the specific required permission
         const hasApprovalAuthority =
@@ -123,10 +122,21 @@ export class PolicyService {
 
     // --- Session Policies ---
 
-    validateOpenSession(input: { userId: number, openingCash: number }) {
-        const existingSession = this.db.prepare("SELECT id FROM pos_sessions WHERE user_id = ? AND status = 'OPEN'").get(input.userId);
-        if (existingSession) {
-            throw new Error('لا يمكن فتح جلسة جديدة. توجد جلسة مفتوحة بالفعل لهذا المستخدم.');
+    validateOpenSession(input: { userId: number, openingCash: number, stationId?: string }) {
+        if (input.stationId) {
+            const existingStation = this.db.prepare(
+                "SELECT id FROM pos_sessions WHERE station_id = ? AND status = 'OPEN'"
+            ).get(input.stationId);
+            if (existingStation) {
+                throw new Error('توجد جلسة مفتوحة بالفعل لنقطة البيع / المحطة الحالية.');
+            }
+        } else {
+            const existingSession = this.db.prepare(
+                "SELECT id FROM pos_sessions WHERE user_id = ? AND status = 'OPEN'"
+            ).get(input.userId);
+            if (existingSession) {
+                throw new Error('لا يمكن فتح جلسة جديدة. توجد جلسة مفتوحة بالفعل لهذا المستخدم.');
+            }
         }
         if (input.openingCash < 0) {
             throw new Error('مبلغ الافتتاح يجب أن يكون أكبر من أو يساوي الصفر.');
@@ -134,53 +144,15 @@ export class PolicyService {
     }
 
     calculateExpectedCash(sessionId: string) {
-        const session = this.db.prepare('SELECT opening_cash FROM pos_sessions WHERE id = ?').get(sessionId) as { opening_cash: number } | undefined;
-        if (!session) throw new Error('Session not found');
+        return new CashReconciliationService(this.db).getSession(sessionId).expectedCash;
+    }
 
-        // Cash sales
-        const cashPayments = this.db.prepare(`
-            SELECT SUM(amount) as total
-            FROM payments p
-            LEFT JOIN orders o ON o.id = p.order_id
-            WHERE COALESCE(p.session_id, o.session_id) = ?
-              AND p.method = 'CASH'
-              AND p.status = 'COMPLETED'
-        `).get(sessionId) as { total: number };
-
-        // Delivery Cash Collections are essentially included in the cashPayments query if they were made in this session and method is CASH
-
-        // Cash refunds
-        const cashRefunds = this.db.prepare(`
-            SELECT SUM(p.amount) as total
-            FROM payments p
-            LEFT JOIN orders o ON o.id = p.order_id
-            WHERE COALESCE(p.session_id, o.session_id) = ?
-              AND p.method = 'CASH'
-              AND p.status = 'REFUNDED'
-        `).get(sessionId) as { total: number };
-
-        const cashIn = this.db.prepare(`
-            SELECT SUM(amount) as total
-            FROM cash_movements
-            WHERE session_id = ?
-              AND type = 'CASH_IN'
-              AND status = 'COMPLETED'
-        `).get(sessionId) as { total: number };
-
-        const cashOut = this.db.prepare(`
-            SELECT SUM(amount) as total
-            FROM cash_movements
-            WHERE session_id = ?
-              AND type = 'CASH_OUT'
-              AND status = 'COMPLETED'
-        `).get(sessionId) as { total: number };
-
-        const expectedCash = session.opening_cash
-            + (cashPayments?.total || 0)
-            + (cashIn?.total || 0)
-            - (cashRefunds?.total || 0)
-            - (cashOut?.total || 0);
-        return expectedCash;
+    private isAdministrator(userId?: number): boolean {
+        if (!userId) return false;
+        const user = this.db.prepare('SELECT id, role_id, is_active FROM users WHERE id = ?').get(userId) as any;
+        if (!user || Number(user.is_active ?? 1) === 0) return false;
+        // Same administrator test the rest of the system uses (PermissionService, RBAC).
+        return user.role_id === 'admin';
     }
 
     async validateCloseSession(input: { sessionId: string, actualCash: number, pendingDeliveryCount: number, managerUsername?: string, managerPassword?: string, reason?: string, userId: number }) {
@@ -200,7 +172,12 @@ export class PolicyService {
             throw new Error('يجب إدخال سبب لفرق الصندوق.');
         }
 
-        if (settings.cashDifferenceRequiresManager) {
+        // An administrator (ALL_ACCESS) is their own approver: no second manager,
+        // even when they are the user closing the shift or the shift is someone else's.
+        const adminApprover = this.isAdministrator(input.userId);
+        if (adminApprover) closeApprovedBy = input.userId;
+
+        if (!adminApprover && settings.cashDifferenceRequiresManager) {
             const managerThreshold = Number(settings.managerRequiredCashDifferenceAmount ?? settings.cashDifferenceToleranceAmount ?? 0);
             if (absCashDifference >= managerThreshold && managerThreshold > 0) {
                 if (!input.managerUsername) {
@@ -212,7 +189,7 @@ export class PolicyService {
         }
 
         // Pending deliveries check
-        if (input.pendingDeliveryCount > 0) {
+        if (input.pendingDeliveryCount > 0 && !adminApprover) {
             if (!settings.allowCloseSessionWithPendingDelivery) {
                 if (!settings.pendingDeliveryCloseRequiresManager) {
                     throw new Error('لا يمكن إغلاق الجلسة، توجد طلبات توصيل معلقة غير محصلة.');
@@ -257,8 +234,8 @@ export class PolicyService {
         const order = this.db.prepare("SELECT payment_status, order_type, status, total_amount FROM orders WHERE id = ?").get(input.orderId) as any;
         if (!order) throw new Error('الطلب غير موجود.');
         
-        if (order.order_type !== 'DELIVERY') {
-            throw new Error('هذا الطلب ليس طلب توصيل.');
+        if (!['DELIVERY', 'PHONE_PICKUP'].includes(order.order_type)) {
+            throw new Error('هذا الطلب ليس طلباً معلقاً قابلاً للتحصيل.');
         }
         if (order.status === 'VOID' || order.status === 'RETURNED') {
             throw new Error('لا يمكن تحصيل طلب ملغى أو مرتجع.');
@@ -267,7 +244,7 @@ export class PolicyService {
             throw new Error('هذا الطلب تم تحصيله مسبقاً.');
         }
         if (order.status !== 'PENDING_DELIVERY' || order.payment_status !== 'UNPAID') {
-            throw new Error('لا يمكن تحصيل طلب ديلفري غير معلق.');
+            throw new Error('لا يمكن تحصيل طلب غير معلق.');
         }
 
         const paid = this.db.prepare(`
@@ -390,6 +367,15 @@ export class PolicyService {
         if (invSettings.allowNegativeStock) return;
 
         for (const item of items) {
+            const product = this.db.prepare('SELECT name, type FROM products WHERE id = ?')
+                .get(item.productId) as { name: string; type: string } | undefined;
+            if (!product) {
+                throw new Error(`الصنف رقم ${item.productId} غير موجود.`);
+            }
+            if (String(product.type).toUpperCase() === 'SERVICE') {
+                continue;
+            }
+
             const recipe = this.db.prepare('SELECT 1 FROM recipes WHERE product_id = ? LIMIT 1').get(item.productId);
             if (recipe) {
                 continue;
@@ -402,8 +388,7 @@ export class PolicyService {
                     .get(item.productId) as { quantity: number } | undefined;
 
             if (!stock || stock.quantity < item.quantity) {
-                const prod = this.db.prepare('SELECT name FROM products WHERE id = ?').get(item.productId) as { name: string };
-                throw new Error(`الرصيد غير كافٍ للمنتج "${prod?.name || item.productId}". الكمية المتوفرة: ${stock?.quantity || 0}`);
+                throw new Error(`الرصيد غير كافٍ للمنتج "${product.name}". الكمية المتوفرة: ${stock?.quantity || 0}`);
             }
         }
     }

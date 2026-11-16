@@ -1,0 +1,201 @@
+.supplier-statement-page {
+    display: grid;
+    gap: 1.25rem;
+}
+
+.supplier-statement-page__actions,
+.supplier-statement-page__filters,
+.supplier-statement-page__table-title {
+    display: flex;
+    align-items: end;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+
+.supplier-statement-page__filters .dms-input-wrapper {
+    min-width: 210px;
+}
+
+.supplier-statement-page__summary {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1rem;
+}
+
+.supplier-statement-page__summary strong {
+    font-size: 1.35rem;
+}
+
+.supplier-statement-page__balance-card {
+    border-color: #86efac;
+    background: linear-gradient(135deg, #f0fdf4, #ffffff);
+}
+
+.supplier-statement-page__table-title {
+    justify-content: space-between;
+    width: 100%;
+    color: #64748b;
+    font-size: 0.875rem;
+}
+
+.supplier-statement-page__table-wrap {
+    overflow-x: auto;
+}
+
+.supplier-statement-page__table {
+    width: 100%;
+    min-width: 960px;
+    border-collapse: collapse;
+}
+
+.supplier-statement-page__table th,
+.supplier-statement-page__table td {
+    padding: 0.8rem;
+    text-align: start;
+    border-bottom: 1px solid #e2e8f0;
+    vertical-align: top;
+}
+
+.supplier-statement-page__table th {
+    color: #64748b;
+    font-size: 0.78rem;
+    background: #f8fafc;
+}
+
+.supplier-statement-page__table td small {
+    display: block;
+    margin-top: 0.25rem;
+    color: #64748b;
+}
+
+.supplier-statement-page__clickable {
+    cursor: pointer;
+}
+
+.supplier-statement-page__clickable:hover {
+    background: #f8fafc;
+}
+
+.supplier-statement-page__increase {
+    color: #b45309;
+}
+
+.supplier-statement-page__decrease {
+    color: #15803d;
+}
+
+.supplier-statement-page__invoice-details > td {
+    padding: 0 0.8rem 0.9rem 0.8rem;
+    background: #f8fafc;
+}
+
+.supplier-statement-page__invoice-details > td > div {
+    padding: 0.7rem;
+    border: 1px solid #cbd5e1;
+    border-radius: 0.65rem;
+    background: #ffffff;
+}
+
+.supplier-statement-page__invoice-details > td > div > span {
+    display: block;
+    margin-bottom: 0.5rem;
+    color: #334155;
+    font-size: 0.78rem;
+    font-weight: 700;
+}
+
+.supplier-statement-page__invoice-details table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.supplier-statement-page__invoice-details table th,
+.supplier-statement-page__invoice-details table td {
+    padding: 0.45rem 0.6rem;
+    border: 1px solid #e2e8f0;
+    background: #ffffff;
+}
+
+.supplier-statement-page__invoice-details table th {
+    color: #475569;
+    background: #f1f5f9;
+}
+
+.supplier-statement-page__empty {
+    padding: 3rem 1rem;
+    text-align: center;
+    color: #64748b;
+}
+
+@media (max-width: 1050px) {
+    .supplier-statement-page__summary {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .supplier-statement-page__table-wrap { overflow-x: visible; }
+    .supplier-statement-page__table { min-width: 0; }
+    .supplier-statement-page__table > thead { display: none; }
+    .supplier-statement-page__table,
+    .supplier-statement-page__table > tbody,
+    .supplier-statement-page__table > tbody > tr,
+    .supplier-statement-page__table > tbody > tr > td { display: block; width: 100%; }
+
+    .supplier-statement-page__table > tbody > tr:not(.supplier-statement-page__invoice-details) {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.75rem 1rem;
+        margin-bottom: 0.75rem;
+        padding: 1rem;
+        border: 1px solid var(--border-default);
+        border-radius: var(--radius-lg);
+        background: var(--bg-primary);
+    }
+
+    .supplier-statement-page__table > tbody > tr:not(.supplier-statement-page__invoice-details) > td {
+        min-width: 0;
+        padding: 0;
+        border: 0;
+        overflow-wrap: anywhere;
+    }
+
+    .supplier-statement-page__table > tbody > tr:not(.supplier-statement-page__invoice-details) > td::before,
+    .supplier-statement-page__invoice-details tbody td::before {
+        content: attr(data-label);
+        display: block;
+        margin-bottom: 0.3rem;
+        color: var(--text-muted);
+        font-size: var(--text-sm);
+        font-weight: 700;
+    }
+
+    .supplier-statement-page__invoice-details > td { padding: 0 0 1rem; border: 0; }
+    .supplier-statement-page__invoice-details table thead { display: none; }
+    .supplier-statement-page__invoice-details table,
+    .supplier-statement-page__invoice-details table tbody,
+    .supplier-statement-page__invoice-details table tr,
+    .supplier-statement-page__invoice-details table td { display: block; width: 100%; }
+
+    .supplier-statement-page__invoice-details table tr {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.5rem 1rem;
+        padding: 0.75rem;
+        border-bottom: 1px solid var(--border-default);
+    }
+
+    .supplier-statement-page__invoice-details table td {
+        min-width: 0;
+        padding: 0;
+        border: 0;
+        overflow-wrap: anywhere;
+    }
+}
+
+@media (max-width: 620px) {
+    .supplier-statement-page__summary {
+        grid-template-columns: 1fr;
+    }
+
+    .supplier-statement-page__table > tbody > tr:not(.supplier-statement-page__invoice-details),
+    .supplier-statement-page__invoice-details table tr { grid-template-columns: 1fr; }
+}

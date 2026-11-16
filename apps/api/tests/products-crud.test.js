@@ -34,10 +34,28 @@ test('products CRUD with categories, units, and recipes', () => {
         sku: 'BRG-001',
         type: 'FINISHED_GOOD',
         price: 8.5,
+        min_stock_level: 0,
         category_id: category.id,
         unit_id: unit.id,
         is_active: 1
     }, admin.id);
+
+    assert.match(ingredient.sku, /^PRD-\d{6,}$/);
+    assert.match(product.sku, /^PRD-\d{6,}$/);
+    assert.notEqual(product.sku, ingredient.sku);
+    assert.notEqual(product.sku, 'BRG-001');
+    assert.equal(inventoryService.getProductById(Number(product.id)).min_stock_level, 0);
+
+    assert.throws(() => inventoryService.createProduct({
+        name: '   ',
+        type: 'SERVICE',
+        price: 1
+    }, admin.id), /name is required/i);
+    assert.throws(() => inventoryService.createProduct({
+        name: 'Invalid Price',
+        type: 'SERVICE',
+        price: -1
+    }, admin.id), /price must be zero or greater/i);
 
     inventoryService.replaceRecipe(Number(product.id), [{
         ingredient_id: Number(ingredient.id),
@@ -53,10 +71,12 @@ test('products CRUD with categories, units, and recipes', () => {
 
     const updated = inventoryService.updateProduct(Number(product.id), {
         name: 'Burger Deluxe',
+        sku: 'MANUAL-CHANGE',
         price: 9.25,
         is_active: false
     }, admin.id);
     assert.equal(updated.name, 'Burger Deluxe');
+    assert.equal(updated.sku, product.sku);
     assert.equal(updated.is_active, 0);
 
     const list = inventoryService.getProducts({

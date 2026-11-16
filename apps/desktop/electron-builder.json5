@@ -2,7 +2,8 @@
   "$schema": "https://raw.githubusercontent.com/electron-userland/electron-builder/master/packages/app-builder-lib/scheme.json",
   "appId": "com.dms.soulution.pos",
   "productName": "DMS SOULUTION POS",
-  "electronVersion": "40.9.3",
+  "artifactName": "DMS-SOULUTION-POS-Update-${version}.${ext}",
+  "electronVersion": "41.10.3",
   "npmRebuild": true,
   "asar": true,
   "asarUnpack": [
@@ -34,11 +35,28 @@
     {
       "from": "../../docs",
       "to": "docs"
+    },
+    {
+      "from": "scripts/configure-lan-host.ps1",
+      "to": "runtime-scripts/configure-lan-host.ps1"
+    },
+    {
+      "from": "scripts/start-dms-host.ps1",
+      "to": "runtime-scripts/start-dms-host.ps1"
+    },
+    {
+      "from": "scripts/host-bootstrap.cjs",
+      "to": "runtime-scripts/host-bootstrap.cjs"
+    },
+    {
+      "from": "resources/pos-print-engine/WinRawPrint.ps1",
+      "to": "pos-print-engine/WinRawPrint.ps1"
     }
   ],
   "win": {
     "target": "nsis",
-    "icon": "build/icon.png"
+    "icon": "build/icon.png",
+    "verifyUpdateCodeSignature": true
   },
   "nsis": {
     "oneClick": false,
@@ -46,6 +64,9 @@
     "createDesktopShortcut": true,
     "createStartMenuShortcut": true,
     "shortcutName": "DMS SOULUTION",
-    "perMachine": true
+    "perMachine": true,
+    "allowElevation": true,
+    "runAfterFinish": true,
+    "deleteAppDataOnUninstall": false
   }
 }

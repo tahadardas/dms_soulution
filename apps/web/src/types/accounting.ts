@@ -7,4 +7,6 @@ export interface Account {
     is_system?: number;
     is_active?: number;
     is_control?: number;
+    children_count?: number;
+    current_balance?: number;
 }

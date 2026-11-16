@@ -10,6 +10,7 @@ export const AccountSchema = z.object({
     type: AccountTypeEnum,
     parent_id: z.number().nullable().optional(),
     is_system: z.boolean().default(false),
+    children_count: z.number().optional(),
 });
 
 export type Account = z.infer<typeof AccountSchema>;
@@ -43,7 +44,8 @@ export const JournalEntrySchema = z.object({
         'SYSTEM',
         'REVERSAL',
         'SUPPLIER_PAYMENT',
-        'CUSTOMER_RECEIPT'
+        'CUSTOMER_RECEIPT',
+        'OPENING_BALANCE'
     ]),
     source_id: z.string().optional(),
     lines: z.array(JournalLineSchema),

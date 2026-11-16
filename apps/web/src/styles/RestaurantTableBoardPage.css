@@ -15,7 +15,7 @@
 .table-board-tile {
   border: 1px solid var(--border-default);
   border-radius: 8px;
-  min-height: 150px;
+  min-height: 178px;
   padding: 12px;
   display: flex;
   flex-direction: column;
@@ -62,10 +62,210 @@
 
 .table-board-tile__order {
   margin: 10px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.table-board-tile__bill-count {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary-color, #3b82f6) 14%, transparent);
+  color: var(--primary-color, #2563eb);
+  font-size: 0.75rem;
+  font-weight: 800;
+}
+
+.table-board-tile__balance {
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, #dc2626 9%, var(--bg-surface));
+  color: var(--text-main);
+  font-size: 0.86rem;
 }
 
 .table-board-tile__actions {
   display: flex;
-  justify-content: flex-end;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 6px;
   min-height: 32px;
+}
+
+.table-board-operation-modal {
+  max-height: min(70vh, 680px);
+  overflow-y: auto;
+}
+
+.table-board-split-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(250px, 0.8fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.table-board-operation-panel {
+  min-width: 0;
+  display: grid;
+  gap: 14px;
+}
+
+.table-board-operation-panel--summary {
+  position: sticky;
+  top: 0;
+  padding: 16px;
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+  background: var(--bg-surface);
+}
+
+.table-board-operation-panel--summary h4 {
+  margin: 0;
+  color: var(--text-main);
+}
+
+.table-board-line-list {
+  display: grid;
+  gap: 8px;
+}
+
+.table-board-line-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(120px, 160px);
+  gap: 12px;
+  align-items: end;
+  padding: 12px;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  background: var(--bg-surface);
+}
+
+.table-board-line-row__description {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.table-board-line-row__description strong {
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.table-board-line-row__description span,
+.table-board-line-row__description small {
+  color: var(--text-secondary);
+}
+
+.table-board-totals {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.table-board-totals > div,
+.table-board-operation-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 16px;
+  align-items: center;
+}
+
+.table-board-totals > div {
+  padding-block: 7px;
+  border-bottom: 1px solid var(--border-default);
+}
+
+.table-board-totals dt,
+.table-board-totals dd {
+  margin: 0;
+}
+
+.table-board-totals dt,
+.table-board-operation-summary span {
+  color: var(--text-secondary);
+}
+
+.table-board-totals dd,
+.table-board-operation-summary strong {
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+}
+
+.table-board-operation-summary {
+  margin-block: 14px;
+  padding: 14px;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  background: var(--bg-subtle, var(--bg-surface));
+}
+
+.table-board-operation-summary--merge strong:last-of-type {
+  color: var(--primary-color, #2563eb);
+  font-size: 1.05rem;
+}
+
+.table-board-operation-warning {
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, #d97706 45%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, #d97706 10%, var(--bg-surface));
+  color: #b45309;
+  font-size: 0.85rem;
+}
+
+.table-board-merge-list {
+  display: grid;
+  gap: 8px;
+}
+
+.table-board-merge-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 14px;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  cursor: pointer;
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+
+.table-board-merge-option.is-selected {
+  border-color: var(--primary-color, #3b82f6);
+  background: color-mix(in srgb, var(--primary-color, #3b82f6) 9%, var(--bg-surface));
+}
+
+.table-board-merge-option span {
+  display: grid;
+  gap: 3px;
+}
+
+.table-board-merge-option strong {
+  color: var(--text-main);
+}
+
+.table-board-merge-option small {
+  color: var(--text-secondary);
+}
+
+@media (max-width: 900px) {
+  .table-board-split-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .table-board-operation-panel--summary {
+    position: static;
+  }
+}
+
+@media (max-width: 560px) {
+  .table-board-line-row {
+    grid-template-columns: 1fr;
+  }
+
+  .table-board-grid {
+    grid-template-columns: 1fr;
+  }
 }

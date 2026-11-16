@@ -12,6 +12,17 @@ export interface Printer {
     windows_printer_name?: string;
     device_id?: string;
     paper_width?: number;
+    printable_width_mm?: number;
+    margin_top_mm?: number;
+    margin_bottom_mm?: number;
+    cut_margin_mm?: number;
+    max_page_height_mm?: number;
+    receipt_template_id?: number | null;
+    kot_template_id?: number | null;
+    report_template_id?: number | null;
+    receipt_template_name?: string | null;
+    kot_template_name?: string | null;
+    report_template_name?: string | null;
 }
 
 export interface PrinterRoute {
@@ -32,8 +43,21 @@ export interface PrintTemplate {
     name: string;
     type: string;
     content: string;
+    restaurant_name?: string | null;
+    receipt_header?: string | null;
+    receipt_phone?: string | null;
+    receipt_address?: string | null;
+    receipt_footer?: string | null;
+    system_key?: string | null;
+    paper_width?: 58 | 80 | null;
+    show_phone?: number | boolean;
+    show_address?: number | boolean;
+    show_zero_tax?: number | boolean;
+    show_zero_service?: number | boolean;
     is_default?: number | boolean;
     is_active?: number | boolean;
+    created_at?: string | null;
+    updated_at?: string | null;
 }
 
 export interface PrintJob {
@@ -50,6 +74,7 @@ export interface PrintJob {
     device_id?: string | null;
     locked_by?: string | null;
     locked_at?: string | null;
+    spooler_accepted_at?: string | null;
     processed_at?: string | null;
     retries?: number | null;
     last_error?: string | null;

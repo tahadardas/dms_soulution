@@ -51,13 +51,13 @@
 
 /* Variants */
 .dms-btn--primary {
-    background-color: var(--color-primary);
+    background-color: color-mix(in srgb, var(--color-primary) 80%, #000);
     color: var(--color-primary-foreground);
     border: 1px solid rgba(255, 255, 255, 0.1);
 }
 
 .dms-btn--primary:hover:not(:disabled) {
-    background-color: var(--color-primary-hover);
+    background-color: color-mix(in srgb, var(--color-primary) 70%, #000);
     transform: translateY(-1px);
     box-shadow: var(--shadow-md);
 }

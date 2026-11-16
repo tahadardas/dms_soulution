@@ -9,11 +9,14 @@ import { tableExists } from './introspect';
 
 const requiredTables = [
     'schema_migrations',
+    'application_releases',
     'branches',
     'users',
     'roles',
     'permissions',
     'role_permissions',
+    'user_permission_overrides',
+    'system_onboarding',
     'accounts',
     'journal_entries',
     'journal_lines',
@@ -28,6 +31,7 @@ const requiredTables = [
     'pos_sessions',
     'orders',
     'order_lines',
+    'order_line_addons',
     'order_notes',
     'payments',
     'cash_movements',
@@ -36,6 +40,7 @@ const requiredTables = [
     'printers',
     'printer_routes',
     'print_jobs',
+    'print_job_attempts',
     'print_templates',
     'workstations',
     'manager_approvals',
@@ -47,9 +52,13 @@ const requiredTables = [
     'suppliers',
     'purchase_invoices',
     'purchase_invoice_lines',
+    'pos_addons',
+    'pos_addon_products',
     'sales_invoices',
     'sales_invoice_lines',
-    'delivery_couriers'
+    'delivery_couriers',
+    'stocktakes',
+    'stocktake_lines'
 ];
 
 function getExpectedMigrationVersions(): string[] {

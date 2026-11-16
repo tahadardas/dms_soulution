@@ -9,6 +9,44 @@ import { auditAction } from '../middleware/audit';
 import { AuditService } from '../services/audit';
 import { PERMISSIONS } from '../config/permissions';
 import { parseBody } from './validation';
+import { MergePOSOrdersBodySchema, SplitPOSOrderBodySchema } from '@dms/shared';
+import { PermissionService } from '../services/permissionService';
+import { AppError, sendAppError } from '../errors/errorContract';
+
+const CLOSE_SESSION_ERROR_CODES: Array<[RegExp, string]> = [
+    [/فرق الصندوق|سبب لفرق/, 'CASH_DIFFERENCE_REASON_REQUIRED'],
+    [/يوجد فرق صندوق/, 'CASH_DIFFERENCE_MANAGER_REQUIRED'],
+    [/توصيل معلقة غير محصلة/, 'PENDING_DELIVERY_BLOCKS_CLOSE'],
+    [/طلبات توصيل معلقة/, 'PENDING_DELIVERY_MANAGER_REQUIRED'],
+    [/Manager approval is required/i, 'MANAGER_APPROVAL_REQUIRED'],
+    [/بيانات المدير غير صحيحة/, 'MANAGER_CREDENTIALS_INVALID'],
+    [/الموافقة على عمليته الخاصة/, 'MANAGER_SELF_APPROVAL'],
+    [/لا يملك صلاحية الموافقة/, 'MANAGER_NOT_AUTHORIZED'],
+    [/المبلغ الفعلي/, 'CASH_AMOUNT_INVALID'],
+    [/already closed|not found or already/i, 'SESSION_ALREADY_CLOSED']
+];
+
+const OPEN_SESSION_ERROR_CODES: Array<[RegExp, string]> = [
+    [/جلسة مفتوحة بالفعل/, 'SESSION_ALREADY_OPEN'],
+    [/يجب تحديد فرع/, 'USER_BRANCH_REQUIRED'],
+    [/فرع آخر/, 'USER_BRANCH_MISMATCH'],
+    [/غير موجود أو غير نشط/, 'USER_INACTIVE'],
+    [/مبلغ الافتتاح/, 'OPENING_CASH_INVALID']
+];
+
+export const classifyOpenSessionError = (message: string): string | null => {
+    for (const [pattern, code] of OPEN_SESSION_ERROR_CODES) {
+        if (pattern.test(message)) return code;
+    }
+    return null;
+};
+
+export const classifyCloseSessionError = (message: string): string | null => {
+    for (const [pattern, code] of CLOSE_SESSION_ERROR_CODES) {
+        if (pattern.test(message)) return code;
+    }
+    return null;
+};
 
 const idSchema = z.union([z.string().min(1), z.coerce.number()]);
 const optionalNumberSchema = z.preprocess(
@@ -69,24 +107,15 @@ const DeliveryCollectionBodySchema = z.object({
     sessionId: optionalTextSchema
 }).strict();
 
+const ReorderPOSProductBodySchema = z.object({
+    productId: z.coerce.number().int().positive(),
+    targetProductId: z.coerce.number().int().positive()
+}).strict();
+
 const ManagerActionBodySchema = z.object({
     reason: optionalTextSchema,
     managerUsername: optionalTextSchema,
     managerPassword: optionalTextSchema
-}).strict();
-
-const SplitOrderBodySchema = z.object({
-    lines: z.array(z.object({
-        orderLineId: z.coerce.number().int().positive(),
-        quantity: z.coerce.number().positive()
-    }).strict()).min(1),
-    reason: optionalTextSchema
-}).strict();
-
-const MergeOrdersBodySchema = z.object({
-    targetOrderId: z.string().min(1),
-    sourceOrderIds: z.array(z.string().min(1)).min(1),
-    reason: optionalTextSchema
 }).strict();
 
 const TransferOrderTableBodySchema = z.object({
@@ -100,7 +129,9 @@ const LineNoteBodySchema = z.object({
 
 const PrintOrderBodySchema = z.object({
     types: z.array(z.enum(['RECEIPT', 'KOT'])).optional(),
-    processNow: z.coerce.boolean().optional()
+    processNow: z.coerce.boolean().optional(),
+    workstationKey: z.string().trim().min(1).max(200).optional(),
+    onlyLineIds: z.array(z.coerce.number().int().positive()).max(50).optional()
 }).strict();
 
 export async function posRoutes(fastify: FastifyInstance) {
@@ -128,7 +159,11 @@ export async function posRoutes(fastify: FastifyInstance) {
             reply.status(400).send({ error: 'Opening cash must be a number.' });
             return;
         }
-        const branchId = body.branchId ?? (request as any).user?.branchId ?? null;
+        const authenticatedRole = String((request as any).user?.role || '');
+        const authenticatedBranchId = (request as any).user?.branchId ?? null;
+        const branchId = authenticatedRole === 'admin'
+            ? (body.branchId ?? authenticatedBranchId)
+            : authenticatedBranchId;
         try {
             const result = service.openSession({
                 userId,
@@ -144,6 +179,8 @@ export async function posRoutes(fastify: FastifyInstance) {
             });
             return result;
         } catch (err: any) {
+            const code = classifyOpenSessionError(String(err?.message || ''));
+            if (code) return sendAppError(reply, new AppError(code, 400));
             reply.status(400).send({ error: err.message });
         }
     });
@@ -157,7 +194,8 @@ export async function posRoutes(fastify: FastifyInstance) {
             return;
         }
         const stationId = (request.query as any).stationId;
-        const session = service.getActiveSession(userId, stationId);
+        const strictStation = (request.query as any).strictStation === 'true' || Boolean(stationId);
+        const session = service.getActiveSession(userId, stationId, strictStation);
         return session || null;
     });
 
@@ -178,6 +216,10 @@ export async function posRoutes(fastify: FastifyInstance) {
                 userId
             });
         } catch (err: any) {
+            // The generic error contract strips free-text messages, which hid the real
+            // reason a shift could not be closed. Map the known business rules to codes.
+            const code = classifyCloseSessionError(String(err?.message || ''));
+            if (code) return sendAppError(reply, new AppError(code, 400));
             reply.status(400).send({ error: err.message });
         }
     });
@@ -191,6 +233,15 @@ export async function posRoutes(fastify: FastifyInstance) {
         if (!userId) {
             reply.status(401).send({ message: 'غير مصرح بتنفيذ العملية.' });
             return;
+        }
+        if (body.printNow === true) {
+            const userRole = String(request.user?.role || '');
+            const canPrint = new PermissionService(getDB())
+                .hasPermission(userId, userRole, PERMISSIONS.POS_ORDER_PRINT);
+            if (!canPrint) {
+                reply.status(403).send({ message: 'لا تملك صلاحية طباعة الطلبات.' });
+                return;
+            }
         }
         try {
             const result = await service.submitOrder({
@@ -209,11 +260,101 @@ export async function posRoutes(fastify: FastifyInstance) {
         }
     });
 
+    const AddItemsBodySchema = z.object({
+        items: z.array(z.object({
+            productId: z.coerce.number().int().positive(),
+            quantity: z.coerce.number().positive(),
+            note: z.string().max(500).optional().nullable(),
+            addons: z.array(z.object({
+                addonId: z.coerce.number().int().positive(),
+                quantity: z.coerce.number().positive()
+            }).strict()).max(20).optional()
+        }).strict()).min(1).max(50),
+        clientOperationUuid: z.string().uuid().optional()
+    }).strict();
+
+    fastify.post('/pos/orders/:orderId/add-items', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SALE), auditAction('POS.AddItems')]
+    }, async (request, reply) => {
+        const { orderId } = request.params as { orderId: string };
+        const body = parseBody(AddItemsBodySchema, request.body, reply);
+        if (!body) return;
+        const userId = (request as any).user?.userId;
+        if (!userId) {
+            reply.status(401).send({ message: 'غير مصرح بتنفيذ العملية.' });
+            return;
+        }
+        try {
+            return service.addItemsToCheck(orderId, body.items as any, userId, {
+                clientOperationUuid: body.clientOperationUuid
+            });
+        } catch (err: any) {
+            reply.status(400).send({ error: err.message });
+        }
+    });
+
+    const EditOrderBodySchema = z.object({
+        items: AddItemsBodySchema.shape.items,
+        printNow: z.boolean().optional()
+    }).strict();
+
+    // Corrects an order's items; allowed only during the first 20 minutes after creation.
+    fastify.post('/pos/orders/:orderId/edit', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SALE), auditAction('POS.EditOrder')]
+    }, async (request, reply) => {
+        const { orderId } = request.params as { orderId: string };
+        const body = parseBody(EditOrderBodySchema, request.body, reply);
+        if (!body) return;
+        const userId = (request as any).user?.userId;
+        if (!userId) {
+            reply.status(401).send({ message: 'غير مصرح بتنفيذ العملية.' });
+            return;
+        }
+        try {
+            return service.editOrder(orderId, { items: body.items as any, printNow: body.printNow }, userId);
+        } catch (err: any) {
+            reply.status(400).send({ error: err.message });
+        }
+    });
+
+    const SettleBodySchema = z.object({
+        paymentMethod: z.enum(['CASH', 'CARD', 'TRANSFER', 'CREDIT']),
+        amount: z.coerce.number().positive().optional(),
+        sessionId: z.string().min(1).optional(),
+        customerId: z.coerce.number().int().positive().optional(),
+        notes: optionalTextSchema
+    }).strict();
+
+    fastify.post('/pos/orders/:orderId/settle', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SALE), auditAction('POS.SettleOrder')]
+    }, async (request, reply) => {
+        const { orderId } = request.params as { orderId: string };
+        const body = parseBody(SettleBodySchema, request.body, reply);
+        if (!body) return;
+        const userId = (request as any).user?.userId;
+        if (!userId) {
+            reply.status(401).send({ message: 'غير مصرح بتنفيذ العملية.' });
+            return;
+        }
+        try {
+            return await service.settleTableCheck({
+                orderId,
+                paymentMethod: body.paymentMethod,
+                amount: body.amount,
+                sessionId: body.sessionId,
+                customerId: body.customerId,
+                notes: body.notes
+            }, userId);
+        } catch (err: any) {
+            reply.status(400).send({ error: err.message });
+        }
+    });
+
     fastify.post('/pos/orders/:orderId/split', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_ORDER_SPLIT), auditAction('POS.SplitOrder')]
     }, async (request, reply) => {
         const { orderId } = request.params as { orderId: string };
-        const body = parseBody(SplitOrderBodySchema, request.body, reply);
+        const body = parseBody(SplitPOSOrderBodySchema, request.body, reply);
         if (!body) return;
         const userId = (request as any).user?.userId;
         if (!userId) return reply.status(401).send({ error: 'غير مصرح بتنفيذ العملية.' });
@@ -227,7 +368,7 @@ export async function posRoutes(fastify: FastifyInstance) {
     fastify.post('/pos/orders/merge', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_ORDER_MERGE), auditAction('POS.MergeOrders')]
     }, async (request, reply) => {
-        const body = parseBody(MergeOrdersBodySchema, request.body, reply);
+        const body = parseBody(MergePOSOrdersBodySchema, request.body, reply);
         if (!body) return;
         const userId = (request as any).user?.userId;
         if (!userId) return reply.status(401).send({ error: 'غير مصرح بتنفيذ العملية.' });
@@ -349,6 +490,24 @@ export async function posRoutes(fastify: FastifyInstance) {
         return service.getProducts(query.search || query.q || '', page, pageSize, categoryId);
     });
 
+    fastify.get('/pos/categories', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SALE)]
+    }, async () => {
+        return { items: service.getCategories() };
+    });
+
+    fastify.put('/pos/products/order', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.PRD_EDIT), auditAction('POS.ReorderProducts')]
+    }, async (request, reply) => {
+        const body = parseBody(ReorderPOSProductBodySchema, request.body, reply);
+        if (!body) return;
+        try {
+            return service.reorderProduct(body.productId, body.targetProductId, request.user?.userId);
+        } catch (error: any) {
+            return reply.code(400).send({ error: error.message });
+        }
+    });
+
     fastify.get('/pos/orders/:orderId', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SALE)]
     }, async (request, reply) => {
@@ -357,6 +516,9 @@ export async function posRoutes(fastify: FastifyInstance) {
         if (!order) {
             reply.status(404).send({ error: 'Order not found' });
             return;
+        }
+        if (request.user?.role !== 'admin' && request.user?.branchId && Number(order.branch_id) !== Number(request.user.branchId)) {
+            return reply.status(404).send({ error: 'Order not found' });
         }
         return order;
     });
@@ -367,7 +529,8 @@ export async function posRoutes(fastify: FastifyInstance) {
         const query = request.query as any;
         const page = Number(query.page || 1);
         const pageSize = Number(query.pageSize || 20);
-        return service.listOrders(query.orderNumber, page, pageSize, query.sessionId);
+        const branchId = request.user?.role === 'admin' ? undefined : request.user?.branchId;
+        return service.listOrders(query.orderNumber, page, pageSize, query.sessionId, branchId);
     });
 
     fastify.patch('/pos/orders/:orderId/lines/:lineId/note', {
@@ -405,7 +568,7 @@ export async function posRoutes(fastify: FastifyInstance) {
     }, async (request, reply) => {
         const query = request.query as any;
         return service.listPendingDeliveryOrders({
-            branchId: query.branchId ? Number(query.branchId) : undefined,
+            branchId: (request as any).user?.branchId || (query.branchId ? Number(query.branchId) : undefined),
             sessionId: query.sessionId
         });
     });
@@ -492,10 +655,16 @@ export async function posRoutes(fastify: FastifyInstance) {
         }
 
         try {
-            const jobs = service.printOrder(orderId, types);
+            const jobs = service.printOrder(
+                orderId,
+                types,
+                body.workstationKey,
+                body.onlyLineIds?.length ? { onlyLineIds: body.onlyLineIds, additionMark: true } : undefined,
+                request.user?.userId
+            );
             const processResult = body.processNow ? await service.processPrintQueue() : undefined;
             const jobDetails = service.getPrintJobs(jobs.map(job => job.id));
-            const failedJobs = jobDetails.filter((job: any) => job.status === 'FAILED');
+            const failedJobs = jobDetails.filter((job: any) => job.status === 'FAILED' || Boolean(job.error_message));
             if (failedJobs.length > 0) {
                 reply.status(502).send({
                     success: false,

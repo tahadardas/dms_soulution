@@ -6,3 +6,25 @@
 @import './cart.css';
 @import './status.css';
 @import './modals.css';
+@import './addons.css';
+
+/* Touch-first readability: no operational POS label is rendered below 12px. */
+.pos-workspace .pos-products__cat-badge,
+.pos-workspace .pos-product-tile__badge,
+.pos-workspace .pos-actions__shortcut,
+.pos-workspace .pos-cart-item__modifiers,
+.pos-workspace .pos-cart-item__notes,
+.pos-workspace .pos-cart-item__addons small,
+.pos-workspace .pos-cart__submit-shortcut,
+.pos-workspace .pos-cart-item__unit-price,
+.pos-workspace .pos-cart-item__note-btn span,
+.pos-workspace .pos-line-note-modal__hint,
+.pos-workspace .pos-line-note-modal__loading,
+.pos-workspace .pos-status,
+.pos-workspace .pos-operation-field > small,
+.pos-workspace .pos-collect-summary span,
+.pos-workspace .pos-order-card__header span,
+.pos-workspace .pos-customer-selector__hint,
+.pos-workspace .pos-customer-selector__meta {
+  font-size: 12px;
+}

@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Card, CardContent, CardHeader, CardTitle, DateRangePicker, PageHeader, Select, StatusBadge, Table, Column } from '@dms/ui';
+import { Card, CardContent, CardHeader, CardTitle, DateRangePicker, DMSColumnDef, DMSDataTable, PageHeader, Select, StatusBadge } from '@dms/ui';
 import { BackButton } from '../components/BackButton';
-import { useApi } from '../hooks/useApi';
 import { Branch, InventoryMovement } from '../types/inventory';
 import { useTranslation } from 'react-i18next';
+import { toLocalDateInputValue } from '../utils/format';
+import { dmsQueryKeys } from '../query/queryKeys';
+import { useDmsQuery, useDmsQueryScope } from '../query/useDmsQuery';
 import '../styles/InventoryMovementsPage.css';
 
 const TYPE_OPTIONS = [
@@ -28,69 +30,67 @@ const toRangeIso = (value: string, end: boolean) => {
 };
 
 export const InventoryMovementsPage: React.FC = () => {
-    const api = useApi();
     const { t, i18n } = useTranslation();
-    const [movements, setMovements] = useState<InventoryMovement[]>([]);
-    const [branches, setBranches] = useState<Branch[]>([]);
+    const scope = useDmsQueryScope();
     const [typeFilter, setTypeFilter] = useState('');
     const [branchId, setBranchId] = useState('');
+    const [sorting, setSorting] = useState<Array<{ id: string; desc: boolean }>>([{ id: 'date', desc: true }]);
+    const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 25 });
     const [range, setRange] = useState(() => {
         const now = new Date();
         const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7);
         return {
-            startDate: start.toISOString().slice(0, 10),
-            endDate: now.toISOString().slice(0, 10)
+            startDate: toLocalDateInputValue(start),
+            endDate: toLocalDateInputValue(now)
         };
     });
-    const [isLoading, setIsLoading] = useState(true);
-    const [error, setError] = useState('');
-
-    const loadBranches = useCallback(async () => {
-        try {
-            const data = await api<{ items: Branch[] }>('/branches');
-            setBranches(data.items || []);
-        } catch {
-            setBranches([]);
-        }
-    }, [api]);
-
-    const loadMovements = useCallback(async () => {
-        setIsLoading(true);
-        setError('');
-        try {
-            const params = new URLSearchParams();
-            params.set('startDate', toRangeIso(range.startDate, false));
-            params.set('endDate', toRangeIso(range.endDate, true));
-            if (typeFilter) params.set('type', typeFilter);
-            if (branchId) params.set('branchId', branchId);
-            const data = await api<{ items: InventoryMovement[] }>(`/inventory/movements?${params.toString()}`);
-            setMovements(data.items || []);
-        } catch (err: any) {
-            setError(err?.message || t('errors.inventory.movementsLoadFailed'));
-        } finally {
-            setIsLoading(false);
-        }
-    }, [api, branchId, range, typeFilter]);
-
-    useEffect(() => {
-        loadBranches();
-    }, [loadBranches]);
-
-    useEffect(() => {
-        loadMovements();
-    }, [loadMovements]);
-
-    const summary = useMemo(() => {
-        const inboundTypes = new Set(['IN', 'RETURN', 'TRANSFER_IN']);
-        const outboundTypes = new Set(['OUT', 'SALE', 'TRANSFER_OUT']);
-        let inbound = 0;
-        let outbound = 0;
-        movements.forEach((movement) => {
-            if (inboundTypes.has(movement.type)) inbound += Math.abs(movement.quantity);
-            if (outboundTypes.has(movement.type)) outbound += Math.abs(movement.quantity);
+    const filters = useMemo(() => ({
+        startDate: toRangeIso(range.startDate, false),
+        endDate: toRangeIso(range.endDate, true),
+        type: typeFilter || null,
+        branchId: branchId || null,
+        page: pagination.pageIndex + 1,
+        pageSize: pagination.pageSize,
+        sortBy: sorting[0]?.id || 'date',
+        sortDir: sorting[0]?.desc ? 'desc' : 'asc'
+    }), [branchId, pagination.pageIndex, pagination.pageSize, range.endDate, range.startDate, sorting, typeFilter]);
+    const queryString = useMemo(() => {
+        const params = new URLSearchParams({
+            startDate: filters.startDate,
+            endDate: filters.endDate,
+            page: String(filters.page),
+            pageSize: String(filters.pageSize),
+            sortBy: filters.sortBy,
+            sortDir: filters.sortDir
         });
-        return { inbound, outbound };
-    }, [movements]);
+        if (filters.type) params.set('type', filters.type);
+        if (filters.branchId) params.set('branchId', filters.branchId);
+        return params.toString();
+    }, [filters]);
+    const branchesQuery = useDmsQuery<{ items: Branch[] }>({
+        queryKey: dmsQueryKeys.branches(scope),
+        path: '/branches',
+        staleTime: 5 * 60_000
+    });
+    const movementsQuery = useDmsQuery<{
+        items: InventoryMovement[];
+        total: number;
+        page: number;
+        pageSize: number;
+        pageCount: number;
+        summary: { total: number; inbound: number; outbound: number };
+    }>({
+        queryKey: dmsQueryKeys.inventoryMovements(scope, filters),
+        path: `/inventory/movements?${queryString}`,
+        staleTime: 10_000
+    });
+    const branches = branchesQuery.data?.items || [];
+    const movements = movementsQuery.data?.items || [];
+    const summary = movementsQuery.data?.summary || { total: 0, inbound: 0, outbound: 0 };
+
+    useEffect(() => {
+        setPagination((current) => current.pageIndex === 0 ? current : { ...current, pageIndex: 0 });
+    }, [branchId, range.endDate, range.startDate, typeFilter]);
 
     const locale = i18n.language === 'ar' ? 'ar' : 'en-US';
     const formatDateTime = useCallback((value: string) => {
@@ -104,41 +104,42 @@ export const InventoryMovementsPage: React.FC = () => {
         }).format(date);
     }, [locale]);
 
-    const columns: Column<InventoryMovement>[] = useMemo(
+    const columns: DMSColumnDef<InventoryMovement>[] = useMemo(
         () => [
             {
                 header: t('inventory.movements.table.date'),
                 accessorKey: 'date',
-                cell: (row: InventoryMovement) => formatDateTime(row.date)
+                cell: ({ row }) => formatDateTime(row.original.date)
             },
             {
                 header: t('inventory.movements.table.item'),
                 accessorKey: 'product_name',
-                cell: (row: InventoryMovement) => row.product_name || t('inventory.movements.table.itemFallback', { id: row.product_id })
+                cell: ({ row }) => row.original.product_name || t('inventory.movements.table.itemFallback', { id: row.original.product_id })
             },
             {
                 header: t('inventory.movements.table.type'),
                 accessorKey: 'type',
-                cell: (row: InventoryMovement) => (
-                    <StatusBadge variant={row.type.includes('OUT') || row.type === 'SALE' ? 'danger' : 'success'} size="sm">
-                        {row.type}
+                cell: ({ row }) => (
+                    <StatusBadge variant={row.original.type.includes('OUT') || row.original.type === 'SALE' ? 'danger' : 'success'} size="sm">
+                        {row.original.type}
                     </StatusBadge>
                 )
             },
             {
                 header: t('inventory.movements.table.quantity'),
                 accessorKey: 'quantity',
-                cell: (row: InventoryMovement) => row.quantity
+                cell: ({ row }) => row.original.quantity
             },
             {
                 header: t('inventory.movements.table.branch'),
                 accessorKey: 'branch_name',
-                cell: (row: InventoryMovement) => row.branch_name || t('common.placeholder')
+                cell: ({ row }) => row.original.branch_name || t('common.placeholder')
             },
             {
                 header: t('inventory.movements.table.reason'),
                 accessorKey: 'reason',
-                cell: (row: InventoryMovement) => row.reason || row.description || t('common.placeholder')
+                enableSorting: false,
+                cell: ({ row }) => row.original.reason || row.original.description || t('common.placeholder')
             }
         ],
         [formatDateTime, t]
@@ -162,9 +163,6 @@ export const InventoryMovementsPage: React.FC = () => {
                     </div>
                 )}
             />
-
-            {error && <div className="inventory-movements-page__error">{error}</div>}
-            {isLoading && <div className="inventory-movements-page__loading">{t('inventory.movements.loading')}</div>}
 
             <div className="inventory-movements-page__filters">
                 <Select
@@ -198,7 +196,7 @@ export const InventoryMovementsPage: React.FC = () => {
                         <div className="inventory-movements-page__summary-grid">
                             <div>
                                 <div className="inventory-movements-page__summary-label">{t('inventory.movements.summary.total')}</div>
-                                <div className="inventory-movements-page__summary-value">{movements.length}</div>
+                                <div className="inventory-movements-page__summary-value">{summary.total}</div>
                             </div>
                             <div>
                                 <div className="inventory-movements-page__summary-label">{t('inventory.movements.summary.inbound')}</div>
@@ -218,12 +216,31 @@ export const InventoryMovementsPage: React.FC = () => {
                     <CardTitle>{t('inventory.movements.table.title')}</CardTitle>
                 </CardHeader>
                 <CardContent>
-                    <Table data={movements} columns={columns} isLoading={isLoading} />
-                    {!isLoading && !error && movements.length === 0 && (
-                        <div className="inventory-movements-page__empty">
-                            {t('inventory.movements.empty')}
-                        </div>
-                    )}
+                    <DMSDataTable
+                        data={movements}
+                        columns={columns}
+                        getRowId={(row) => String(row.id)}
+                        preferenceKey={`inventory-movements:${scope.userId}`}
+                        sorting={sorting}
+                        onSortingChange={setSorting}
+                        pagination={pagination}
+                        onPaginationChange={setPagination}
+                        manualSorting
+                        manualFiltering
+                        manualPagination
+                        pageCount={movementsQuery.data?.pageCount || 1}
+                        totalCount={movementsQuery.data?.total || 0}
+                        isLoading={movementsQuery.isPending || movementsQuery.isFetching}
+                        errorMessage={movementsQuery.error?.message}
+                        emptyMessage={t('inventory.movements.empty')}
+                        loadingMessage={t('inventory.movements.loading')}
+                        errorTitle={t('errors.inventory.movementsLoadFailed')}
+                        previousLabel={t('common.previous')}
+                        nextLabel={t('common.next')}
+                        pageLabel={(current, total) => t('common.pagination.pageOf', { current, total })}
+                        totalLabel={(total) => t('common.pagination.totalRecords', { total })}
+                        columnSettingsLabel={t('common.columns')}
+                    />
                 </CardContent>
             </Card>
         </div>

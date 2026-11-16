@@ -29,6 +29,10 @@ export interface TrialBalanceRow {
     code: string;
     name: string;
     type: string;
+    opening_debit?: number;
+    opening_credit?: number;
+    period_debit?: number;
+    period_credit?: number;
     total_debit: number;
     total_credit: number;
     net_balance: number;
@@ -47,5 +51,81 @@ export interface TrialBalanceReport {
         credit_balance: number;
         signed_balance: number;
         net_balance: number;
+        opening_debit?: number;
+        opening_credit?: number;
+        period_debit?: number;
+        period_credit?: number;
     };
+}
+
+export interface StatementLine {
+    accountId: number;
+    accountCode: string;
+    accountName: string;
+    amount: number;
+    percentageOfRevenue?: number;
+}
+
+export interface StatementGroup {
+    key: string;
+    title: string;
+    total: number;
+    percentageOfRevenue?: number;
+    lines: StatementLine[];
+}
+
+export interface IncomeStatementReport {
+    period: {
+        startDate?: string | null;
+        endDate?: string | null;
+    };
+    branchId?: number | null;
+    operatingRevenue: StatementGroup;
+    otherRevenue: StatementGroup;
+    totalRevenue: number;
+
+    costOfGoodsSold: StatementGroup;
+    grossProfit: number;
+    grossProfitMargin: number;
+
+    operatingExpenses: StatementGroup[];
+    totalOperatingExpenses: number;
+
+    operatingProfit: number;
+    operatingProfitMargin: number;
+
+    otherExpenses: StatementGroup;
+    totalOtherExpenses: number;
+
+    netProfit: number;
+    netProfitMargin: number;
+}
+
+export interface BalanceSheetReport {
+    asOfDate: string;
+    branchId?: number | null;
+    assets: {
+        currentAssets: StatementGroup;
+        fixedAssets: StatementGroup;
+        totalAssets: number;
+    };
+    liabilities: {
+        currentLiabilities: StatementGroup;
+        longTermLiabilities: StatementGroup;
+        totalLiabilities: number;
+    };
+    equity: {
+        capitalAndReserves: StatementGroup;
+        partnersDrawings: StatementGroup;
+        currentPeriodEarnings: {
+            title: string;
+            amount: number;
+            revenueTotal: number;
+            expenseTotal: number;
+        };
+        totalEquity: number;
+    };
+    totalLiabilitiesAndEquity: number;
+    isBalanced: boolean;
+    difference: number;
 }

@@ -1,4 +1,5 @@
 .pos-topbar {
+  height: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -80,6 +81,10 @@
   color: var(--pos-text-tertiary);
 }
 
+.pos-topbar__server-status--offline {
+  color: var(--pos-danger);
+}
+
 .pos-topbar__server-dot {
   width: 7px;
   height: 7px;
@@ -101,6 +106,8 @@
   padding: 2px 8px;
   border-radius: var(--pos-radius-sm);
   background: var(--pos-warning-light, rgba(255, 193, 7, 0.1));
+  border: 0;
+  font-family: inherit;
 }
 
 .pos-topbar__sync-status:hover {
@@ -128,8 +135,8 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 32px;
-  padding: 0 10px;
+  min-height: 38px;
+  padding: 0 12px;
   border: none;
   border-radius: var(--pos-radius-sm);
   background: transparent;
@@ -149,4 +156,28 @@
 .pos-topbar__btn--danger:hover {
   background: var(--pos-danger-light);
   color: var(--pos-danger);
+}
+
+@media (max-width: 980px) {
+  .pos-topbar {
+    padding-inline: 12px;
+  }
+
+  .pos-topbar__left {
+    gap: 10px;
+  }
+
+  .pos-topbar__session-info:last-child,
+  .pos-topbar__left > .pos-topbar__divider:last-of-type {
+    display: none;
+  }
+
+  .pos-topbar__right {
+    gap: 5px;
+  }
+
+  .pos-topbar__server-status,
+  .pos-topbar__time {
+    display: none;
+  }
 }

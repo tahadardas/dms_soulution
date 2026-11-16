@@ -1,9 +1,13 @@
-import React, { useState, useEffect } from 'react';
-import { Modal, Button } from '@dms/ui';
+import React, { useCallback, useEffect, useState } from 'react';
+import { parseServerDate } from '../../lib/serverDate';
+import { Button } from '@dms/ui';
+import { ArrowRight, Eye, RotateCcw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../hooks/useApi';
 import { useCurrencyFormatter } from '../../hooks/useCurrencyFormatter';
 import { Order } from '../../types/orders';
+import { POSActivityModal } from './POSActivityModal';
+import { POSOrderDetailsPanel } from './POSOrderDetailsPanel';
 
 interface SalesDrawerProps {
     isOpen: boolean;
@@ -12,37 +16,76 @@ interface SalesDrawerProps {
     sessionId?: string;
 }
 
-export const SalesDrawer: React.FC<SalesDrawerProps> = ({ isOpen, onClose, onInitiateReturn, sessionId }) => {
+export const SalesDrawer: React.FC<SalesDrawerProps> = ({
+    isOpen,
+    onClose,
+    onInitiateReturn,
+    sessionId
+}) => {
     const { t } = useTranslation();
     const api = useApi();
     const { formatCurrency } = useCurrencyFormatter();
     const [orders, setOrders] = useState<Order[]>([]);
     const [loading, setLoading] = useState(false);
+    const [error, setError] = useState('');
+    const [viewOrderId, setViewOrderId] = useState<string | null>(null);
+
+    const loadOrders = useCallback(async () => {
+        setLoading(true);
+        setError('');
+        try {
+            const sessionParam = sessionId ? `&sessionId=${sessionId}` : '';
+            const data = await api<{ items: Order[] }>(`/pos/orders?pageSize=50${sessionParam}`);
+            setOrders(data.items || []);
+        } catch (err: any) {
+            setError(err?.message || t('errors.pos.loadOrderFailed'));
+        } finally {
+            setLoading(false);
+        }
+    }, [api, sessionId, t]);
 
     useEffect(() => {
-        if (isOpen) {
-            setLoading(true);
-            const sessionParam = sessionId ? `&sessionId=${sessionId}` : '';
-            api<{ items: Order[] }>(`/pos/orders?pageSize=50${sessionParam}`)
-                .then((data: { items: Order[] }) => setOrders(data.items || []))
-                .catch((err: any) => console.error(err))
-                .finally(() => setLoading(false));
-        }
-    }, [isOpen, api, sessionId]);
+        if (isOpen) void loadOrders();
+        else setViewOrderId(null);
+    }, [isOpen, loadOrders]);
+
+    const closePanel = () => {
+        setViewOrderId(null);
+        onClose();
+    };
+
+    const toolbar = viewOrderId ? (
+        <Button
+            type="button"
+            variant="ghost"
+            className="pos-activity__toolbar-action"
+            onClick={() => setViewOrderId(null)}
+        >
+            <ArrowRight aria-hidden="true" />
+            {t('pos.orderDetails.backToList')}
+        </Button>
+    ) : undefined;
 
     return (
-        <Modal
+        <POSActivityModal
             isOpen={isOpen}
-            onClose={onClose}
-            title={t('pos.salesDrawer.title')}
+            onClose={closePanel}
+            title={viewOrderId ? t('pos.orderDetails.title') : t('pos.salesDrawer.title')}
+            subtitle={viewOrderId ? t('pos.orderDetails.subtitle') : t('pos.salesDrawer.subtitle')}
+            toolbar={toolbar}
+            loading={!viewOrderId && loading}
+            error={!viewOrderId ? error : ''}
+            empty={!viewOrderId && orders.length === 0}
+            emptyTitle={t('pos.salesDrawer.empty')}
+            emptyDescription={t('pos.salesDrawer.emptyHint')}
+            onRetry={loadOrders}
         >
-            <div className="pos-drawer-content">
-                {loading ? (
-                    <div className="pos-loading">{t('common.loading')}</div>
-                ) : orders.length === 0 ? (
-                    <div className="pos-empty">{t('pos.salesDrawer.empty')}</div>
-                ) : (
-                    <table className="pos-table">
+            {viewOrderId ? (
+                <POSOrderDetailsPanel orderId={viewOrderId} />
+            ) : (
+            <div className="pos-activity__content">
+                <div className="pos-activity-table-wrap">
+                    <table className="pos-activity-table">
                         <thead>
                             <tr>
                                 <th>{t('pos.salesDrawer.orderNumber')}</th>
@@ -55,42 +98,68 @@ export const SalesDrawer: React.FC<SalesDrawerProps> = ({ isOpen, onClose, onIni
                         </thead>
                         <tbody>
                             {orders.map((order) => {
-                                const hasDiscount = order.discount_amount && order.discount_amount > 0;
+                                const hasDiscount = Number(order.discount_amount || 0) > 0;
+                                const canReturnOrder = order.status === 'COMPLETED';
                                 return (
-                                    <tr key={order.id} style={hasDiscount ? { backgroundColor: '#fef2f2', color: '#ef4444' } : {}}>
+                                    <tr key={order.id} className={hasDiscount ? 'pos-activity-row--discount' : ''}>
                                         <td>
                                             <strong>{order.order_number}</strong>
-                                            {hasDiscount && <span style={{ marginLeft: '4px', fontSize: '0.75rem', padding: '2px 4px', background: '#fee2e2', borderRadius: '4px' }}>%</span>}
+                                            {hasDiscount && (
+                                                <span className="pos-sales-discount-badge">
+                                                    {t('pos.salesDrawer.discounted')}
+                                                </span>
+                                            )}
                                         </td>
-                                    <td>
-                                        <span className={`badge-type badge-${order.order_type}`}>
-                                            {t(`pos.orderType.${order.order_type || 'DINE_IN'}`)}
-                                        </span>
-                                    </td>
-                                    <td>
-                                        <span className={`badge-status badge-${order.status}`}>
-                                            {t(`pos.status.${order.status}`)}
-                                        </span>
-                                    </td>
-                                    <td>{formatCurrency(order.total_amount)}</td>
-                                    <td>{new Date(order.created_at).toLocaleTimeString()}</td>
-                                    <td>
-                                        <Button 
-                                            variant="ghost" 
-                                            size="sm" 
-                                            onClick={() => onInitiateReturn(order.order_number)}
-                                            className="pos-return-btn"
-                                        >
-                                            {t('pos.salesDrawer.returnBtn')}
-                                        </Button>
-                                    </td>
-                                </tr>
+                                        <td>
+                                            <span className="pos-activity-badge">
+                                                {t(`pos.orderType.${order.order_type || 'DINE_IN'}`)}
+                                            </span>
+                                        </td>
+                                        <td>
+                                            <span className={`pos-activity-badge ${canReturnOrder ? 'pos-activity-badge--success' : ''}`}>
+                                                {t(`pos.status.${order.status}`)}
+                                            </span>
+                                        </td>
+                                        <td className="pos-activity-table__money">{formatCurrency(order.total_amount)}</td>
+                                        <td className="pos-activity-table__muted">
+                                            {parseServerDate(order.created_at).toLocaleTimeString(undefined, {
+                                                hour: '2-digit',
+                                                minute: '2-digit'
+                                            })}
+                                        </td>
+                                        <td>
+                                            <div className="pos-order-actions-inline">
+                                                <Button
+                                                    type="button"
+                                                    variant="secondary"
+                                                    size="sm"
+                                                    onClick={() => setViewOrderId(order.id)}
+                                                >
+                                                    <Eye size={15} aria-hidden="true" />
+                                                    {t('pos.salesDrawer.viewOrder')}
+                                                </Button>
+                                            {canReturnOrder && (
+                                                <Button
+                                                    type="button"
+                                                    variant="secondary"
+                                                    size="sm"
+                                                    onClick={() => onInitiateReturn(order.order_number)}
+                                                    className="pos-return-btn"
+                                                >
+                                                    <RotateCcw size={15} aria-hidden="true" />
+                                                    {t('pos.salesDrawer.returnBtn')}
+                                                </Button>
+                                            )}
+                                            </div>
+                                        </td>
+                                    </tr>
                                 );
                             })}
                         </tbody>
                     </table>
-                )}
+                </div>
             </div>
-        </Modal>
+            )}
+        </POSActivityModal>
     );
 };

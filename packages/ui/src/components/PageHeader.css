@@ -16,6 +16,22 @@
 .dms-page-header__back {
     display: flex;
     align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: background var(--transition-base), color var(--transition-base), border-color var(--transition-base);
+}
+
+.dms-page-header__back:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-main);
+    border-color: var(--border-strong);
 }
 
 .dms-page-header__text {
@@ -34,7 +50,7 @@
 
 .dms-page-header__subtitle {
     font-size: var(--text-sm);
-    color: var(--text-muted);
+    color: var(--text-secondary);
     margin: 0;
 }
 
@@ -42,4 +58,17 @@
     display: flex;
     align-items: center;
     gap: var(--space-2);
+}
+
+@media (max-width: 720px) {
+    .dms-page-header {
+        align-items: flex-start;
+        gap: var(--space-4);
+        flex-direction: column;
+    }
+
+    .dms-page-header__actions {
+        width: 100%;
+        flex-wrap: wrap;
+    }
 }

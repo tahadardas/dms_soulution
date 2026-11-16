@@ -10,16 +10,20 @@ export interface Tab {
 export interface TabsProps {
     tabs: Tab[];
     defaultTab?: string;
+    activeTab?: string;
     onTabChange?: (tabId: string) => void;
     children?: React.ReactNode;
     className?: string;
 }
 
-export const Tabs: React.FC<TabsProps> = ({ tabs, defaultTab, onTabChange, children, className = '' }) => {
-    const [activeTab, setActiveTab] = useState(defaultTab || tabs[0]?.id);
+export const Tabs: React.FC<TabsProps> = ({ tabs, defaultTab, activeTab: controlledActiveTab, onTabChange, children, className = '' }) => {
+    const [internalActiveTab, setInternalActiveTab] = useState(defaultTab || tabs[0]?.id);
+    const activeTab = controlledActiveTab ?? internalActiveTab;
 
     const handleTabClick = (tabId: string) => {
-        setActiveTab(tabId);
+        if (controlledActiveTab === undefined) {
+            setInternalActiveTab(tabId);
+        }
         onTabChange?.(tabId);
     };
 

@@ -6,9 +6,10 @@ import { useApi } from '../hooks/useApi';
 import { withQuery } from '../lib/query';
 import { useTranslation } from 'react-i18next';
 import { Branch } from '../types/inventory';
-import { SessionOrderItem, SessionsReportItem } from '../types/reporting';
+import { SessionDetailReport, SessionOrderItem, SessionsReportItem } from '../types/reporting';
 import { useCurrency } from '../hooks/useCurrency';
-import { formatDateTime, formatMoney, normalizeLocale } from '../utils/format';
+import { formatDateTime, formatMoney, normalizeLocale, toLocalDateInputValue } from '../utils/format';
+import { POSSessionDrawerReportModal } from './pos-components/POSSessionDrawerReportModal';
 import '../styles/ReportsDetailPage.css';
 
 type SessionGroup = 'none' | 'branch' | 'cashier' | 'status';
@@ -28,8 +29,8 @@ const getInitialRange = () => {
     const now = new Date();
     const start = new Date(now.getFullYear(), now.getMonth(), 1);
     return {
-        startDate: start.toISOString().slice(0, 10),
-        endDate: now.toISOString().slice(0, 10)
+        startDate: toLocalDateInputValue(start),
+        endDate: toLocalDateInputValue(now)
     };
 };
 
@@ -46,10 +47,12 @@ export const ReportsSessionsZPage: React.FC = () => {
     const [items, setItems] = useState<SessionsReportItem[]>([]);
     const [selected, setSelected] = useState<SessionsReportItem | null>(null);
     const [orders, setOrders] = useState<SessionOrderItem[]>([]);
+    const [sessionReport, setSessionReport] = useState<SessionDetailReport | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [isLoadingOrders, setIsLoadingOrders] = useState(false);
     const [error, setError] = useState('');
     const [ordersError, setOrdersError] = useState('');
+    const [drawerReportOpen, setDrawerReportOpen] = useState(false);
 
     const formatMoneyValue = useCallback(
         (value: number) => formatMoney(value, currency, locale),
@@ -101,13 +104,13 @@ export const ReportsSessionsZPage: React.FC = () => {
         setIsLoadingOrders(true);
         setOrdersError('');
         try {
-            const params = new URLSearchParams();
-            params.set('sessionId', session.session_id);
-            const data = await api<{ items: SessionOrderItem[] }>(withQuery('/reports/sessions-z/orders', params));
-            setOrders(data.items || []);
+            const data = await api<SessionDetailReport>(`/reports/sessions-z/${encodeURIComponent(session.session_id)}`);
+            setSessionReport(data);
+            setOrders(data.orders || []);
         } catch (err: any) {
             setOrdersError(err?.message || t('errors.reports.sessionsOrdersLoadFailed'));
             setOrders([]);
+            setSessionReport(null);
         } finally {
             setIsLoadingOrders(false);
         }
@@ -124,6 +127,7 @@ export const ReportsSessionsZPage: React.FC = () => {
     useEffect(() => {
         setSelected(null);
         setOrders([]);
+        setSessionReport(null);
         setOrdersError('');
     }, [branchId, range, groupBy]);
 
@@ -278,15 +282,89 @@ export const ReportsSessionsZPage: React.FC = () => {
             cell: (row: SessionOrderItem) => row.payment_method || t('common.placeholder')
         },
         {
+            header: 'الزبون',
+            accessorKey: 'customer_name',
+            cell: (row: SessionOrderItem) => row.customer_name || t('common.placeholder')
+        },
+        {
+            header: 'الحالة',
+            accessorKey: 'status',
+            cell: (row: SessionOrderItem) => row.status || t('common.placeholder')
+        },
+        {
             header: t('reports.sessionsZ.table.journal'),
             accessorKey: 'journal_entry_id',
             cell: (row: SessionOrderItem) => row.journal_entry_id ? (
-                <Button variant="ghost" size="sm" onClick={() => navigate(`/accounting/journals/${row.journal_entry_id}`)}>
+                <Button variant="ghost" size="sm" onClick={() => navigate(`/journals/${row.journal_entry_id}`)}>
                     {t('common.viewEntry')}
                 </Button>
             ) : t('common.placeholder')
         }
     ]), [formatDateTimeValue, formatMoneyValue, navigate, t]);
+
+    const productColumns: Column<any>[] = useMemo(() => ([
+        { header: 'الصنف', accessorKey: 'product_name' },
+        { header: 'المباع', accessorKey: 'sold_quantity' },
+        { header: 'المرتجع', accessorKey: 'returned_quantity' },
+        { header: 'الصافي', accessorKey: 'net_quantity' },
+        { header: 'صافي المبيعات', accessorKey: 'net_sales', cell: (row: any) => formatMoneyValue(row.net_sales || 0) }
+    ]), [formatMoneyValue]);
+
+    const paymentColumns: Column<any>[] = useMemo(() => ([
+        { header: 'الطلب', accessorKey: 'order_number', cell: (row: any) => row.order_number || '—' },
+        { header: 'النوع', accessorKey: 'type' },
+        { header: 'الطريقة', accessorKey: 'method' },
+        { header: 'المبلغ', accessorKey: 'amount', cell: (row: any) => formatMoneyValue(row.amount || 0) },
+        { header: 'الحالة', accessorKey: 'status' },
+        { header: 'الوقت', accessorKey: 'created_at', cell: (row: any) => formatDateTimeValue(row.created_at) }
+    ]), [formatDateTimeValue, formatMoneyValue]);
+
+    const cashMovementColumns: Column<any>[] = useMemo(() => ([
+        { header: 'الحركة', accessorKey: 'type', cell: (row: any) => row.type === 'CASH_IN' ? 'إدخال نقد' : 'صرف نقد' },
+        { header: 'المبلغ', accessorKey: 'amount', cell: (row: any) => formatMoneyValue(row.amount || 0) },
+        { header: 'السبب', accessorKey: 'reason' },
+        { header: 'المستخدم', accessorKey: 'created_by_name' },
+        { header: 'الوقت', accessorKey: 'created_at', cell: (row: any) => formatDateTimeValue(row.created_at) }
+    ]), [formatDateTimeValue, formatMoneyValue]);
+
+    const returnColumns: Column<any>[] = useMemo(() => ([
+        { header: 'الطلب', accessorKey: 'order_number' },
+        { header: 'قيمة المرتجع', accessorKey: 'total_refund', cell: (row: any) => formatMoneyValue(row.total_refund || 0) },
+        { header: 'السبب', accessorKey: 'reason' },
+        { header: 'المستخدم', accessorKey: 'created_by_name' },
+        { header: 'الوقت', accessorKey: 'created_at', cell: (row: any) => formatDateTimeValue(row.created_at) }
+    ]), [formatDateTimeValue, formatMoneyValue]);
+
+    const handleExportSelectedSession = () => {
+        if (!sessionReport) return;
+        const summary = sessionReport.summary;
+        const rows: Array<Array<string | number>> = [
+            ['تقرير جلسة نقطة البيع', summary.session_id],
+            ['المستخدم', summary.user_name || ''],
+            ['الفرع', summary.branch_name || ''],
+            ['البداية', formatDateTimeValue(summary.start_time)],
+            ['النهاية', formatDateTimeValue(summary.end_time)],
+            ['إجمالي المبيعات', formatMoneyValue(summary.total_sales || 0)],
+            ['النقد المتوقع', formatMoneyValue(summary.expected_cash || 0)],
+            ['النقد الفعلي', summary.actual_cash == null ? '' : formatMoneyValue(summary.actual_cash)],
+            ['فرق الصندوق', formatMoneyValue(summary.cash_difference || 0)],
+            [],
+            ['الأصناف'],
+            ['الصنف', 'المباع', 'المرتجع', 'الصافي', 'صافي المبيعات'],
+            ...sessionReport.products.map(item => [item.product_name, item.sold_quantity, item.returned_quantity, item.net_quantity, formatMoneyValue(item.net_sales)]),
+            [],
+            ['الطلبات'],
+            ['رقم الطلب', 'الوقت', 'الحالة', 'طريقة الدفع', 'الإجمالي'],
+            ...sessionReport.orders.map(order => [order.order_number || order.order_id, formatDateTimeValue(order.created_at), order.status || '', order.payment_method || '', formatMoneyValue(order.total_amount)])
+        ];
+        const csv = rows.map(line => line.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\n');
+        const url = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8;' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `session-${summary.session_id}.csv`;
+        link.click();
+        URL.revokeObjectURL(url);
+    };
 
     const handleExport = () => {
         if (items.length === 0) return;
@@ -335,7 +413,7 @@ export const ReportsSessionsZPage: React.FC = () => {
         const csv = [header, ...rows]
             .map((line) => line.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
             .join('\n');
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const blob = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
@@ -354,6 +432,9 @@ export const ReportsSessionsZPage: React.FC = () => {
                     <div className="report-page__actions">
                         <Button variant="secondary" onClick={handleExport} disabled={items.length === 0}>
                             {t('common.exportCsv')}
+                        </Button>
+                        <Button variant="secondary" onClick={handleExportSelectedSession} disabled={!sessionReport}>
+                            تصدير الجلسة المحددة
                         </Button>
                         <Button variant="ghost" onClick={() => window.print()} disabled={items.length === 0}>
                             {t('common.print')}
@@ -445,6 +526,7 @@ export const ReportsSessionsZPage: React.FC = () => {
                                 data={group.items.map(item => ({ ...item, id: item.session_id }))}
                                 columns={columns}
                                 isLoading={isLoading}
+                                stickyFirstColumn
                                 onRowClick={(row) => {
                                     setSelected(row);
                                     loadOrders(row);
@@ -463,39 +545,61 @@ export const ReportsSessionsZPage: React.FC = () => {
 
             <Card>
                 <CardHeader>
-                    <CardTitle>{t('reports.sessionsZ.orders.title')}</CardTitle>
+                    <CardTitle>تقرير الجلسة المحددة</CardTitle>
                 </CardHeader>
                 <CardContent>
                     {!selected && (
                         <div className="report-page__empty">
-                            <div className="report-page__empty-title">{t('reports.sessionsZ.orders.emptyTitle')}</div>
-                            <div>{t('reports.sessionsZ.orders.emptyDescription')}</div>
+                            <div className="report-page__empty-title">اختر جلسة من الجدول</div>
+                            <div>سيظهر تقريرها الكامل: الصندوق، الأصناف، الطلبات، المدفوعات والمرتجعات.</div>
                         </div>
                     )}
                     {selected && (
                         <div className="report-page__section">
-                            <div>
+                            <div className="session-report__heading">
                                 <div className="report-page__transactions-title">
                                     {t('reports.sessionsZ.orders.sessionTitle', { id: selected.session_id })}
                                 </div>
                                 <div className="report-page__transactions-subtitle">
-                                    {t('reports.sessionsZ.orders.subtitle')}
+                                    {selected.user_name || t('common.unknown')} · {selected.branch_name || t('common.unassigned')} · {formatDateTimeValue(selected.start_time)}
+                                </div>
+                                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                    <Button variant="primary" size="sm" onClick={() => setDrawerReportOpen(true)}>
+                                        📊 تقرير الصندوق الكامل
+                                    </Button>
+                                    <Button variant="secondary" size="sm" onClick={handleExportSelectedSession} disabled={!sessionReport}>
+                                        تصدير هذا التقرير
+                                    </Button>
                                 </div>
                             </div>
                             {ordersError && <div className="report-page__error">{ordersError}</div>}
                             {isLoadingOrders && <div className="report-page__loading">{t('reports.sessionsZ.orders.loading')}</div>}
-                            <Table
-                                data={orders.map(order => ({ ...order, id: (order.order_id || undefined) as string | undefined }))}
-                                columns={orderColumns}
-                                isLoading={isLoadingOrders}
-                            />
-                            {!isLoadingOrders && !ordersError && orders.length === 0 && (
-                                <div className="report-page__empty">{t('reports.sessionsZ.orders.empty')}</div>
+                            {sessionReport && (
+                                <>
+                                    <div className="session-report__summary">
+                                        <div><span>إجمالي المبيعات</span><strong>{formatMoneyValue(sessionReport.summary.total_sales || 0)}</strong></div>
+                                        <div><span>عدد الطلبات</span><strong>{sessionReport.summary.orders_count || 0}</strong></div>
+                                        <div><span>النقد المتوقع</span><strong>{formatMoneyValue(sessionReport.summary.expected_cash || 0)}</strong></div>
+                                        <div><span>النقد الفعلي</span><strong>{sessionReport.summary.actual_cash == null ? '—' : formatMoneyValue(sessionReport.summary.actual_cash)}</strong></div>
+                                        <div className={Number(sessionReport.summary.cash_difference || 0) !== 0 ? 'is-warning' : ''}><span>فرق الصندوق</span><strong>{formatMoneyValue(sessionReport.summary.cash_difference || 0)}</strong></div>
+                                        <div><span>المرتجعات</span><strong>{formatMoneyValue(sessionReport.summary.returns || 0)}</strong></div>
+                                    </div>
+                                    <div className="session-report__block"><h3>ملخص الأصناف</h3><Table data={sessionReport.products.map(item => ({ ...item, id: item.product_id }))} columns={productColumns} /></div>
+                                    <div className="session-report__block"><h3>الطلبات</h3><Table data={orders.map(order => ({ ...order, id: order.order_id }))} columns={orderColumns} /></div>
+                                    <div className="session-report__block"><h3>المدفوعات</h3><Table data={sessionReport.payments} columns={paymentColumns} /></div>
+                                    <div className="session-report__block"><h3>حركات الصندوق</h3>{sessionReport.cashMovements.length ? <Table data={sessionReport.cashMovements} columns={cashMovementColumns} /> : <div className="report-page__empty">لا توجد حركات إدخال أو صرف نقد في هذه الجلسة.</div>}</div>
+                                    <div className="session-report__block"><h3>المرتجعات</h3>{sessionReport.returns.length ? <Table data={sessionReport.returns} columns={returnColumns} /> : <div className="report-page__empty">لا توجد مرتجعات في هذه الجلسة.</div>}</div>
+                                </>
                             )}
                         </div>
                     )}
                 </CardContent>
             </Card>
+            <POSSessionDrawerReportModal
+                isOpen={drawerReportOpen}
+                onClose={() => setDrawerReportOpen(false)}
+                sessionId={selected?.session_id || null}
+            />
         </div>
     );
 };

@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { Branch } from '../types/inventory';
 import { TrialBalanceReport, TrialBalanceRow } from '../types/accountingReports';
 import { useCurrency } from '../hooks/useCurrency';
-import { formatMoney, normalizeLocale } from '../utils/format';
+import { formatMoney, normalizeLocale, toLocalDateInputValue } from '../utils/format';
 import '../styles/TrialBalancePage.css';
 
 type PeriodOption = 'month' | 'last-month' | 'quarter' | 'year' | 'custom';
@@ -32,8 +32,8 @@ const getRangeForPeriod = (period: PeriodOption) => {
         const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
         const end = new Date(now.getFullYear(), now.getMonth(), 0);
         return {
-            startDate: start.toISOString().slice(0, 10),
-            endDate: end.toISOString().slice(0, 10)
+            startDate: toLocalDateInputValue(start),
+            endDate: toLocalDateInputValue(end)
         };
     }
     if (period === 'quarter') {
@@ -41,22 +41,22 @@ const getRangeForPeriod = (period: PeriodOption) => {
         const start = new Date(now.getFullYear(), quarterStartMonth, 1);
         const end = now;
         return {
-            startDate: start.toISOString().slice(0, 10),
-            endDate: end.toISOString().slice(0, 10)
+            startDate: toLocalDateInputValue(start),
+            endDate: toLocalDateInputValue(end)
         };
     }
     if (period === 'year') {
         const start = new Date(now.getFullYear(), 0, 1);
         const end = now;
         return {
-            startDate: start.toISOString().slice(0, 10),
-            endDate: end.toISOString().slice(0, 10)
+            startDate: toLocalDateInputValue(start),
+            endDate: toLocalDateInputValue(end)
         };
     }
     const start = new Date(now.getFullYear(), now.getMonth(), 1);
     return {
-        startDate: start.toISOString().slice(0, 10),
-        endDate: now.toISOString().slice(0, 10)
+        startDate: toLocalDateInputValue(start),
+        endDate: toLocalDateInputValue(now)
     };
 };
 
@@ -186,12 +186,12 @@ export const TrialBalancePage: React.FC<TrialBalancePageProps> = ({
             {
                 header: t('reports.trialBalance.table.code'),
                 accessorKey: 'code' as keyof TrialBalanceRow,
-                cell: (row: TrialBalanceRow) => row.code
+                cell: (row: TrialBalanceRow) => <span className="font-financial">{row.code}</span>
             },
             {
                 header: t('reports.trialBalance.table.account'),
                 accessorKey: 'name',
-                cell: (row: TrialBalanceRow) => row.name
+                cell: (row: TrialBalanceRow) => <span style={{ fontWeight: 'var(--font-medium)' }}>{row.name}</span>
             },
             {
                 header: t('reports.trialBalance.table.type'),
@@ -201,17 +201,32 @@ export const TrialBalancePage: React.FC<TrialBalancePageProps> = ({
             {
                 header: t('reports.trialBalance.table.debit'),
                 accessorKey: 'total_debit',
-                cell: (row: TrialBalanceRow) => formatMoneyValue(row.total_debit)
+                type: 'numeric',
+                cell: (row: TrialBalanceRow) => (
+                    <span className="financial-amount financial-debit">
+                        {formatMoneyValue(row.total_debit)}
+                    </span>
+                )
             },
             {
                 header: t('reports.trialBalance.table.credit'),
                 accessorKey: 'total_credit',
-                cell: (row: TrialBalanceRow) => formatMoneyValue(row.total_credit)
+                type: 'numeric',
+                cell: (row: TrialBalanceRow) => (
+                    <span className="financial-amount financial-credit">
+                        {formatMoneyValue(row.total_credit)}
+                    </span>
+                )
             },
             {
                 header: t('reports.trialBalance.table.net'),
                 accessorKey: 'net_balance',
-                cell: (row: TrialBalanceRow) => formatMoneyValue(row.net_balance)
+                type: 'numeric',
+                cell: (row: TrialBalanceRow) => (
+                    <span className={`financial-amount ${row.net_balance < 0 ? 'financial-negative' : ''}`}>
+                        {formatMoneyValue(row.net_balance)}
+                    </span>
+                )
             }
         ];
         if (groupBy === 'type') {
@@ -219,6 +234,32 @@ export const TrialBalancePage: React.FC<TrialBalancePageProps> = ({
         }
         return base;
     }, [formatMoneyValue, groupBy, t, typeLabels]);
+
+    const trialFooter = useMemo(() => {
+        if (!report || !report.items.length) return null;
+        const isBalanced = imbalance < 0.001;
+        return (
+            <tr>
+                <td colSpan={groupBy === 'type' ? 2 : 3}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <span>{t('common.total', 'المجموع العام')}</span>
+                        <span style={{ fontSize: '11px', color: isBalanced ? 'var(--color-success)' : 'var(--color-danger)' }}>
+                            {isBalanced ? '✓ متوازن' : `⚠️ غير متوازن (الفرق: ${formatMoneyValue(imbalance)})`}
+                        </span>
+                    </div>
+                </td>
+                <td className="numeric font-financial">
+                    {formatMoneyValue(totals.total_debit)}
+                </td>
+                <td className="numeric font-financial">
+                    {formatMoneyValue(totals.total_credit)}
+                </td>
+                <td className="numeric font-financial">
+                    {formatMoneyValue(totals.net_balance)}
+                </td>
+            </tr>
+        );
+    }, [formatMoneyValue, groupBy, imbalance, report, t, totals.net_balance, totals.total_credit, totals.total_debit]);
 
     const handleExport = () => {
         if (!report) return;
@@ -239,7 +280,7 @@ export const TrialBalancePage: React.FC<TrialBalancePageProps> = ({
             formatMoneyValue(row.net_balance)
         ]);
         const csv = [header, ...rows].map((line) => line.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\n');
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const blob = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
@@ -352,6 +393,8 @@ export const TrialBalancePage: React.FC<TrialBalancePageProps> = ({
                                 data={group.rows}
                                 columns={columns}
                                 isLoading={isLoading}
+                                footer={trialFooter}
+                                density="compact"
                                 onRowClick={(row: TrialBalanceRow) => {
                                     const params = new URLSearchParams();
                                     params.set('accountId', String(row.id));

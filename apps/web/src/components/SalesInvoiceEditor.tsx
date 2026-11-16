@@ -1,0 +1,1160 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+    Button,
+    Input,
+    LoadingState,
+    Modal,
+    useToast
+} from '@dms/ui';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import { useApi } from '../hooks/useApi';
+import { useCurrencyFormatter } from '../hooks/useCurrencyFormatter';
+import { toLocalDateInputValue } from '../utils/format';
+import { Branch } from '../types/inventory';
+import { Product } from '../types/products';
+import { Account } from '../types/accounting';
+import { SalesInvoice } from '../types/invoices';
+import {
+    buildSalesInvoicePayload,
+    calculateSalesInvoiceTotals,
+    SalesInvoiceFormLine,
+    SalesInvoiceFormState
+} from '../features/sales/salesInvoiceModel';
+import '../styles/SalesInvoiceEditor.css';
+
+interface Customer {
+    id: number;
+    name: string;
+    phone?: string;
+    is_active?: number;
+}
+
+const DEFAULT_GRID_ROWS = 8;
+
+const createBlankLine = (index: number): SalesInvoiceFormLine => ({
+    key: `line-${Date.now()}-${index}-${Math.random().toString(36).substring(2, 7)}`,
+    product_id: '',
+    product_name: '',
+    product_sku: '',
+    unit_name: '',
+    unit_abbr: '',
+    quantity: 0,
+    unit_price: 0,
+    tax_amount: 0,
+    discount_rate: 0,
+    notes: ''
+});
+
+const createBlankRows = (count: number): SalesInvoiceFormLine[] => {
+    return Array.from({ length: count }, (_, i) => createBlankLine(i));
+};
+
+const emptyForm = (): SalesInvoiceFormState => ({
+    customer_id: '',
+    branch_id: '',
+    invoice_number: `SAL-${Date.now().toString().slice(-6)}`,
+    date: toLocalDateInputValue(),
+    notes: '',
+    discount_amount: 0,
+    payment_account_id: '',
+    discount_account_id: '',
+    lines: createBlankRows(DEFAULT_GRID_ROWS)
+});
+
+export const SalesInvoiceEditor: React.FC = () => {
+    const { id } = useParams<{ id: string }>();
+    const isNew = !id || id === 'new';
+    const [searchParams] = useSearchParams();
+    const customerIdFromQuery = searchParams.get('customerId') || '';
+    const api = useApi();
+    const navigate = useNavigate();
+    const { t } = useTranslation();
+    const toast = useToast();
+    const { formatCurrency } = useCurrencyFormatter();
+
+    const [form, setForm] = useState<SalesInvoiceFormState>(emptyForm);
+    const [invoice, setInvoice] = useState<SalesInvoice | null>(null);
+    const [customers, setCustomers] = useState<Customer[]>([]);
+    const [branches, setBranches] = useState<Branch[]>([]);
+    const [products, setProducts] = useState<Product[]>([]);
+    const [accounts, setAccounts] = useState<Account[]>([]);
+    const [allInvoices, setAllInvoices] = useState<SalesInvoice[]>([]);
+    const [isLoading, setIsLoading] = useState(true);
+    const [savingAction, setSavingAction] = useState<'draft' | 'post' | 'payment' | 'return' | null>(null);
+    const [loadError, setLoadError] = useState('');
+
+    // Modals
+    const [paymentOpen, setPaymentOpen] = useState(false);
+    const [payment, setPayment] = useState({
+        account_id: '',
+        amount: 0,
+        date: toLocalDateInputValue(),
+        payment_method: 'CASH',
+        reference_number: '',
+        notes: ''
+    });
+    const [returnOpen, setReturnOpen] = useState(false);
+    const [returnReason, setReturnReason] = useState('');
+    const [journalModalOpen, setJournalModalOpen] = useState(false);
+    const [journalData, setJournalData] = useState<any>(null);
+    const [accountsModalOpen, setAccountsModalOpen] = useState(false);
+    const [infoModalOpen, setInfoModalOpen] = useState(false);
+
+    // Active row tracking for styling
+    const [activeRowIndex, setActiveRowIndex] = useState<number | null>(0);
+
+    const applyInvoice = useCallback((value: SalesInvoice) => {
+        setInvoice(value);
+        const mappedLines: SalesInvoiceFormLine[] = (value.lines || []).map((line, idx) => ({
+            key: String(line.id || `line-${line.product_id}-${idx}`),
+            product_id: String(line.product_id),
+            product_name: line.product_name || '',
+            product_sku: line.product_sku || '',
+            unit_name: line.unit_name || '',
+            unit_abbr: line.unit_abbr || '',
+            quantity: Number(line.quantity || 0),
+            unit_price: Number(line.unit_price || 0),
+            tax_amount: Number(line.tax_amount || 0),
+            discount_rate: Number(line.discount_rate || 0),
+            notes: ''
+        }));
+
+        // Pad with blank rows if read/write mode to maintain spreadsheet look
+        const neededBlankRows = Math.max(0, DEFAULT_GRID_ROWS - mappedLines.length);
+        const padding = value.status === 'POSTED' || value.status === 'CANCELLED'
+            ? []
+            : createBlankRows(neededBlankRows);
+
+        setForm({
+            customer_id: String(value.customer_id),
+            branch_id: String(value.branch_id),
+            invoice_number: value.invoice_number || '',
+            date: value.date,
+            notes: value.notes || '',
+            discount_amount: Number(value.discount_amount || 0),
+            lines: [...mappedLines, ...padding]
+        });
+    }, []);
+
+    const load = useCallback(async () => {
+        setIsLoading(true);
+        setLoadError('');
+        try {
+            const requests: [
+                Promise<{ items: Customer[] }>,
+                Promise<{ items: Branch[] }>,
+                Promise<{ items: Product[] }>,
+                Promise<{ items: Account[] }>,
+                Promise<{ items: SalesInvoice[] }>,
+                Promise<SalesInvoice | null>
+            ] = [
+                api<{ items: Customer[] }>('/customers'),
+                api<{ items: Branch[] }>('/branches'),
+                api<{ items: Product[] }>('/inventory/products?isActive=true&pageSize=500'),
+                api<{ items: Account[] }>('/accounting/accounts'),
+                api<{ items: SalesInvoice[] }>('/sales-invoices'),
+                !isNew ? api<SalesInvoice>(`/sales-invoices/${id}`) : Promise.resolve(null)
+            ];
+
+            const [customerData, branchData, productData, accountData, invoiceListData, invoiceData] =
+                await Promise.all(requests);
+
+            const customerList = customerData.items || [];
+            const branchList = branchData.items || [];
+            const productList = productData.items || [];
+
+            setCustomers(customerList);
+            setBranches(branchList);
+            setProducts(productList);
+            setAccounts(accountData.items || []);
+            setAllInvoices(invoiceListData.items || []);
+
+            if (invoiceData) {
+                applyInvoice(invoiceData);
+            } else {
+                setForm(prev => {
+                    const defaultCust = customerIdFromQuery || (customerList[0] ? String(customerList[0].id) : '');
+                    const defaultBranch = branchList[0] ? String(branchList[0].id) : '';
+                    return {
+                        ...prev,
+                        customer_id: prev.customer_id || defaultCust,
+                        branch_id: prev.branch_id || defaultBranch,
+                        lines: prev.lines.length >= DEFAULT_GRID_ROWS ? prev.lines : createBlankRows(DEFAULT_GRID_ROWS)
+                    };
+                });
+            }
+        } catch (err: any) {
+            setLoadError(err.message || 'فشل تحميل بيانات فاتورة المبيعات.');
+        } finally {
+            setIsLoading(false);
+        }
+    }, [api, id, isNew, applyInvoice, customerIdFromQuery]);
+
+    useEffect(() => {
+        load();
+    }, [load]);
+
+    const readOnly = Boolean(invoice && (invoice.status === 'POSTED' || invoice.status === 'CANCELLED'));
+    const totals = useMemo(() => calculateSalesInvoiceTotals(form), [form]);
+
+    const selectedCustomer = useMemo(
+        () => customers.find(c => String(c.id) === form.customer_id),
+        [customers, form.customer_id]
+    );
+
+    const selectedBranch = useMemo(
+        () => branches.find(b => String(b.id) === form.branch_id),
+        [branches, form.branch_id]
+    );
+
+    // Navigation between invoices
+    const currentInvoiceIndex = useMemo(() => {
+        if (!invoice) return -1;
+        return allInvoices.findIndex(inv => inv.id === invoice.id);
+    }, [allInvoices, invoice]);
+
+    const hasPrev = currentInvoiceIndex > 0;
+    const hasNext = currentInvoiceIndex >= 0 && currentInvoiceIndex < allInvoices.length - 1;
+
+    const navigateToInvoice = (targetId: string | number) => {
+        navigate(`/sales-invoices/${targetId}`);
+    };
+
+    // Row management
+    const updateLine = (key: string, patch: Partial<SalesInvoiceFormLine>) => {
+        if (readOnly) return;
+        setForm(curr => {
+            const nextLines = curr.lines.map((line, idx) => {
+                if (line.key !== key) return line;
+                const updated = { ...line, ...patch };
+                // If user is editing the last line, automatically append 2 blank rows
+                if (idx === curr.lines.length - 1 && patch.product_id) {
+                    setTimeout(() => addMoreRows(2), 50);
+                }
+                return updated;
+            });
+            return { ...curr, lines: nextLines };
+        });
+    };
+
+    const addMoreRows = (count = 4) => {
+        if (readOnly) return;
+        setForm(curr => ({
+            ...curr,
+            lines: [...curr.lines, ...createBlankRows(count)]
+        }));
+    };
+
+    const clearLine = (key: string) => {
+        if (readOnly) return;
+        setForm(curr => ({
+            ...curr,
+            lines: curr.lines.map(line => line.key === key ? createBlankLine(0) : line)
+        }));
+    };
+
+    const selectProduct = (line: SalesInvoiceFormLine, productId: string) => {
+        const prod = products.find(p => String(p.id) === productId);
+        updateLine(line.key, {
+            product_id: productId,
+            product_name: prod?.name || '',
+            product_sku: prod?.sku || '',
+            unit_name: prod?.unit_name || '',
+            unit_abbr: prod?.unit_abbr || '',
+            unit_price: Number(prod?.price || 0),
+            quantity: line.quantity && line.quantity > 0 ? line.quantity : 1,
+            tax_amount: 0,
+            discount_rate: 0
+        });
+    };
+
+    const save = async (postDirectly: boolean) => {
+        const activeLines = form.lines.filter(l => Boolean(l.product_id) && l.quantity > 0);
+        if (activeLines.length === 0) {
+            toast.error('يجب إدخال مادة واحدة على الأقل بالكمية والسعر.');
+            return;
+        }
+        if (!form.customer_id) {
+            toast.error('يرجى تحديد العميل أو الزبون.');
+            return;
+        }
+        if (!form.branch_id) {
+            toast.error('يرجى تحديد مستودع الإخراج.');
+            return;
+        }
+
+        const payload = buildSalesInvoicePayload(form);
+        setSavingAction(postDirectly ? 'post' : 'draft');
+        try {
+            let savedId: string | number | undefined = invoice?.id;
+            if (isNew) {
+                const created = await api<{ id: string | number }>('/sales-invoices', {
+                    method: 'POST',
+                    body: JSON.stringify({ ...payload, status: postDirectly ? 'POSTED' : 'DRAFT' })
+                });
+                savedId = created.id;
+            } else if (invoice?.status === 'DRAFT') {
+                await api(`/sales-invoices/${invoice.id}`, {
+                    method: 'PUT',
+                    body: JSON.stringify(payload)
+                });
+                if (postDirectly) {
+                    await api(`/sales-invoices/${invoice.id}/post`, { method: 'POST' });
+                }
+            }
+            toast.success(postDirectly ? 'تم ترحيل وقيد فاتورة المبيعات بنجاح.' : 'تم حفظ مسودة فاتورة المبيعات بنجاح.');
+            if (savedId) {
+                navigate(`/sales-invoices/${savedId}`);
+            } else {
+                navigate('/sales-invoices');
+            }
+        } catch (err: any) {
+            toast.error(err.message || 'فشل حفظ فاتورة المبيعات.');
+        } finally {
+            setSavingAction(null);
+        }
+    };
+
+    const recordPayment = async () => {
+        if (!invoice) return;
+        if (payment.amount <= 0) {
+            toast.error('يجب إدخال مبلغ سداد أكبر من الصفر.');
+            return;
+        }
+        setSavingAction('payment');
+        try {
+            await api(`/sales-invoices/${invoice.id}/payments`, {
+                method: 'POST',
+                body: JSON.stringify({
+                    amount: payment.amount,
+                    date: payment.date,
+                    account_id: payment.account_id ? Number(payment.account_id) : undefined,
+                    payment_method: payment.payment_method,
+                    reference_number: payment.reference_number || undefined,
+                    notes: payment.notes || undefined
+                })
+            });
+            toast.success('تم تسجيل الدفعة النقدية بنجاح.');
+            setPaymentOpen(false);
+            load();
+        } catch (err: any) {
+            toast.error(err.message || 'فشل تسجيل الدفعة.');
+        } finally {
+            setSavingAction(null);
+        }
+    };
+
+    const createFullReturn = async () => {
+        if (!invoice) return;
+        if (!returnReason.trim()) {
+            toast.error('يرجى كتابة سبب الإرجاع.');
+            return;
+        }
+        setSavingAction('return');
+        try {
+            await api(`/sales-invoices/${invoice.id}/returns`, {
+                method: 'POST',
+                body: JSON.stringify({
+                    reason: returnReason,
+                    lines: (invoice.lines || []).map(line => ({
+                        product_id: line.product_id,
+                        quantity: line.quantity,
+                        unit_price: line.unit_price
+                    }))
+                })
+            });
+            toast.success('تم إنشاء مرتجع المبيعات بنجاح.');
+            setReturnOpen(false);
+            load();
+        } catch (err: any) {
+            toast.error(err.message || 'فشل إنشاء المرتجع.');
+        } finally {
+            setSavingAction(null);
+        }
+    };
+
+    const openJournalVoucher = async () => {
+        if (!invoice?.journal_entry_id) {
+            toast.info('هذه الفاتورة غير مرحلة محاسبياً بعد أو ليس لها سند قيد.');
+            return;
+        }
+        try {
+            const entry = await api<any>(`/accounting/entries/${invoice.journal_entry_id}`);
+            setJournalData(entry);
+            setJournalModalOpen(true);
+        } catch {
+            navigate(`/accounting/journals`);
+        }
+    };
+
+    if (isLoading) return <LoadingState message={t('common.loading', 'جاري تحميل فاتورة المبيعات...')} />;
+
+    return (
+        <div className="alameen-invoice-window">
+            {/* Top Window Title Tab & Navigation Ribbon */}
+            <div className="alameen-window-topbar">
+                <div className="alameen-tab-tag">
+                    <span className="alameen-tab-tag__title">مبيعات</span>
+                    {invoice && (
+                        <span className={`alameen-status-pill alameen-status-pill--${invoice.status.toLowerCase()}`}>
+                            {invoice.status === 'POSTED' ? 'مرحلة ومقيدة' : invoice.status === 'DRAFT' ? 'مسودة' : 'ملغاة'}
+                        </span>
+                    )}
+                </div>
+
+                <div className="alameen-nav-controls">
+                    <button
+                        type="button"
+                        className="alameen-nav-btn"
+                        disabled={!hasPrev}
+                        onClick={() => allInvoices[0] && navigateToInvoice(allInvoices[0].id)}
+                        title="الفاتورة الأولى |<<"
+                    >
+                        |«
+                    </button>
+                    <button
+                        type="button"
+                        className="alameen-nav-btn"
+                        disabled={!hasPrev}
+                        onClick={() => hasPrev && navigateToInvoice(allInvoices[currentInvoiceIndex - 1].id)}
+                        title="السابقة <"
+                    >
+                        ‹
+                    </button>
+                    <div className="alameen-nav-indicator">
+                        <span className="alameen-nav-label">رقم الفاتورة:</span>
+                        <input
+                            type="text"
+                            className="alameen-nav-input"
+                            value={form.invoice_number || invoice?.invoice_number || ''}
+                            readOnly
+                        />
+                    </div>
+                    <button
+                        type="button"
+                        className="alameen-nav-btn"
+                        disabled={!hasNext}
+                        onClick={() => hasNext && navigateToInvoice(allInvoices[currentInvoiceIndex + 1].id)}
+                        title="التالية >"
+                    >
+                        ›
+                    </button>
+                    <button
+                        type="button"
+                        className="alameen-nav-btn"
+                        disabled={!hasNext}
+                        onClick={() => allInvoices.length > 0 && navigateToInvoice(allInvoices[allInvoices.length - 1].id)}
+                        title="الفاتورة الأخيرة >>|"
+                    >
+                        »|
+                    </button>
+
+                    <button
+                        type="button"
+                        className="alameen-nav-btn alameen-nav-btn--search"
+                        onClick={() => navigate('/sales-invoices')}
+                        title="بحث في الفواتير السابقة"
+                    >
+                        🔍
+                    </button>
+
+                    <div className="alameen-security-badge">
+                        <span className="alameen-security-icon">🛡️</span>
+                        <span>درجة السرية:</span>
+                        <strong>عادي (0)</strong>
+                    </div>
+                </div>
+            </div>
+
+            {loadError && <div className="alameen-error-banner">{loadError}</div>}
+
+            {/* Header Form Grid (الترويسة المطابقة للأنظمة السورية) */}
+            <div className="alameen-header-card">
+                <div className="alameen-header-grid">
+                    {/* Row 1 */}
+                    <div className="alameen-field-row">
+                        <label className="alameen-field-label">العميل / الزبون:</label>
+                        <div className="alameen-input-group">
+                            <select
+                                className="alameen-select"
+                                value={form.customer_id}
+                                onChange={e => setForm(c => ({ ...c, customer_id: e.target.value }))}
+                                disabled={readOnly}
+                            >
+                                <option value="">-- اختر العميل --</option>
+                                {customers.map(c => (
+                                    <option key={c.id} value={c.id}>
+                                        {c.name} {c.phone ? `(${c.phone})` : ''}
+                                    </option>
+                                ))}
+                            </select>
+                            <button
+                                type="button"
+                                className="alameen-icon-btn"
+                                onClick={() => navigate('/customers')}
+                                title="إدارة الزبائن"
+                            >
+                                🔍
+                            </button>
+                        </div>
+                    </div>
+
+                    <div className="alameen-field-row">
+                        <label className="alameen-field-label">الحساب المقابل:</label>
+                        <div className="alameen-input-group">
+                            <select
+                                className="alameen-select"
+                                value={form.payment_account_id}
+                                onChange={e => setForm(c => ({ ...c, payment_account_id: e.target.value }))}
+                                disabled={readOnly}
+                            >
+                                <option value="">1120 - ذمم الزبائن والعملاء (أجل)</option>
+                                <option value="1010">1010 - الصندوق والنقدية (نقداً)</option>
+                                <option value="1020">1020 - المصارف والبنوك (تحويل/شبكة)</option>
+                                {accounts
+                                    .filter(a => a.code.startsWith('101') || a.code.startsWith('102') || a.code.startsWith('112'))
+                                    .map(a => (
+                                        <option key={a.id} value={a.id}>
+                                            {a.code} - {a.name}
+                                        </option>
+                                    ))}
+                            </select>
+                            <button
+                                type="button"
+                                className="alameen-icon-btn"
+                                onClick={() => navigate('/accounting/accounts')}
+                                title="دليل الحسابات"
+                            >
+                                🔍
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* Row 2 */}
+                    <div className="alameen-field-row">
+                        <label className="alameen-field-label">العملة / التعادل:</label>
+                        <div className="alameen-currency-box">
+                            <input
+                                type="text"
+                                className="alameen-text-input alameen-text-input--sm"
+                                value="ل.س (ليرة سورية)"
+                                readOnly
+                            />
+                            <span className="alameen-exchange-label">سعر الصرف:</span>
+                            <input
+                                type="text"
+                                className="alameen-text-input alameen-text-input--sm alameen-text-input--num"
+                                value="1.00000"
+                                readOnly
+                            />
+                        </div>
+                    </div>
+
+                    <div className="alameen-field-row">
+                        <label className="alameen-field-label">تاريخ الفاتورة:</label>
+                        <div className="alameen-input-group">
+                            <input
+                                type="date"
+                                className="alameen-text-input"
+                                value={form.date}
+                                onChange={e => setForm(c => ({ ...c, date: e.target.value }))}
+                                disabled={readOnly}
+                            />
+                            <span className="alameen-addon-icon">📅</span>
+                        </div>
+                    </div>
+
+                    {/* Row 3 */}
+                    <div className="alameen-field-row">
+                        <label className="alameen-field-label">مستودع الإخراج:</label>
+                        <div className="alameen-input-group">
+                            <select
+                                className="alameen-select"
+                                value={form.branch_id}
+                                onChange={e => setForm(c => ({ ...c, branch_id: e.target.value }))}
+                                disabled={readOnly}
+                            >
+                                <option value="">-- المستودع / الفرع --</option>
+                                {branches.map(b => (
+                                    <option key={b.id} value={b.id}>
+                                        {b.name}
+                                    </option>
+                                ))}
+                            </select>
+                            <button
+                                type="button"
+                                className="alameen-icon-btn"
+                                onClick={() => navigate('/inventory')}
+                                title="المستودعات"
+                            >
+                                🔍
+                            </button>
+                        </div>
+                    </div>
+
+                    <div className="alameen-field-row">
+                        <label className="alameen-field-label">رقم الفاتورة الورقية:</label>
+                        <input
+                            type="text"
+                            className="alameen-text-input"
+                            value={form.invoice_number || invoice?.invoice_number || ''}
+                            onChange={e => setForm(c => ({ ...c, invoice_number: e.target.value }))}
+                            placeholder="مثال: فاتورة مبيعات 2084"
+                            disabled={readOnly}
+                        />
+                    </div>
+
+                    {/* Row 4 */}
+                    <div className="alameen-field-row">
+                        <label className="alameen-field-label">حساب الحسم:</label>
+                        <div className="alameen-input-group">
+                            <select
+                                className="alameen-select"
+                                value={form.discount_account_id}
+                                onChange={e => setForm(c => ({ ...c, discount_account_id: e.target.value }))}
+                                disabled={readOnly}
+                            >
+                                <option value="">4200 - الخصومات والتسويات (حسم ممنوح)</option>
+                                <option value="4100">4100 - تخفيض مباشر من الإيراد</option>
+                            </select>
+                            <button type="button" className="alameen-icon-btn" title="حساب الحسم">
+                                🔍
+                            </button>
+                        </div>
+                    </div>
+
+                    <div className="alameen-field-row alameen-field-row--wide">
+                        <label className="alameen-field-label">البيان والملاحظات:</label>
+                        <input
+                            type="text"
+                            className="alameen-text-input"
+                            value={form.notes}
+                            onChange={e => setForm(c => ({ ...c, notes: e.target.value }))}
+                            placeholder="بيان الفاتورة وتفاصيل البيع..."
+                            disabled={readOnly}
+                        />
+                    </div>
+                </div>
+            </div>
+
+            {/* Middle Section: Spreadsheet Grid of Pre-existing Multiple Rows */}
+            <div className="alameen-grid-container">
+                <div className="alameen-grid-table-wrap">
+                    <table className="alameen-grid-table">
+                        <thead>
+                            <tr>
+                                <th className="alameen-th alameen-th--num">م</th>
+                                <th className="alameen-th alameen-th--product">المادة / الصنف</th>
+                                <th className="alameen-th alameen-th--unit">الوحدة</th>
+                                <th className="alameen-th alameen-th--qty">الكمية</th>
+                                <th className="alameen-th alameen-th--price">الإفرادي</th>
+                                <th className="alameen-th alameen-th--discount">حسم %</th>
+                                <th className="alameen-th alameen-th--total">الإجمالي</th>
+                                <th className="alameen-th alameen-th--warehouse">مستودع الصنف</th>
+                                <th className="alameen-th alameen-th--notes">البيان</th>
+                                {!readOnly && <th className="alameen-th alameen-th--del">حذف</th>}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {form.lines.map((line, idx) => {
+                                const rowNum = idx + 1;
+                                const isZebra = rowNum % 2 === 0;
+                                const isActive = activeRowIndex === idx;
+                                const lineGross = Number(line.quantity || 0) * Number(line.unit_price || 0);
+                                const lineNet = lineGross * (1 - Number(line.discount_rate || 0) / 100);
+
+                                return (
+                                    <tr
+                                        key={line.key}
+                                        className={`alameen-tr ${isZebra ? 'alameen-tr--zebra' : 'alameen-tr--white'} ${
+                                            isActive ? 'alameen-tr--active' : ''
+                                        }`}
+                                        onClick={() => setActiveRowIndex(idx)}
+                                    >
+                                        <td className="alameen-td alameen-td--num">{rowNum}</td>
+                                        <td className="alameen-td alameen-td--product">
+                                            <select
+                                                className="alameen-cell-select"
+                                                value={line.product_id}
+                                                onChange={e => selectProduct(line, e.target.value)}
+                                                disabled={readOnly}
+                                            >
+                                                <option value="">-- اضغط لاختيار المادة --</option>
+                                                {products.map(p => (
+                                                    <option key={p.id} value={p.id}>
+                                                        {p.sku ? `[${p.sku}] ` : ''}{p.name}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </td>
+                                        <td className="alameen-td alameen-td--unit">
+                                            <input
+                                                type="text"
+                                                className="alameen-cell-input alameen-cell-input--readonly"
+                                                value={line.unit_abbr || line.unit_name || (line.product_id ? 'وجبة' : '')}
+                                                readOnly
+                                            />
+                                        </td>
+                                        <td className="alameen-td alameen-td--qty">
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                step="0.001"
+                                                className="alameen-cell-input alameen-cell-input--num"
+                                                value={line.quantity === 0 && !line.product_id ? '' : line.quantity}
+                                                onChange={e => updateLine(line.key, { quantity: Number(e.target.value) })}
+                                                placeholder="0.00"
+                                                disabled={readOnly}
+                                            />
+                                        </td>
+                                        <td className="alameen-td alameen-td--price">
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                step="0.01"
+                                                className="alameen-cell-input alameen-cell-input--num"
+                                                value={line.unit_price === 0 && !line.product_id ? '' : line.unit_price}
+                                                onChange={e => updateLine(line.key, { unit_price: Number(e.target.value) })}
+                                                placeholder="0.00"
+                                                disabled={readOnly}
+                                            />
+                                        </td>
+                                        <td className="alameen-td alameen-td--discount">
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                max="100"
+                                                step="0.1"
+                                                className="alameen-cell-input alameen-cell-input--num"
+                                                value={line.discount_rate === 0 ? '' : line.discount_rate}
+                                                onChange={e => updateLine(line.key, { discount_rate: Number(e.target.value) })}
+                                                placeholder="0%"
+                                                disabled={readOnly}
+                                            />
+                                        </td>
+                                        <td className="alameen-td alameen-td--total">
+                                            <span className="alameen-cell-total">
+                                                {lineNet > 0 ? lineNet.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '0.00'}
+                                            </span>
+                                        </td>
+                                        <td className="alameen-td alameen-td--warehouse">
+                                            <input
+                                                type="text"
+                                                className="alameen-cell-input alameen-cell-input--readonly"
+                                                value={selectedBranch?.name || 'المستودع الرئيسي'}
+                                                readOnly
+                                            />
+                                        </td>
+                                        <td className="alameen-td alameen-td--notes">
+                                            <input
+                                                type="text"
+                                                className="alameen-cell-input"
+                                                value={line.notes || ''}
+                                                onChange={e => updateLine(line.key, { notes: e.target.value })}
+                                                placeholder="ملاحظة السطر..."
+                                                disabled={readOnly}
+                                            />
+                                        </td>
+                                        {!readOnly && (
+                                            <td className="alameen-td alameen-td--del">
+                                                <button
+                                                    type="button"
+                                                    className="alameen-del-btn"
+                                                    onClick={() => clearLine(line.key)}
+                                                    title="تفريغ هذا السطر"
+                                                >
+                                                    ×
+                                                </button>
+                                            </td>
+                                        )}
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                </div>
+
+                {!readOnly && (
+                    <div className="alameen-grid-foot-actions">
+                        <button type="button" className="alameen-add-rows-btn" onClick={() => addMoreRows(4)}>
+                            + إضافة 4 أسطر إضافية للجدول
+                        </button>
+                        <span className="alameen-grid-hint">
+                            💡 النظام يقبل إدخال مباشر بدون الحاجة لفتح نوافذ، والأسطر الفارغة تُستثنى تلقائياً عند الحفظ.
+                        </span>
+                    </div>
+                )}
+            </div>
+
+            {/* Accounting Sub-Table (مطابق لما أسفل جدول المواد في برنامج الأمين) */}
+            <div className="alameen-sub-accounting-section">
+                <div className="alameen-sub-accounting-table">
+                    <div className="alameen-sub-row alameen-sub-row--green">
+                        <div className="alameen-sub-col alameen-sub-col--badge">
+                            <span className="alameen-acc-badge alameen-acc-badge--green">4100</span>
+                        </div>
+                        <div className="alameen-sub-col alameen-sub-col--name">
+                            <strong>مبيعات الأغذية والمشروبات والمطعم</strong> (حساب الإيراد - دائن)
+                        </div>
+                        <div className="alameen-sub-col alameen-sub-col--val">
+                            صافي قيمة المبيعات: <strong>{formatCurrency(totals.subtotal)}</strong>
+                        </div>
+                    </div>
+                    <div className="alameen-sub-row alameen-sub-row--blue">
+                        <div className="alameen-sub-col alameen-sub-col--badge">
+                            <span className="alameen-acc-badge alameen-acc-badge--blue">
+                                {form.payment_account_id === '1010' ? '1010' : form.payment_account_id === '1020' ? '1020' : '1120'}
+                            </span>
+                        </div>
+                        <div className="alameen-sub-col alameen-sub-col--name">
+                            <strong>{selectedCustomer?.name || 'حساب الزبون / الصندوق'}</strong> (الحساب المدين - المستحق)
+                        </div>
+                        <div className="alameen-sub-col alameen-sub-col--val">
+                            المطلوب تحصيله: <strong>{formatCurrency(totals.total)}</strong>
+                        </div>
+                    </div>
+                </div>
+
+                <div className="alameen-sub-adjustments">
+                    <div className="alameen-adjust-field">
+                        <label>حسم إضافي على الفاتورة (مبلغ):</label>
+                        <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            className="alameen-adjust-input"
+                            value={form.discount_amount === 0 ? '' : form.discount_amount}
+                            onChange={e => setForm(c => ({ ...c, discount_amount: Number(e.target.value) }))}
+                            placeholder="0.00"
+                            disabled={readOnly}
+                        />
+                    </div>
+                </div>
+            </div>
+
+            {/* Bottom Section: Iconic Dual Big LCD Totals Display & Action Ribbon */}
+            <div className="alameen-bottom-dock">
+                {/* Big Totals Boxes - EXACTLY matching the classic Syrian ERP layout */}
+                <div className="alameen-big-totals-cluster">
+                    {/* Big Blue Box: الصافي */}
+                    <div className="alameen-lcd-box alameen-lcd-box--blue">
+                        <div className="alameen-lcd-box__val">
+                            {totals.total.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </div>
+                        <div className="alameen-lcd-box__label">الصافي</div>
+                    </div>
+
+                    {/* Dark Box: المجموع */}
+                    <div className="alameen-lcd-box alameen-lcd-box--dark">
+                        <div className="alameen-lcd-box__val">
+                            {totals.gross.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </div>
+                        <div className="alameen-lcd-box__label">المجموع</div>
+                    </div>
+
+                    <div className="alameen-totals-links">
+                        <button
+                            type="button"
+                            className="alameen-totals-link-btn"
+                            onClick={() => setAccountsModalOpen(true)}
+                        >
+                            🏷️ حسابات الفاتورة
+                        </button>
+                        <button
+                            type="button"
+                            className="alameen-totals-link-btn"
+                            onClick={() => setInfoModalOpen(true)}
+                        >
+                            📋 معلومات الفاتورة
+                        </button>
+                    </div>
+                </div>
+
+                {/* Classic ERP Bottom Action Ribbon */}
+                <div className="alameen-action-ribbon">
+                    {!readOnly && (
+                        <>
+                            <button
+                                type="button"
+                                className="alameen-ribbon-btn alameen-ribbon-btn--primary"
+                                onClick={() => save(true)}
+                                disabled={Boolean(savingAction)}
+                            >
+                                <span className="alameen-ribbon-icon">➕</span>
+                                <span className="alameen-ribbon-text">إضافة وترحيل</span>
+                            </button>
+
+                            <button
+                                type="button"
+                                className="alameen-ribbon-btn alameen-ribbon-btn--secondary"
+                                onClick={() => save(false)}
+                                disabled={Boolean(savingAction)}
+                            >
+                                <span className="alameen-ribbon-icon">💾</span>
+                                <span className="alameen-ribbon-text">حفظ مسودة</span>
+                            </button>
+                        </>
+                    )}
+
+                    <button
+                        type="button"
+                        className="alameen-ribbon-btn"
+                        onClick={() => {
+                            setInvoice(null);
+                            setForm(emptyForm());
+                            navigate('/sales-invoices/new');
+                        }}
+                    >
+                        <span className="alameen-ribbon-icon">📄</span>
+                        <span className="alameen-ribbon-text">جديد</span>
+                    </button>
+
+                    <button
+                        type="button"
+                        className="alameen-ribbon-btn"
+                        onClick={() => window.print()}
+                    >
+                        <span className="alameen-ribbon-icon">🖨️</span>
+                        <span className="alameen-ribbon-text">طباعة</span>
+                    </button>
+
+                    <button
+                        type="button"
+                        className="alameen-ribbon-btn"
+                        onClick={openJournalVoucher}
+                        title="عرض سند القيد المحاسبي المتولد"
+                    >
+                        <span className="alameen-ribbon-icon">📜</span>
+                        <span className="alameen-ribbon-text">سند القيد</span>
+                    </button>
+
+                    {invoice?.status === 'POSTED' && (
+                        <>
+                            <button
+                                type="button"
+                                className="alameen-ribbon-btn alameen-ribbon-btn--secondary"
+                                onClick={() => {
+                                    setPayment(curr => ({ ...curr, amount: totals.total }));
+                                    setPaymentOpen(true);
+                                }}
+                            >
+                                <span className="alameen-ribbon-icon">💳</span>
+                                <span className="alameen-ribbon-text">سداد دفعة</span>
+                            </button>
+
+                            <button
+                                type="button"
+                                className="alameen-ribbon-btn alameen-ribbon-btn--danger"
+                                onClick={() => setReturnOpen(true)}
+                            >
+                                <span className="alameen-ribbon-icon">↩️</span>
+                                <span className="alameen-ribbon-text">مرتجع</span>
+                            </button>
+                        </>
+                    )}
+
+                    {form.customer_id && (
+                        <button
+                            type="button"
+                            className="alameen-ribbon-btn"
+                            onClick={() => navigate(`/customers/${form.customer_id}/statement`)}
+                        >
+                            <span className="alameen-ribbon-icon">📊</span>
+                            <span className="alameen-ribbon-text">كشف الزبون</span>
+                        </button>
+                    )}
+
+                    <button
+                        type="button"
+                        className="alameen-ribbon-btn alameen-ribbon-btn--cancel"
+                        onClick={() => navigate('/sales-invoices')}
+                    >
+                        <span className="alameen-ribbon-icon">❌</span>
+                        <span className="alameen-ribbon-text">إلغاء الأمر</span>
+                    </button>
+                </div>
+            </div>
+
+            {/* Record Payment Modal */}
+            <Modal
+                isOpen={paymentOpen}
+                onClose={() => setPaymentOpen(false)}
+                title="تسجيل دفعة نقدية / سداد للفاتورة"
+                size="sm"
+                footer={(
+                    <>
+                        <Button variant="secondary" onClick={() => setPaymentOpen(false)}>إلغاء</Button>
+                        <Button variant="primary" onClick={recordPayment} isLoading={savingAction === 'payment'}>
+                            تأكيد التحصيل
+                        </Button>
+                    </>
+                )}
+            >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                    <Input
+                        label="المبلغ المحصل"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={payment.amount}
+                        onChange={e => setPayment(c => ({ ...c, amount: Number(e.target.value) }))}
+                        required
+                    />
+                    <Input
+                        label="تاريخ الدفعة"
+                        type="date"
+                        value={payment.date}
+                        onChange={e => setPayment(c => ({ ...c, date: e.target.value }))}
+                        required
+                    />
+                    <Input
+                        label="البيان أو رقم السند"
+                        value={payment.reference_number}
+                        onChange={e => setPayment(c => ({ ...c, reference_number: e.target.value }))}
+                        placeholder="رقم الإيصال أو الشيك..."
+                    />
+                </div>
+            </Modal>
+
+            {/* Return Modal */}
+            <Modal
+                isOpen={returnOpen}
+                onClose={() => setReturnOpen(false)}
+                title="إنشاء مرتجع مبيعات كلي لهذه الفاتورة"
+                size="sm"
+                footer={(
+                    <>
+                        <Button variant="secondary" onClick={() => setReturnOpen(false)}>إلغاء</Button>
+                        <Button variant="danger" onClick={createFullReturn} isLoading={savingAction === 'return'}>
+                            تأكيد الإرجاع
+                        </Button>
+                    </>
+                )}
+            >
+                <Input
+                    label="سبب الإرجاع أو الملاحظات"
+                    multiline
+                    rows={3}
+                    value={returnReason}
+                    onChange={e => setReturnReason(e.target.value)}
+                    placeholder="اكتب سبب إرجاع المواد من الزبون..."
+                    required
+                />
+            </Modal>
+
+            {/* Journal Voucher Modal */}
+            <Modal
+                isOpen={journalModalOpen}
+                onClose={() => setJournalModalOpen(false)}
+                title={`سند القيد المحاسبي المتولد - ${invoice?.invoice_number || ''}`}
+                size="lg"
+                footer={(
+                    <Button variant="primary" onClick={() => setJournalModalOpen(false)}>إغلاق</Button>
+                )}
+            >
+                {journalData ? (
+                    <div className="alameen-voucher-modal">
+                        <div className="alameen-voucher-head">
+                            <div><strong>رقم القيد:</strong> {journalData.id}</div>
+                            <div><strong>التاريخ:</strong> {journalData.date}</div>
+                            <div><strong>البيان:</strong> {journalData.description}</div>
+                        </div>
+                        <table className="alameen-voucher-table">
+                            <thead>
+                                <tr>
+                                    <th>الحساب</th>
+                                    <th>مدين</th>
+                                    <th>دائن</th>
+                                    <th>ملاحظة السطر</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {(journalData.lines || []).map((line: any, idx: number) => (
+                                    <tr key={idx}>
+                                        <td>{line.account_code} - {line.account_name}</td>
+                                        <td className="alameen-voucher-num">{Number(line.debit || 0).toFixed(2)}</td>
+                                        <td className="alameen-voucher-num">{Number(line.credit || 0).toFixed(2)}</td>
+                                        <td>{line.description || '-'}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                ) : (
+                    <div>جاري تحميل بيانات القيد المحاسبي...</div>
+                )}
+            </Modal>
+
+            {/* Accounts Breakdown Modal */}
+            <Modal
+                isOpen={accountsModalOpen}
+                onClose={() => setAccountsModalOpen(false)}
+                title="توزيع حسابات الفاتورة المحاسبية"
+                size="md"
+                footer={<Button variant="primary" onClick={() => setAccountsModalOpen(false)}>حسناً</Button>}
+            >
+                <div className="alameen-info-list">
+                    <div className="alameen-info-item">
+                        <span>حساب المبيعات / الإيراد (دائن):</span>
+                        <strong>4100 - مبيعات الأغذية والمشروبات والمطعم</strong>
+                    </div>
+                    <div className="alameen-info-item">
+                        <span>حساب الزبون / المدين (مدين):</span>
+                        <strong>{selectedCustomer?.name || 'ذمم الزبائن والعملاء'}</strong>
+                    </div>
+                    <div className="alameen-info-item">
+                        <span>حساب حسم المبيعات الممنوح:</span>
+                        <strong>4200 - الخصومات والتسويات</strong>
+                    </div>
+                    <div className="alameen-info-item">
+                        <span>صافي قيمة المواد:</span>
+                        <strong>{formatCurrency(totals.subtotal)}</strong>
+                    </div>
+                    <div className="alameen-info-item">
+                        <span>إجمالي المستحق النهائي:</span>
+                        <strong className="text-primary">{formatCurrency(totals.total)}</strong>
+                    </div>
+                </div>
+            </Modal>
+
+            {/* Invoice Info Modal */}
+            <Modal
+                isOpen={infoModalOpen}
+                onClose={() => setInfoModalOpen(false)}
+                title="معلومات الفاتورة والعمليات"
+                size="md"
+                footer={<Button variant="primary" onClick={() => setInfoModalOpen(false)}>حسناً</Button>}
+            >
+                <div className="alameen-info-list">
+                    <div className="alameen-info-item">
+                        <span>رقم الفاتورة:</span>
+                        <strong>{form.invoice_number || invoice?.invoice_number}</strong>
+                    </div>
+                    <div className="alameen-info-item">
+                        <span>تاريخ الإنشاء:</span>
+                        <strong>{form.date}</strong>
+                    </div>
+                    <div className="alameen-info-item">
+                        <span>المستودع:</span>
+                        <strong>{selectedBranch?.name || 'المستودع الرئيسي'}</strong>
+                    </div>
+                    <div className="alameen-info-item">
+                        <span>الزبون:</span>
+                        <strong>{selectedCustomer?.name || 'زبون عام نقدي'}</strong>
+                    </div>
+                    <div className="alameen-info-item">
+                        <span>العملة:</span>
+                        <strong>ليرة سورية (SYP)</strong>
+                    </div>
+                    <div className="alameen-info-item">
+                        <span>عدد المواد المدخلة:</span>
+                        <strong>{form.lines.filter(l => Boolean(l.product_id) && l.quantity > 0).length} مادة</strong>
+                    </div>
+                </div>
+            </Modal>
+        </div>
+    );
+};
+
+export default SalesInvoiceEditor;

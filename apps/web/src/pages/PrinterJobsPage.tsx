@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Card, CardContent, CardHeader, CardTitle, PageHeader, Select, StatusBadge, Table, useToast, Column } from '@dms/ui';
+import { Button, Card, CardContent, CardHeader, CardTitle, Modal, PageHeader, Select, StatusBadge, Table, useToast, useConfirmDialog, Column } from '@dms/ui';
 import { BackButton } from '../components/BackButton';
 import PermissionGate from '../components/PermissionGate';
 import { useApi } from '../hooks/useApi';
 import { PERMISSIONS } from '../lib/permissions';
 import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router-dom';
 import { PrintJob } from '../types/printing';
 import '../styles/PrinterJobsPage.css';
 
@@ -15,18 +16,30 @@ const PrinterJobsPage: React.FC = () => {
     const api = useApi();
     const toast = useToast();
     const { t, i18n } = useTranslation();
+    const [searchParams, setSearchParams] = useSearchParams();
     const locale = i18n.language === 'ar' ? 'ar' : 'en-US';
     const [jobs, setJobs] = useState<PrintJob[]>([]);
-    const [status, setStatus] = useState('');
-    const [type, setType] = useState('');
+    const [status, setStatus] = useState(() => {
+        const requested = searchParams.get('status') || '';
+        return STATUS_OPTIONS.includes(requested) ? requested : '';
+    });
+    const [type, setType] = useState(() => {
+        const requested = searchParams.get('type') || '';
+        return TYPE_OPTIONS.includes(requested) ? requested : '';
+    });
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState('');
+    const { confirm, confirmationDialog } = useConfirmDialog();
+    const [historyJob, setHistoryJob] = useState<PrintJob | null>(null);
+    const [historyItems, setHistoryItems] = useState<Array<{ id: number; device_key?: string | null; outcome: string; error_message?: string | null; created_at?: string | null }>>([]);
+    const [historyLoading, setHistoryLoading] = useState(false);
 
     const statusLabels = useMemo(() => ({
         PENDING: t('settings.printing.jobs.status.pending'),
         LOCKED: t('settings.printing.jobs.status.locked'),
         PRINTING: t('settings.printing.jobs.status.printing'),
-        SUCCESS: t('settings.printing.jobs.status.success'),
+        // SUCCESS only means the Windows spooler accepted the job, not that paper came out.
+        SUCCESS: t('settings.printing.jobs.status.successSent', 'أُرسلت إلى Windows'),
         FAILED: t('settings.printing.jobs.status.failed'),
         CANCELLED: t('settings.printing.jobs.status.cancelled')
     }), [t]);
@@ -68,6 +81,15 @@ const PrinterJobsPage: React.FC = () => {
         loadJobs();
     }, [loadJobs]);
 
+    useEffect(() => {
+        const next = new URLSearchParams(searchParams);
+        if (status) next.set('status', status); else next.delete('status');
+        if (type) next.set('type', type); else next.delete('type');
+        if (next.toString() !== searchParams.toString()) {
+            setSearchParams(next, { replace: true });
+        }
+    }, [searchParams, setSearchParams, status, type]);
+
     const handleRetry = async (jobId: string) => {
         try {
             await api(`/printing/jobs/${jobId}/retry`, { method: 'POST' });
@@ -75,6 +97,40 @@ const PrinterJobsPage: React.FC = () => {
             loadJobs();
         } catch (err: any) {
             toast.error(err?.message || t('errors.printJobs.retryFailed'));
+        }
+    };
+
+    // A job that reached the Windows spooler may already be on paper: confirm
+    // with the cashier before any reprint instead of claiming impossibility.
+    const handleRetryWithConfirm = async (job: PrintJob) => {
+        const maybePrinted = job.status === 'PRINTING' || Boolean((job as any).spooler_accepted_at);
+        if (maybePrinted) {
+            const confirmed = await confirm({
+                message: t(
+                    'settings.printing.jobs.confirmReprint',
+                    'قد تكون هذه الورقة خرجت فعلاً من الطابعة. تحقق من الورق أولاً — هل تريد إعادة الطباعة؟'
+                ),
+                confirmLabel: t('settings.printing.jobs.actions.reprint', 'إعادة الطباعة'),
+                cancelLabel: t('common.cancel'),
+                destructive: true
+            });
+            if (!confirmed) return;
+        }
+        await handleRetry(job.id);
+    };
+
+    const openHistory = async (job: PrintJob) => {
+        setHistoryJob(job);
+        setHistoryItems([]);
+        setHistoryLoading(true);
+        try {
+            const data = await api<{ items: Array<{ id: number; device_key?: string | null; outcome: string; error_message?: string | null; created_at?: string | null }> }>(`/printing/jobs/${job.id}/attempts`);
+            setHistoryItems(data.items || []);
+        } catch (err: any) {
+            toast.error(err?.message || t('errors.printJobs.loadFailed'));
+            setHistoryJob(null);
+        } finally {
+            setHistoryLoading(false);
         }
     };
 
@@ -116,9 +172,16 @@ const PrinterJobsPage: React.FC = () => {
                 header: t('settings.printing.jobs.table.status'),
                 accessorKey: 'status',
                 cell: (row: PrintJob) => (
-                    <StatusBadge variant={row.status === 'FAILED' ? 'danger' : row.status === 'SUCCESS' ? 'success' : 'warning'} size="sm">
-                        {statusLabels[row.status as keyof typeof statusLabels] || row.status}
-                    </StatusBadge>
+                    <div>
+                        <StatusBadge variant={row.status === 'FAILED' ? 'danger' : row.status === 'SUCCESS' ? 'success' : 'warning'} size="sm">
+                            {statusLabels[row.status as keyof typeof statusLabels] || row.status}
+                        </StatusBadge>
+                        {row.status === 'PRINTING' && (
+                            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                                {t('settings.printing.jobs.printingHint', 'أُرسلت إلى Windows بانتظار التأكيد — تحقق من الورق قبل إعادة الطباعة.')}
+                            </div>
+                        )}
+                    </div>
                 )
             },
             {
@@ -136,16 +199,19 @@ const PrinterJobsPage: React.FC = () => {
                 accessorKey: 'id',
                 cell: (row: PrintJob) => (
                     <div className="printer-jobs-page__actions">
-                        {row.status === 'FAILED' && (
+                        {(row.status === 'FAILED' || row.status === 'PRINTING') && (
                             <PermissionGate
                                 perm={PERMISSIONS.SET_MANAGE_PRINTERS}
                                 tooltip={t('errors.printJobs.retryDenied')}
                             >
-                                <Button variant="secondary" size="sm" onClick={() => handleRetry(row.id)}>
+                                <Button variant="secondary" size="sm" onClick={() => handleRetryWithConfirm(row)}>
                                     {t('settings.printing.jobs.actions.retry')}
                                 </Button>
                             </PermissionGate>
                         )}
+                        <Button variant="ghost" size="sm" onClick={() => openHistory(row)}>
+                            {t('settings.printing.jobs.actions.history', 'السجل')}
+                        </Button>
                     </div>
                 )
             }
@@ -155,6 +221,7 @@ const PrinterJobsPage: React.FC = () => {
 
     return (
         <div className="printer-jobs-page">
+            {confirmationDialog}
             <PageHeader
                 title={t('settings.printing.jobs.title')}
                 subtitle={t('settings.printing.jobs.subtitle')}
@@ -221,12 +288,45 @@ const PrinterJobsPage: React.FC = () => {
                     <CardTitle>{t('settings.printing.jobs.table.title')}</CardTitle>
                 </CardHeader>
                 <CardContent>
-                    <Table data={jobs} columns={columns} isLoading={isLoading} />
-                    {!isLoading && jobs.length === 0 && (
-                        <div className="printer-jobs-page__empty">{t('settings.printing.jobs.empty')}</div>
-                    )}
+                    <Table
+                        data={jobs}
+                        columns={columns}
+                        isLoading={isLoading}
+                        loadingMessage={t('settings.printing.jobs.loading')}
+                        emptyMessage={t('settings.printing.jobs.empty')}
+                    />
                 </CardContent>
             </Card>
+
+            <Modal
+                isOpen={Boolean(historyJob)}
+                onClose={() => setHistoryJob(null)}
+                title={t('settings.printing.jobs.history.title', 'سجل محاولات المهمة')}
+                closeLabel={t('common.close')}
+                footer={(
+                    <div className="printer-jobs-page__modal-actions">
+                        <Button variant="secondary" onClick={() => setHistoryJob(null)}>
+                            {t('common.close')}
+                        </Button>
+                    </div>
+                )}
+            >
+                {historyLoading ? (
+                    <div>{t('settings.printing.jobs.loading')}</div>
+                ) : historyItems.length === 0 ? (
+                    <div>{t('settings.printing.jobs.history.empty', 'لا توجد محاولات مسجلة بعد.')}</div>
+                ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        {historyItems.map(item => (
+                            <div key={item.id} style={{ fontSize: 13, borderBottom: '1px solid var(--border-default)', paddingBottom: 6 }}>
+                                <div><strong>{item.outcome}</strong> · {formatDateTime(item.created_at)}</div>
+                                {item.device_key && <div style={{ fontSize: 12, color: 'var(--text-muted)' }} dir="ltr">{item.device_key}</div>}
+                                {item.error_message && <div style={{ fontSize: 12 }}>{item.error_message}</div>}
+                            </div>
+                        ))}
+                    </div>
+                )}
+            </Modal>
         </div>
     );
 };

@@ -16,7 +16,7 @@
     padding: var(--space-3) var(--space-4);
     font-size: var(--text-sm);
     font-weight: var(--font-medium);
-    color: var(--text-muted);
+    color: var(--text-secondary);
     background: transparent;
     border: none;
     border-bottom: 2px solid transparent;
@@ -31,8 +31,13 @@
 }
 
 .dms-tabs__tab--active {
-    color: var(--color-primary);
-    border-bottom-color: var(--color-primary);
+    color: #1d4ed8;
+    border-bottom-color: #1d4ed8;
+}
+
+.dark .dms-tabs__tab--active {
+    color: #93c5fd;
+    border-bottom-color: #60a5fa;
 }
 
 .dms-tabs__icon {

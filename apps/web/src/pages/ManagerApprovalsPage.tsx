@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { parseServerDate } from '../lib/serverDate';
 import { useApi } from '../hooks/useApi';
 import '../styles/InventoryPage.css';
 
@@ -96,7 +97,7 @@ const ManagerApprovalsPage: React.FC = () => {
                                     <td>{a.requested_by_name || `#${a.requested_by}`}</td>
                                     <td>{a.approved_by_name || `#${a.approved_by}`}</td>
                                     <td>{a.reason || '-'}</td>
-                                    <td>{new Date(a.created_at).toLocaleString('ar-SA')}</td>
+                                    <td>{parseServerDate(a.created_at).toLocaleString('ar-SA')}</td>
                                 </tr>
                             ))}
                         </tbody>

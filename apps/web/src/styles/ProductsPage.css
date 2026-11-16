@@ -13,6 +13,14 @@
     flex-wrap: wrap;
 }
 
+.products-page__actions svg,
+.products-page__error svg,
+.products-page__filter-actions svg,
+.products-page__empty-actions svg {
+    width: 17px;
+    height: 17px;
+}
+
 .products-page__grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
@@ -29,6 +37,12 @@
     margin-top: var(--space-2);
     font-size: var(--text-sm);
     color: var(--text-muted);
+}
+
+.products-page__filter-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: var(--space-3);
 }
 
 .products-page__summary {
@@ -87,6 +101,10 @@
     color: var(--color-danger);
     padding: var(--space-3) var(--space-4);
     border-radius: var(--radius-md);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
 }
 
 .products-page__loading {
@@ -100,6 +118,19 @@
     border-radius: var(--radius-md);
     text-align: center;
     color: var(--text-muted);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 220px;
+    justify-content: center;
+}
+
+.products-page__empty > svg {
+    width: 38px;
+    height: 38px;
+    color: var(--color-primary);
+    opacity: 0.7;
 }
 
 .products-page__empty-title {
@@ -110,6 +141,11 @@
 
 .products-page__empty-description {
     font-size: var(--text-sm);
+    max-width: 420px;
+}
+
+.products-page__empty-actions {
+    margin-top: var(--space-2);
 }
 
 .products-table__title {
@@ -139,10 +175,37 @@
     overflow: hidden;
     color: var(--text-muted);
     flex-shrink: 0;
+    position: relative;
+}
+
+.products-table__thumb-placeholder {
+    width: 20px;
+    height: 20px;
 }
 
 .products-table__thumb-img {
     width: 100%;
     height: 100%;
     object-fit: cover;
+    position: absolute;
+    inset: 0;
+}
+
+.products-page tbody tr {
+    cursor: pointer;
+}
+
+@media (max-width: 720px) {
+    .products-page__actions {
+        width: 100%;
+    }
+
+    .products-page__actions > * {
+        flex: 1 1 auto;
+    }
+
+    .products-page__error {
+        align-items: flex-start;
+        flex-direction: column;
+    }
 }

@@ -14,6 +14,7 @@ export interface SalesReportResponse {
 }
 
 export interface SalesTransactionItem {
+    id?: string;
     order_id: string;
     order_number?: string | null;
     created_at: string;
@@ -26,6 +27,7 @@ export interface SalesTransactionItem {
     total_price?: number;
     cost_at_time?: number;
     journal_entry_id?: string | null;
+    transaction_type?: 'PAYMENT' | 'REFUND';
 }
 
 export interface SessionsReportItem {
@@ -46,6 +48,7 @@ export interface SessionsReportItem {
     delivery_collected?: number;
     delivery_cash_collected?: number;
     cash_refunds?: number;
+    returns?: number;
     voids?: number;
     discounts?: number;
     cash_in?: number;
@@ -64,6 +67,56 @@ export interface SessionOrderItem {
     total_amount: number;
     payment_method?: string | null;
     journal_entry_id?: string | null;
+    status?: string;
+    order_type?: string;
+    payment_status?: string;
+    customer_name?: string | null;
+    discount_amount?: number;
+}
+
+export interface SessionDetailReport {
+    summary: SessionsReportItem;
+    orders: SessionOrderItem[];
+    payments: Array<{
+        id: string;
+        order_id?: string | null;
+        order_number?: string | null;
+        type: string;
+        method?: string | null;
+        amount: number;
+        status: string;
+        notes?: string | null;
+        created_at: string;
+    }>;
+    cashMovements: Array<{
+        id: string;
+        type: string;
+        method: string;
+        amount: number;
+        reason: string;
+        status: string;
+        created_at: string;
+        created_by_name?: string | null;
+        approved_by_name?: string | null;
+    }>;
+    returns: Array<{
+        id: string;
+        order_number?: string | null;
+        reason?: string | null;
+        total_refund: number;
+        created_at: string;
+        created_by_name?: string | null;
+    }>;
+    products: Array<{
+        product_id: number;
+        product_name: string;
+        sold_quantity: number;
+        returned_quantity: number;
+        net_quantity: number;
+        gross_sales: number;
+        returned_amount: number;
+        net_sales: number;
+    }>;
 }
 
 export interface InventoryReportItem {

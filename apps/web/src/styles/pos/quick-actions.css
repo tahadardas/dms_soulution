@@ -1,4 +1,5 @@
 .pos-actions {
+  height: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -40,7 +41,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 34px;
+  min-height: 40px;
   padding: 0 12px;
   border: none;
   border-radius: var(--pos-radius-sm);
@@ -117,4 +118,31 @@
   border-radius: 3px;
   letter-spacing: 0.3px;
   font-family: var(--pos-font-mono);
+}
+
+@media (max-width: 900px) {
+  .pos-actions {
+    padding-inline: 8px;
+    height: auto;
+    min-height: var(--pos-actions-height);
+    align-items: stretch;
+  }
+
+  .pos-actions__left {
+    flex: 1;
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+
+  .pos-actions__group {
+    flex-wrap: wrap;
+  }
+
+  .pos-actions__btn {
+    padding-inline: 9px;
+  }
+
+  .pos-actions__shortcut {
+    display: none;
+  }
 }

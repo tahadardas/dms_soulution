@@ -31,6 +31,11 @@
         "subtitle": "إدارة محطات تحضير الطلبات",
         "title": "محطات المطبخ"
       },
+      "departments": {
+        "navLabel": "الأقسام",
+        "subtitle": "إدارة الأقسام والأصناف والطباعة ومحطات التحضير",
+        "title": "الأقسام"
+      },
       "discountRules": {
         "navLabel": "قواعد الخصم",
         "subtitle": "إدارة الخصومات والكوبونات",
@@ -89,6 +94,11 @@
         "subtitle": "قيد جديد",
         "title": "قيد جديد"
       },
+      "openingBalances": {
+        "navLabel": "الأرصدة الافتتاحية",
+        "subtitle": "تهيئة أرصدة المطعم عند بدء التشغيل",
+        "title": "قيد الأرصدة الافتتاحية"
+      },
       "ledger": {
         "navLabel": "دفتر الأستاذ",
         "subtitle": "دفتر الأستاذ",
@@ -102,6 +112,20 @@
         "subtitle": "واجهة المبيعات السريعة",
         "title": "نقطة البيع"
       },
+      "posLayouts": {
+        "navLabel": "تخطيطات نقطة البيع",
+        "subtitle": "إدارة قوالب واجهة نقطة البيع",
+        "title": "تخطيطات نقطة البيع"
+      },
+      "posLayoutEditor": {
+        "subtitle": "تخصيص مكونات وتوزيع واجهة نقطة البيع",
+        "title": "محرر تخطيط نقطة البيع"
+      },
+      "posStationLayout": {
+        "navLabel": "تخطيط محطة البيع",
+        "subtitle": "تعيين قالب واجهة لمحطة البيع الحالية",
+        "title": "تخطيط محطة البيع"
+      },
       "posSessions": {
         "navLabel": "إدارة الجلسات",
         "subtitle": "عرض وإغلاق الجلسات المفتوحة",
@@ -111,6 +135,14 @@
         "navLabel": "فواتير المشتريات",
         "subtitle": "إدارة مشتريات المخزون",
         "title": "المشتريات"
+      },
+      "purchaseInvoicesNew": {
+        "subtitle": "إنشاء فاتورة شراء وإضافة المخزون",
+        "title": "فاتورة شراء جديدة"
+      },
+      "purchaseInvoicesDetail": {
+        "subtitle": "عرض تفاصيل فاتورة الشراء",
+        "title": "تفاصيل فاتورة الشراء"
       },
       "suppliers": {
         "navLabel": "الموردين",
@@ -127,24 +159,32 @@
         "subtitle": "إدارة المبيعات المتعددة الأسطر",
         "title": "المبيعات"
       },
+      "salesInvoicesNew": {
+        "subtitle": "إنشاء فاتورة مبيعات للزبائن",
+        "title": "فاتورة مبيعات جديدة"
+      },
+      "salesInvoicesDetail": {
+        "subtitle": "عرض تفاصيل فاتورة المبيعات",
+        "title": "تفاصيل فاتورة المبيعات"
+      },
       "printers": {
         "navLabel": "الطابعات",
-        "subtitle": "الطابعات",
-        "title": "الطابعات"
+        "subtitle": "ربط طابعات ويندوز والشبكة واختبارها وإدارة حالتها",
+        "title": "إدارة الطابعات"
       },
       "printersJobs": {
         "navLabel": "مهام الطباعة",
-        "subtitle": "مهام الطباعة",
+        "subtitle": "متابعة قائمة الانتظار والأخطاء وإعادة المحاولة",
         "title": "مهام الطباعة"
       },
       "printersRoutes": {
         "navLabel": "مسارات الطباعة",
-        "subtitle": "مسارات الطباعة",
+        "subtitle": "تحديد الطابعة والقالب المناسبين لكل نوع طلب أو محطة",
         "title": "مسارات الطباعة"
       },
       "printersTemplates": {
         "navLabel": "قوالب الطباعة",
-        "subtitle": "قوالب الطباعة",
+        "subtitle": "تصميم الإيصالات وتذاكر المطبخ وتقارير الإغلاق باللغة العربية",
         "title": "قوالب الطباعة"
       },
       "products": {
@@ -205,6 +245,11 @@
         "subtitle": "إدارة مستخدمي النظام والصلاحيات",
         "title": "المستخدمين"
       },
+      "smartRecommendations": {
+        "navLabel": "الاقتراحات الذكية",
+        "subtitle": "مراجعة واعتماد اقتراحات التكلفة والتصنيف",
+        "title": "الاقتراحات الذكية"
+      },
       "backups": {
         "navLabel": "إدارة النسخ الاحتياطي",
         "subtitle": "النسخ الاحتياطي واستعادة البيانات",
@@ -224,10 +269,20 @@
         "navLabel": "ميزان المراجعة",
         "subtitle": "ميزان المراجعة",
         "title": "ميزان المراجعة"
+      },
+      "incomeStatement": {
+        "navLabel": "قائمة الدخل",
+        "subtitle": "بيان الأرباح والخسائر وهيكل الإيرادات والمصروفات",
+        "title": "قائمة الدخل"
+      },
+      "balanceSheet": {
+        "navLabel": "الميزانية العمومية",
+        "subtitle": "قائمة المركز المالي والتوازن المحاسبي",
+        "title": "الميزانية العمومية"
       }
     },
     "sections": {
-      "accounting": "المحاسبة",
+      "accounting": "المالية",
       "administration": "الإدارة",
       "catalog": "الكتالوج",
       "general": "عام",
@@ -235,7 +290,15 @@
       "operations": "العمليات",
       "printing": "الطباعة",
       "reports": "التقارير",
-      "delivery": "التوصيل"
+      "delivery": "التوصيل",
+      "settings": "الإعدادات"
+    },
+    "sidebar": {
+      "ariaLabel": "التنقل الرئيسي",
+      "collapse": "طي القائمة الجانبية",
+      "collapseSection": "طي القسم",
+      "expand": "توسيع القائمة الجانبية",
+      "expandSection": "توسيع القسم"
     },
     "topbar": {
       "apiChecking": "جارٍ التحقق من الاتصال...",
@@ -246,11 +309,143 @@
     }
   },
   "invoices": {
+    "searchPlaceholder": "رقم الفاتورة أو اسم الزبون أو الفرع",
+    "empty": "لا توجد فواتير مبيعات مطابقة.",
+    "addItem": "إضافة صنف",
+    "customer": "الزبون",
+    "edit": "تعديل الفاتورة",
+    "items": "بنود الفاتورة",
+    "newPurchase": "فاتورة شراء جديدة",
+    "newSale": "فاتورة مبيعات جديدة",
+    "quantity": "الكمية",
+    "subtotal": "المجموع الفرعي",
+    "supplier": "المورد",
+    "unitPrice": "سعر الوحدة",
     "actions": {
       "newPurchase": "فاتورة شراء جديدة",
       "newSale": "فاتورة مبيع جديدة",
       "post": "ترحيل الفاتورة",
       "saveDraft": "حفظ كمسودة"
+    },
+    "purchase": {
+      "editTitle": "تفاصيل فاتورة الشراء",
+      "subtitle": "اختر المورد والمواد ثم احفظ المسودة أو رحّلها إلى المخزون وحساب المورد.",
+      "readOnlyNotice": "تم ترحيل المستند وأصبح للعرض فقط حفاظاً على سلامة المخزون والحسابات.",
+      "returnPrompt": "اكتب سبب مرتجع الشراء الكامل:",
+      "returnDialogTitle": "مرتجع شراء كامل",
+      "defaultReturnReason": "مرتجع شراء كامل",
+      "actions": {
+        "saveAndPost": "حفظ وترحيل",
+        "fullReturn": "مرتجع كامل"
+      },
+      "sections": {
+        "document": "بيانات الفاتورة",
+        "adjustments": "التخفيض والتكاليف",
+        "totals": "ملخص الفاتورة"
+      },
+      "fields": {
+        "discountRate": "خصم %",
+        "invoiceDiscount": "خصم الفاتورة",
+        "landedCost": "تكاليف الشحن والإدخال"
+      },
+      "hints": {
+        "landedCost": "تدخل ضمن تكلفة المخزون وذمة المورد.",
+        "historicalNonRawProduct": "بند قديم للعرض فقط؛ استبدله بمادة خام قبل الحفظ"
+      },
+      "totals": {
+        "gross": "الإجمالي قبل الخصم",
+        "lineDiscount": "خصومات البنود",
+        "payable": "المبلغ المستحق للمورد"
+      },
+      "stats": {
+        "returnedInvoices": "الفواتير المرتجعة"
+      },
+      "filters": {
+        "searchPlaceholder": "ابحث برقم الفاتورة أو اسم المورد"
+      },
+      "messages": {
+        "saved": "تم حفظ فاتورة الشراء كمسودة.",
+        "posted": "تم حفظ فاتورة الشراء وترحيلها إلى المخزون وحساب المورد.",
+        "returned": "تم إنشاء المرتجع الكامل وعكس أثر الفاتورة."
+      },
+      "errors": {
+        "load": "تعذر تحميل بيانات فاتورة الشراء.",
+        "save": "تعذر حفظ فاتورة الشراء.",
+        "return": "تعذر تنفيذ مرتجع الشراء.",
+        "returnReason": "اكتب سبباً واضحاً للمرتجع لا يقل عن 3 أحرف.",
+        "supplierRequired": "اختر المورد أولاً.",
+        "branchRequired": "اختر الفرع.",
+        "numberRequired": "أدخل رقم فاتورة المورد.",
+        "dateRequired": "أدخل تاريخ الفاتورة.",
+        "linesRequired": "أضف مادة واحدة على الأقل.",
+        "productRequired": "اختر المادة في جميع البنود.",
+        "rawMaterialsOnly": "فاتورة المشتريات تقبل المواد الخام فقط. استبدل أي منتج نهائي أو خدمة.",
+        "duplicateProduct": "لا يمكن تكرار المادة نفسها في الفاتورة.",
+        "quantityInvalid": "يجب أن تكون جميع الكميات أكبر من صفر.",
+        "amountInvalid": "الأسعار والضرائب والتكاليف لا يمكن أن تكون سالبة.",
+        "discountRateInvalid": "نسبة الخصم يجب أن تكون بين 0 و100.",
+        "discountTooLarge": "خصم الفاتورة أكبر من مجموع البنود."
+      }
+    },
+    "sales": {
+      "editTitle": "تفاصيل فاتورة المبيعات",
+      "subtitle": "اختر الزبون والمنتجات، ثم احفظ المسودة قبل ترحيلها للمخزون والحسابات.",
+      "readOnlyNotice": "الفاتورة المرحلة أو الملغاة للعرض فقط حفاظاً على سلامة المخزون والحسابات.",
+      "generatedNumber": "الرقم الداخلي",
+      "generatedOnSave": "يُنشأ تلقائياً عند الحفظ",
+      "postConfirmTitle": "ترحيل فاتورة المبيعات",
+      "postConfirmMessage": "سيُخصم المخزون ويُنشأ القيد المحاسبي، وبعدها لن يمكن تعديل الفاتورة. هل تريد المتابعة؟",
+      "paymentTitle": "تسجيل دفعة على الفاتورة",
+      "returnTitle": "مرتجع مبيعات كامل",
+      "returnConfirmTitle": "تأكيد المرتجع الكامل",
+      "returnConfirmMessage": "سيُعاد المخزون ويُعكس القيد المحاسبي وتُلغى الفاتورة. هل تريد المتابعة؟",
+      "actions": {
+        "recordPayment": "تسجيل دفعة",
+        "fullReturn": "مرتجع كامل"
+      },
+      "sections": {
+        "document": "بيانات الفاتورة",
+        "adjustments": "الحسومات",
+        "totals": "الملخص المالي"
+      },
+      "fields": {
+        "discountRate": "خصم %",
+        "invoiceDiscount": "خصم الفاتورة",
+        "destinationAccount": "حساب القبض",
+        "returnReason": "سبب المرتجع"
+      },
+      "totals": {
+        "gross": "الإجمالي قبل الخصم",
+        "lineDiscount": "خصومات البنود",
+        "final": "الإجمالي النهائي",
+        "paid": "المدفوع",
+        "due": "المتبقي"
+      },
+      "messages": {
+        "saved": "تم حفظ فاتورة المبيعات كمسودة برقم داخلي مولد من الخادم.",
+        "posted": "تم ترحيل فاتورة المبيعات إلى المخزون والحسابات.",
+        "paymentRecorded": "تم تسجيل الدفعة وتحديث الرصيد المتبقي.",
+        "returned": "تم إنشاء المرتجع الكامل وعكس أثر الفاتورة."
+      },
+      "errors": {
+        "load": "تعذر تحميل بيانات فاتورة المبيعات.",
+        "save": "تعذر حفظ فاتورة المبيعات.",
+        "post": "تعذر ترحيل فاتورة المبيعات.",
+        "payment": "تعذر تسجيل الدفعة.",
+        "paymentInvalid": "اختر حساب القبض وأدخل مبلغاً أكبر من صفر ولا يتجاوز المتبقي.",
+        "return": "تعذر تنفيذ مرتجع المبيعات.",
+        "returnReason": "اكتب سبباً واضحاً للمرتجع لا يقل عن 3 أحرف.",
+        "customerRequired": "اختر الزبون أولاً.",
+        "branchRequired": "اختر الفرع.",
+        "dateRequired": "أدخل تاريخ الفاتورة.",
+        "linesRequired": "أضف صنفاً واحداً على الأقل.",
+        "productRequired": "اختر المنتج في جميع البنود.",
+        "duplicateProduct": "لا يمكن تكرار المنتج نفسه في الفاتورة.",
+        "quantityInvalid": "يجب أن تكون جميع الكميات أكبر من صفر.",
+        "amountInvalid": "الأسعار والضرائب لا يمكن أن تكون سالبة.",
+        "discountRateInvalid": "نسبة الخصم يجب أن تكون بين 0 و100.",
+        "discountTooLarge": "خصم الفاتورة أكبر من مجموع البنود."
+      }
     },
     "fields": {
       "customer": "العميل",
@@ -292,6 +487,7 @@
   "suppliers": {
     "title": "الموردين",
     "subtitle": "إدارة الموردين وحساباتهم المالية",
+    "invoicePaymentCount": "{{invoices}} فاتورة · {{payments}} دفعة",
     "actions": {
       "newSupplier": "مورد جديد",
       "editSupplier": "تعديل مورد",
@@ -300,7 +496,16 @@
     },
     "payment": {
       "details": "تفاصيل الدفعة",
-      "method": "طريقة الدفع"
+      "method": "طريقة الدفع",
+      "referencePlaceholder": "رقم الحوالة أو الشيك",
+      "messages": {
+        "recorded": "تم تسجيل دفعة المورد وتحديث كشف الحساب."
+      },
+      "errors": {
+        "load": "تعذر تحميل بيانات الدفعة.",
+        "required": "أكمل المورد والفرع والحساب والمبلغ.",
+        "save": "تعذر تسجيل دفعة المورد."
+      }
     },
     "paymentMethods": {
       "cash": "نقداً",
@@ -308,7 +513,8 @@
       "check": "شيك"
     },
     "hints": {
-      "sourceAccount": "الحساب الذي سيتم الخصم منه (الصندوق أو البنك)"
+      "sourceAccount": "الحساب الذي سيتم الخصم منه (الصندوق أو البنك)",
+      "openingBalanceLocked": "يُعدّل الرصيد الافتتاحي بقيد محاسبي وليس من بطاقة المورد."
     },
     "fields": {
       "name": "الاسم",
@@ -323,7 +529,8 @@
       "amount": "المبلغ",
       "sourceAccount": "حساب الدفع",
       "paymentMethod": "طريقة الدفع",
-      "referenceNumber": "رقم المرجع"
+      "referenceNumber": "رقم المرجع",
+      "currentBalance": "الرصيد الحالي"
     },
     "stats": {
       "totalSuppliers": "إجمالي الموردين",
@@ -332,6 +539,46 @@
     "empty": {
       "title": "لا يوجد موردين",
       "description": "ابدأ بإضافة أول مورد لربطه بفواتير الشراء."
+    },
+    "messages": {
+      "created": "تم إنشاء المورد وربط حساباته المحاسبية.",
+      "updated": "تم تحديث بيانات المورد."
+    },
+    "errors": {
+      "load": "تعذر تحميل الموردين.",
+      "loadOne": "تعذر تحميل بيانات المورد.",
+      "save": "تعذر حفظ بيانات المورد."
+    },
+    "statement": {
+      "title": "كشف حساب المورد",
+      "openingBalance": "الرصيد الافتتاحي",
+      "closingBalance": "الرصيد المستحق",
+      "periodInvoices": "فواتير الفترة",
+      "periodPayments": "مدفوعات الفترة",
+      "periodReturns": "مرتجعات الفترة",
+      "movements": "حركة حساب المورد",
+      "empty": "لا توجد حركات مُرحّلة ضمن الفترة المحددة.",
+      "fields": {
+        "fromDate": "من تاريخ",
+        "toDate": "إلى تاريخ",
+        "type": "نوع الحركة",
+        "document": "رقم المستند / المرجع",
+        "internalDocument": "رقم المستند الداخلي",
+        "externalReference": "المرجع الخارجي",
+        "increase": "زيادة الذمة",
+        "decrease": "سداد / تخفيض",
+        "balance": "الرصيد الجاري"
+      },
+      "types": {
+        "invoice": "فاتورة شراء",
+        "payment": "دفعة مورد",
+        "return": "مرتجع شراء",
+        "opening": "رصيد افتتاحي",
+        "journal": "قيد محاسبي"
+      },
+      "errors": {
+        "load": "تعذر تحميل كشف حساب المورد."
+      }
     }
   },
   "customers": {
@@ -382,7 +629,11 @@
   },
   "accounts": {
     "actions": {
-      "newAccount": "جديد حساب"
+      "newAccount": "حساب رئيسي جديد",
+      "addChild": "إضافة حساب فرعي",
+      "expandAll": "توسيع الكل",
+      "collapseAll": "طي الكل",
+      "viewLedger": "عرض دفتر الأستاذ"
     },
     "deleteConfirm": "حذف الحساب {{code}}؟",
     "editTitle": "تعديل",
@@ -396,22 +647,32 @@
     },
     "listTitle": "قائمة",
     "loading": "جاري تحميل الحسابات...",
-    "newTitle": "جديد",
-    "noParent": "بدون حساب أب",
-    "searchLabel": "بحث",
-    "searchPlaceholder": "أدخل بحث",
-    "subtitle": "الحسابات",
-    "system": "نظام",
+    "newTitle": "إضافة حساب رئيسي جديد",
+    "addChildTitle": "إضافة حساب فرعي",
+    "parentAccount": "حساب رئيسي",
+    "childAccount": "فرعي/تحليلي",
+    "childCount": "عدد الأبناء",
+    "parentHelp": "الحساب الرئيسي التابع له",
+    "parentTypeLocked": "النوع موروث من الحساب الأب",
+    "totalAccounts": "إجمالي الحسابات",
+    "mainAccounts": "حسابات رئيسية",
+    "subAccounts": "حسابات فرعية",
+    "noParent": "بدون حساب أب (حساب رئيسي)",
+    "searchLabel": "بحث سريع بالكود أو الاسم",
+    "searchPlaceholder": "ابحث عن حساب بالكود أو الاسم العربي...",
+    "subtitle": "شجرة حسابات المطاعم المتوافقة مع النظام المحاسبي السوري وتدعم تفرع الأبناء",
+    "system": "حساب نظام أساسي",
     "table": {
-      "account": "حساب"
+      "account": "الحساب والكود",
+      "currentBalance": "الرصيد الحالي"
     },
-    "title": "الحسابات",
+    "title": "دليل شجرة الحسابات",
     "types": {
-      "asset": "أصول",
+      "asset": "أصول (موجودات)",
       "equity": "حقوق الملكية",
-      "expense": "مصروفات",
-      "liability": "التزامات",
-      "revenue": "إيرادات"
+      "expense": "مصروفات وتكاليف",
+      "liability": "التزامات (خصوم)",
+      "revenue": "إيرادات ومبيعات"
     }
   },
   "audit": {
@@ -426,6 +687,7 @@
     }
   },
   "common": {
+    "add": "إضافة",
     "actions": "إجراءات",
     "active": "نشط",
     "all": "الكل",
@@ -433,8 +695,20 @@
     "appTitle": "نظام DMS",
     "back": "رجوع",
     "branch": "الفرع",
+    "amount": "المبلغ",
+    "approve": "موافقة",
+    "basicInfo": "المعلومات الأساسية",
     "cancel": "إلغاء",
+    "confirm": "تأكيد",
+    "confirmDelete": "هل أنت متأكد من الحذف؟",
+    "confirmRestore": "هل أنت متأكد من استعادة هذه النسخة الاحتياطية؟ سيتم استبدال البيانات الحالية.",
     "close": "إغلاق",
+    "columns": "الأعمدة",
+    "apply": "تطبيق",
+    "create": "إنشاء",
+    "createdSuccessfully": "تم الإنشاء بنجاح.",
+    "date": "التاريخ",
+    "description": "الوصف",
     "default": "افتراضي",
     "delete": "حذف",
     "disable": "تعطيل",
@@ -446,6 +720,7 @@
     "filters": "عوامل تصفية",
     "groupBy": "تجميع حسب",
     "inactive": "غير نشط",
+    "loading": "جارٍ التحميل...",
     "language": {
       "ar": "AR",
       "en": "EN"
@@ -458,15 +733,44 @@
       "subtitle": "أدخل بياناتك للمتابعة.",
       "title": "تسجيل الدخول",
       "username": "اسم المستخدم",
-      "usernamePlaceholder": "أدخل اسم المستخدم"
+      "usernamePlaceholder": "أدخل اسم المستخدم",
+      "usernameRequired": "أدخل اسم المستخدم أولاً.",
+      "forgotPassword": "استعادة كلمة المرور",
+      "forgotPasswordLink": "نسيت كلمة المرور؟",
+      "forgotPasswordSubtitle": "أدخل رمز الاسترداد لتعيين كلمة مرور جديدة.",
+      "recoveryCode": "رمز الاسترداد",
+      "enterRecoveryCode": "أدخل رمز الاسترداد",
+      "verify": "تحقق",
+      "recoveryCodeVerified": "تم التحقق من رمز الاسترداد.",
+      "newPassword": "كلمة المرور الجديدة",
+      "enterNewPassword": "أدخل كلمة المرور الجديدة",
+      "confirmPassword": "تأكيد كلمة المرور",
+      "resetPassword": "إعادة تعيين كلمة المرور",
+      "passwordResetSuccess": "تمت إعادة تعيين كلمة المرور بنجاح.",
+      "passwordsDoNotMatch": "كلمتا المرور غير متطابقتين."
+    },
+    "changePassword": {
+      "title": "تغيير كلمة المرور",
+      "subtitle": "عيّن كلمة مرور آمنة خاصة بحسابك.",
+      "cardTitle": "بيانات كلمة المرور",
+      "currentPassword": "كلمة المرور الحالية",
+      "newPassword": "كلمة المرور الجديدة",
+      "confirmPassword": "تأكيد كلمة المرور الجديدة",
+      "submit": "حفظ كلمة المرور",
+      "logout": "تسجيل الخروج"
     },
     "next": "التالي",
     "no": "لا",
     "none": "لا يوجد",
+    "noResults": "لا توجد نتائج مطابقة.",
     "notes": "ملاحظات",
     "optional": "اختياري",
     "page": "صفحة",
     "pageOf": "{{page}} من {{totalPages}}",
+    "pagination": {
+      "pageOf": "الصفحة {{current}} من {{total}}",
+      "totalRecords": "{{total}} سجل"
+    },
     "paymentMethods": {
       "cash": "نقد",
       "card": "بطاقة",
@@ -476,11 +780,15 @@
     "previous": "السابق",
     "print": "طباعة",
     "refresh": "تحديث",
+    "dismiss": "تجاهل",
     "remove": "إزالة",
+    "restore": "استعادة",
     "rowsCount": "{{count}} صف",
     "save": "حفظ",
     "saveChanges": "حفظ التغييرات",
     "search": "بحث",
+    "searchPlaceholder": "ابحث...",
+    "select": "اختيار",
     "searchMinHint": "اكتب حرفين على الأقل للبحث.",
     "showMenus": "إظهار القوائم",
     "hideMenus": "إخفاء القوائم",
@@ -515,6 +823,7 @@
     "unassigned": "غير محدد",
     "uncategorized": "غير مصنف",
     "unknown": "غير معروف",
+    "notAvailable": "غير محدد",
     "unmapped": "غير مربوط",
     "viewEntry": "عرض القيد",
     "viewJournalEntry": "عرض قيد اليومية",
@@ -522,16 +831,41 @@
     "clear": "مسح",
     "defaultBranch": "الفرع الافتراضي",
     "loadMore": "تحميل المزيد",
-    "retry": "إعادة المحاولة"
+    "retry": "إعادة المحاولة",
+    "updatedSuccessfully": "تم التحديث بنجاح.",
+    "view": "عرض",
+    "welcomeBack": "مرحبًا بعودتك",
+    "theme": {
+      "dark": "الوضع الداكن",
+      "light": "الوضع الفاتح"
+    },
+    "filter": "فلترة",
+    "viewLedger": "عرض دفتر الأستاذ",
+    "noData": "لا توجد بيانات",
+    "period": "الفترة",
+    "thisMonth": "الشهر الحالي",
+    "thisQuarter": "الربع الحالي",
+    "thisYear": "العام الحالي",
+    "customRange": "فترة مخصصة"
   },
   "errors": {
+    "backups": {
+      "loadFailed": "تعذر تحميل النسخ الاحتياطية.",
+      "createFailed": "تعذر إنشاء النسخة الاحتياطية.",
+      "restoreFailed": "تعذر استعادة النسخة الاحتياطية.",
+      "deleteFailed": "تعذر حذف النسخة الاحتياطية.",
+      "configSaveFailed": "تعذر حفظ إعدادات النسخ الاحتياطي."
+    },
+    "invoices": {
+      "loadFailed": "تعذر تحميل الفواتير."
+    },
     "accounts": {
       "createDenied": "لا تملك صلاحية إنشاء الحسابات.",
       "deleteDenied": "لا تملك صلاحية حذف الحسابات.",
       "deleteFailed": "تعذر حذف الحسابات.",
       "editDenied": "لا تملك صلاحية تعديل الحسابات.",
       "loadFailed": "تعذر تحميل الحسابات.",
-      "missingFields": "الحقول مفقود.",
+      "missingFields": "يرجى تعبئة جميع الحقول المطلوبة (الكود والاسم).",
       "saveDenied": "لا تملك صلاحية حفظ الحسابات.",
       "saveFailed": "تعذر حفظ الحسابات."
     },
@@ -539,7 +873,11 @@
       "loadFailed": "تعذر تحميل سجل المراجعة."
     },
     "auth": {
-      "loginFailed": "تعذر إكمال العملية لـ مصادقة."
+      "loginFailed": "تعذر إكمال عملية تسجيل الدخول.",
+      "cannotUseDefaultPassword": "لا يمكن استخدام كلمة المرور الافتراضية.",
+      "passwordChangeFailed": "تعذر تغيير كلمة المرور.",
+      "passwordTooShort": "يجب ألا تقل كلمة المرور عن 8 محارف.",
+      "passwordsDoNotMatch": "كلمتا المرور غير متطابقتين."
     },
     "api": {
       "forbidden": "لا تملك صلاحية تنفيذ هذا الإجراء.",
@@ -548,7 +886,115 @@
       "network": "تعذر الاتصال بخادم API. تحقق من الشبكة أو عنوان API.",
       "serverError": "حدث خطأ في الخادم. يرجى المحاولة لاحقاً.",
       "sessionExpired": "انتهت الجلسة، الرجاء تسجيل الدخول مجدداً.",
-      "timeout": "انتهت مهلة طلب API. يرجى المحاولة مجدداً."
+      "timeout": "انتهت مهلة طلب API. يرجى المحاولة مجدداً.",
+      "mustChangePassword": "يجب تغيير كلمة المرور قبل متابعة استخدام النظام.",
+      "requestReference": "مرجع الطلب: {{requestId}}",
+      "validationField": "الحقل «{{field}}» غير صحيح. {{reason}}",
+      "codes": {
+        "badRequest": "تعذر قبول الطلب بصيغته الحالية. راجع البيانات ثم أعد المحاولة.",
+        "unauthorized": "انتهت الجلسة أو لم تعد صالحة. سجّل الدخول مجدداً.",
+        "forbidden": "لا تملك صلاحية تنفيذ هذا الإجراء. اطلب الصلاحية من مدير النظام.",
+        "notFound": "السجل المطلوب غير موجود أو تم حذفه. حدّث الصفحة ثم حاول مجدداً.",
+        "conflict": "تعارض الطلب مع الحالة الحالية للسجل. حدّث البيانات قبل إعادة المحاولة.",
+        "validation": "راجع القيمة المطلوبة وصيغتها ثم أعد الإرسال.",
+        "rateLimited": "تم إرسال طلبات كثيرة خلال وقت قصير. انتظر قليلًا ثم حاول مجدداً.",
+        "serverError": "حدث خطأ داخلي آمن التسجيل. حاول مجدداً، وإن تكرر الخطأ أرسل مرجع الطلب للدعم.",
+        "serviceUnavailable": "الخدمة غير متاحة مؤقتاً. تحقق من الخادم أو حاول بعد قليل.",
+        "maintenance": "الخادم في وضع الصيانة. انتظر انتهاء الصيانة ثم أعد المحاولة.",
+        "network": "تعذر الوصول إلى الخادم. تحقق من الشبكة وعنوان الخادم ثم أعد المحاولة.",
+        "timeout": "انتهت مهلة الاتصال. تحقق من الشبكة ثم أعد المحاولة.",
+        "generic": "تعذر تنفيذ الطلب. أعد المحاولة، وإن تكرر الخطأ تواصل مع الدعم.",
+        "invoiceNotFound": "فاتورة المبيعات غير موجودة. ارجع إلى قائمة الفواتير وحدّثها.",
+        "invoiceNotDraft": "لا يمكن تعديل أو ترحيل الفاتورة لأنها لم تعد مسودة. افتحها للعرض فقط.",
+        "documentAlreadyPosted": "تم ترحيل المستند مسبقاً. حدّث الصفحة لرؤية حالته الحالية.",
+        "paymentExceedsOutstanding": "مبلغ الدفعة أكبر من الرصيد المتبقي. أدخل مبلغاً لا يتجاوز المستحق.",
+        "paymentAccountInvalid": "حساب القبض غير صالح. اختر صندوقاً أو حساباً بنكياً نشطاً.",
+        "paidInvoiceReturnBlocked": "لا يمكن إرجاع فاتورة عليها دفعات قبل عكس سندات القبض المرتبطة.",
+        "reversalReasonRequired": "سبب المرتجع مطلوب. اكتب سبباً واضحاً ثم أعد المحاولة.",
+        "invoiceLinesRequired": "الفاتورة تحتاج إلى صنف واحد على الأقل. أضف صنفاً ثم احفظ.",
+        "customerNotFound": "الزبون المحدد غير موجود. اختر زبوناً صالحاً من القائمة.",
+        "supplierNotFound": "المورد المحدد غير موجود. اختر مورداً صالحاً من القائمة.",
+        "branchNotFound": "الفرع المحدد غير موجود. اختر فرعاً صالحاً من القائمة.",
+        "insufficientStock": "الكمية المتاحة لا تكفي لترحيل المستند. راجع المخزون أو الكمية.",
+        "duplicateRecord": "يوجد سجل بالقيمة نفسها. راجع الرقم أو البيانات المكررة.",
+        "relatedRecordInvalid": "أحد السجلات المرتبطة غير صالح. حدّث القوائم وأعد الاختيار.",
+        "amountInvalid": "إحدى القيم المالية غير صالحة. راجع الكمية والسعر والخصم والضريبة.",
+        "printFailed": "تعذر تنفيذ مهمة الطباعة. راجع الطابعة ومسارها من مهام الطباعة.",
+        "printRouteNotFound": "لا يوجد مسار طباعة مناسب. اربط النوع بطابعة ثم أعد الاختبار.",
+        "duplicateRequest": "تم استلام هذا الطلب مسبقاً. حدّث الشاشة للتحقق من النتيجة.",
+        "invalidCredentials": "اسم المستخدم أو كلمة المرور غير صحيحة. تحقق من البيانات ثم أعد المحاولة.",
+        "printerOffline": "الطابعة غير متصلة. تحقق من تشغيلها وربطها بجهاز الطباعة ثم أعد المحاولة.",
+        "stockChanged": "تغير رصيد المخزون أثناء العملية. حدّث الكميات وراجع الفروق قبل المتابعة.",
+        "duplicateDocumentNumber": "رقم المستند مستخدم مسبقاً. حدّث الصفحة ليولّد الخادم رقماً صالحاً.",
+        "sessionAlreadyClosed": "تم إغلاق الوردية مسبقاً. حدّث الشاشة وافتح وردية جديدة عند الحاجة.",
+        "cashDifferenceReasonRequired": "يوجد فرق بين المبلغ الفعلي والمتوقع في الصندوق. أدخل سبب الفرق ثم أعد المحاولة.",
+        "cashDifferenceManagerRequired": "فرق الصندوق يتجاوز الحد المسموح ويتطلب موافقة مدير. أدخل اسم المدير وكلمة مروره.",
+        "pendingDeliveryBlocksClose": "لا يمكن إغلاق الجلسة: توجد طلبات توصيل معلقة غير محصلة. حصّلها أو ألغها أولاً.",
+        "pendingDeliveryManagerRequired": "توجد طلبات توصيل معلقة. إغلاق الجلسة يتطلب موافقة مدير: أدخل اسم المدير وكلمة مروره.",
+        "managerApprovalRequired": "هذه العملية تتطلب موافقة مدير: أدخل اسم المدير وكلمة مروره.",
+        "managerCredentialsInvalid": "اسم المدير أو كلمة المرور غير صحيحة.",
+        "managerSelfApproval": "لا يمكنك الموافقة على عمليتك بنفسك. اطلب موافقة مدير آخر.",
+        "managerNotAuthorized": "هذا المستخدم لا يملك صلاحية الموافقة على إغلاق الجلسة.",
+        "cashAmountInvalid": "أدخل المبلغ الفعلي الموجود في الصندوق كرقم صحيح (صفر أو أكثر).",
+        "sessionAlreadyOpen": "توجد جلسة مفتوحة بالفعل لهذه المحطة أو لهذا المستخدم. أغلقها أو تابع العمل عليها.",
+        "userBranchRequired": "حسابك غير مرتبط بفرع. اطلب من المدير تحديد فرع للمستخدم من إدارة المستخدمين.",
+        "userBranchMismatch": "لا يمكنك فتح جلسة في فرع غير فرع حسابك. اطلب من المدير مراجعة فرع المستخدم.",
+        "userInactive": "حساب المستخدم غير موجود أو موقوف. راجع المدير.",
+        "openingCashInvalid": "مبلغ الافتتاح يجب أن يكون صفرًا أو أكثر.",
+        "noActiveSession": "لا توجد جلسة صندوق مفتوحة حالياً. افتح وردية قبل المتابعة.",
+        "maintenanceModeRequired": "يجب تفعيل وضع صيانة HOST قبل تنفيذ هذه العملية.",
+        "tableAlreadyOccupied": "توجد جلسة مفتوحة مسبقاً على هذه الطاولة أو أن الطاولة مشغولة.",
+        "tableNotAvailable": "لا يمكن فتح جلسة على طاولة مشغولة أو معطلة.",
+        "tableSessionNotFound": "جلسة الطاولة غير موجودة أو تم إغلاقها مسبقاً.",
+        "tableTransferOccupied": "لا يمكن النقل إلى طاولة مشغولة إلا عبر دمج الجلسات.",
+        "tableTransferDisabled": "لا يمكن النقل إلى طاولة معطلة.",
+        "tableMergeMinRequired": "يجب اختيار جلستين مفتوحتين على الأقل لإتمام الدمج.",
+        "tableMergeTargetInvalid": "جلسة الدمج الرئيسية يجب أن تكون ضمن الجلسات المحددة.",
+        "tableMergeAllOpenRequired": "كل جلسات الطاولات المحددة للدمج يجب أن تكون مفتوحة.",
+        "tableMergeBillsRequired": "ادمج فواتير الطاولات أولاً قبل دمج الجلسات لتجنب فقدان الحسابات المفتوحة.",
+        "tableAlreadyHasOpenOrder": "الطاولة مرتبطة بطلب مفتوح آخر بالفعل.",
+        "tableArchiveBlocked": "لا يمكن حذف أو أرشفة طاولة عليها جلسة مفتوحة حالياً.",
+        "tableCloseUnpaidCheck": "لا يمكن إغلاق الطاولة؛ توجد فواتير أو طلبات غير مسددة عليها.",
+        "tableNotFound": "الطاولة المحددة غير موجودة.",
+        "areaNotFound": "منطقة الصالة المحددة غير موجودة.",
+        "tableFieldRequired": "بيانات الطاولة الأساسية مطلوبة (اسم المنطقة أو رقم الطاولة).",
+        "orderAlreadyPaid": "الطلب مسدد مسبقاً؛ لا يمكن إضافة أصناف جديدة إليه.",
+        "orderEditExpired": "انتهت المهلة المسموحة لتعديل الطلب (20 دقيقة).",
+        "orderNotFound": "الطلب غير موجود أو تم حذفه.",
+        "discountLimitExceeded": "قيمة الخصم تتجاوز الحد الأقصى المسموح به وتتطلب موافقة مدير.",
+        "couponInvalidOrExpired": "القسيمة منتهية الصلاحية أو غير صالحة للاستخدام.",
+        "couponLimitExceeded": "تم استنفاد الحد الأقصى لمرات استخدام هذا الكوبون.",
+        "cashMovementReasonRequired": "سبب حركة النقدية مطلوب. اكتب سبباً ثم احفظ.",
+        "journalMinLinesRequired": "يجب إدخال سطرين على الأقل (مدين ودائن) لإنشاء قيد اليومية.",
+        "accountNotFound": "أحد الحسابات المحاسبية المطلوبة غير موجود في دليل الحسابات. راجع الإعدادات ودليل الحسابات.",
+        "journalUnbalanced": "القيد المحاسبي غير متوازن (إجمالي المدين لا يساوي إجمالي الدائن).",
+        "journalAlreadyPosted": "لا يمكن تعديل القيود اليومية المرحلة. يمكنك فقط عكس القيد المحاسبي.",
+        "fiscalYearClosed": "السنة المالية أو الفترة المحاسبية مغلقة للترحيل.",
+        "wasteQuantityInvalid": "كمية الهدر يجب أن تكون رقماً أكبر من الصفر.",
+        "wasteReasonRequired": "سبب تسجيل الهدر مطلوب.",
+        "stockTransferSameBranch": "لا يمكن إجراء تحويل مخزني لنفس الفرع.",
+        "courierNotFound": "مندوب التوصيل المحدد غير موجود.",
+        "courierOrderAlreadyAssigned": "طلب التوصيل مسند لمندوب آخر بالفعل."
+      },
+      "fields": {
+        "customer": "الزبون",
+        "supplier": "المورد",
+        "branch": "الفرع",
+        "product": "المنتج",
+        "account": "الحساب",
+        "stocktake": "عملية الجرد",
+        "date": "التاريخ",
+        "lines": "بنود الفاتورة",
+        "items": "الأصناف",
+        "quantity": "الكمية",
+        "unitPrice": "سعر الوحدة",
+        "tax": "الضريبة",
+        "discount": "الخصم",
+        "amount": "المبلغ",
+        "reason": "السبب",
+        "body": "بيانات الطلب",
+        "unknown": "القيمة المطلوبة"
+      }
     },
     "dashboard": {
       "loadFailed": "تعذر تحميل لوحة التحكم."
@@ -558,13 +1004,16 @@
     },
     "inventory": {
       "adjustDenied": "لا تملك صلاحية تسوية المخزون.",
+      "actualInvalid": "أدخل كمية فعلية صحيحة قبل التسوية.",
       "adjustQuantityRequired": "الكمية مطلوب.",
       "adjustReasonRequired": "السبب مطلوب.",
       "adjustSaveFailed": "تعذر تسوية حفظ.",
       "adjustSelectProduct": "يرجى اختيار منتج.",
       "loadFailed": "تعذر تحميل المخزون.",
       "loadFiltersFailed": "تعذر تحميل عوامل تصفية.",
-      "movementsLoadFailed": "تعذر تحميل Movements.",
+      "movementsLoadFailed": "تعذر تحميل حركات المخزون.",
+      "reasonRequired": "سبب التسوية مطلوب.",
+      "settleFailed": "تعذر تسوية رصيد الصنف.",
       "transferBranchMismatch": "يجب أن يختلف فرع المصدر عن فرع الوجهة.",
       "transferCreateFailed": "تعذر تحويل إنشاء.",
       "transferDenied": "لا تملك صلاحية تحويل المخزون.",
@@ -579,7 +1028,7 @@
       "descriptionRequired": "الوصف مطلوب.",
       "draftSaveFailed": "تعذر حفظ مسودة.",
       "loadFailed": "تعذر تحميل قيود اليومية.",
-      "minimumLines": "minimum سطور",
+      "minimumLines": "يجب أن يحتوي القيد على سطرين على الأقل.",
       "postDenied": "لا تملك صلاحية ترحيل قيود اليومية.",
       "postFailed": "تعذر ترحيل قيود اليومية.",
       "reverseDenied": "لا تملك صلاحية عكس قيود اليومية.",
@@ -628,6 +1077,8 @@
     },
     "permissionDenied": "لا تملك صلاحية تنفيذ هذا الإجراء.",
     "pos": {
+      "loadSessionsFailed": "تعذر تحميل جلسات نقطة البيع.",
+      "noItemsSelected": "اختر صنفًا واحدًا على الأقل للإرجاع.",
       "cashOverage": "المبلغ المدخل أكبر من المتوقع بمقدار {{amount}}.",
       "cashShortage": "المبلغ المدخل أقل من المتوقع بمقدار {{amount}}.",
       "cashDifferenceReasonRequired": "يجب إدخال سبب فرق الصندوق قبل إغلاق الجلسة.",
@@ -639,6 +1090,7 @@
       "kitchenPrintFailed": "تعذر إرسال طلب المطبخ.",
       "loadOrderFailed": "تعذر تحميل طلب.",
       "loadProductsFailed": "تعذر تحميل المنتجات.",
+      "reorderFailed": "تعذر حفظ ترتيب المنتجات. تحقق من صلاحية تعديل المنتجات ثم أعد المحاولة.",
       "noClosePermission": "لا تملك صلاحية إغلاق.",
       "noLastOrderToPrint": "احفظ طلباً قبل الطباعة.",
       "noOpenPermission": "لا تملك صلاحية فتح.",
@@ -648,11 +1100,13 @@
       "openFailed": "تعذر فتح نقاط البيع.",
       "orderNotFound": "تعذر العثور على طلب.",
       "printFailed": "تعذر طباعة الطلب.",
+      "printBundleFailed": "تعذر إرسال إيصال الزبون وأوامر المطبخ.",
       "returnFailed": "فشل الإرجاع.",
       "returnReasonRequired": "السبب مطلوب.",
       "returnSelectItems": "اختر عنصرًا واحدًا على الأقل للإرجاع.",
       "settingsSaveFailed": "تعذر حفظ الإعدادات.",
-      "submitFailed": "تعذر إرسال نقاط البيع."
+      "submitFailed": "تعذر إرسال نقاط البيع.",
+      "courierRequired": "يجب اختيار مندوب التوصيل."
     },
     "printJobs": {
       "loadFailed": "تعذر تحميل طباعة مهام.",
@@ -687,6 +1141,8 @@
       "saveFailed": "تعذر حفظ الطابعات."
     },
     "products": {
+      "imageRemoveFailed": "تعذر حذف صورة المنتج.",
+      "imageUploadFailed": "تعذر رفع صورة المنتج.",
       "archiveDenied": "لا تملك صلاحية أرشفة المنتجات.",
       "archiveFailed": "تعذر أرشفة المنتجات.",
       "categories": {
@@ -701,10 +1157,11 @@
       "loadFailed": "تعذر تحميل المنتجات.",
       "manageCategoriesDenied": "لا تملك صلاحية إدارة التصنيفات.",
       "manageUnitsDenied": "لا تملك صلاحية إدارة وحدات.",
-      "missingId": "ID مفقود.",
-      "notFound": "not تم العثور",
+      "missingId": "معرّف المنتج مفقود.",
+      "notFound": "لم يتم العثور على المنتج.",
       "recipeValidation": "فشل التحقق من الوصفة. يجب اختيار مكوّن وتحديد كمية أكبر من صفر لكل عنصر.",
-      "referencesLoadFailed": "تعذر تحميل References.",
+      "referencesLoadFailed": "تعذر تحميل البيانات المساندة للمنتج.",
+      "recipeSaveFailed": "تم حفظ المنتج، لكن تعذر حفظ الوصفة. يمكنك إعادة المحاولة من صفحة التعديل.",
       "saveDenied": "لا تملك صلاحية حفظ المنتجات.",
       "saveFailed": "تعذر حفظ المنتجات.",
       "units": {
@@ -719,13 +1176,15 @@
         "updateFailed": "تعذر تحديث وحدات."
       },
       "validation": {
-        "minStockInvalid": "قيمة Min Stock غير صالحة.",
+        "minStockInvalid": "قيمة الحد الأدنى للمخزون غير صالحة.",
         "nameRequired": "الاسم مطلوب.",
         "priceInvalid": "قيمة السعر غير صالحة.",
-        "skuRequired": "SKU مطلوب.",
+        "skuRequired": "رمز الصنف مطلوب.",
         "typeRequired": "النوع مطلوب."
       },
-      "validationFix": "يرجى تصحيح الحقول المظللة."
+      "validationFix": "يرجى تصحيح الحقول المظللة.",
+      "notePresetsSaveFailed": "تعذر حفظ ملاحظات المنتج.",
+      "recipeInvalid": "يرجى اختيار مكون صحيح وكمية أكبر من الصفر لكل سطر في الوصفة."
     },
     "reports": {
       "inventoryLoadFailed": "تعذر تحميل المخزون.",
@@ -734,8 +1193,11 @@
       "salesLoadFailed": "تعذر تحميل المبيعات.",
       "sessionsLoadFailed": "تعذر تحميل جلسات.",
       "sessionsOrdersLoadFailed": "تعذر تحميل جلسات طلبات.",
-      "transactionsLoadFailed": "تعذر تحميل Transactions.",
-      "trialBalanceLoadFailed": "تعذر تحميل ميزان المراجعة."
+      "transactionsLoadFailed": "تعذر تحميل الحركات المالية.",
+      "trialBalanceLoadFailed": "تعذر تحميل ميزان المراجعة.",
+      "wasteLoadFailed": "تعذر تحميل تقرير الهدر.",
+      "balanceSheetLoadFailed": "تعذر تحميل الميزانية العمومية",
+      "incomeStatementLoadFailed": "تعذر تحميل قائمة الدخل"
     },
     "settings": {
       "loadFailed": "تعذر تحميل الإعدادات.",
@@ -751,7 +1213,21 @@
   "inventory": {
     "actions": {
       "newAdjustment": "جديد تسوية",
-      "newTransfer": "جديد تحويل"
+      "newTransfer": "جديد تحويل",
+      "settle": "تسوية رصيد صنف",
+      "viewStock": "عرض المخزون"
+    },
+    "settle": {
+      "title": "تسوية رصيد صنف",
+      "actual": "الكمية الفعلية",
+      "registered": "الكمية المسجلة",
+      "difference": "الفرق",
+      "reason": "سبب التسوية",
+      "reasonPlaceholder": "اكتب سبباً واضحاً للتسوية",
+      "largeChangeTitle": "تأكيد فرق مخزون كبير",
+      "largeChangeMessage": "المسجل {{registered}}، الفعلي {{actual}}، والفرق {{difference}}. راجع الكميات ثم أكد التسوية.",
+      "confirmAdjustment": "تأكيد التسوية",
+      "success": "تمت تسوية رصيد الصنف وتوثيق حركة المخزون."
     },
     "adjust": {
       "actions": {
@@ -795,6 +1271,7 @@
       }
     },
     "alerts": {
+      "min": "الحد الأدنى: {{value}}",
       "emptyDescription": "لا توجد بيانات التنبيهات بعد.",
       "emptyTitle": "لا توجد بيانات التنبيهات",
       "item": "عنصر",
@@ -805,8 +1282,8 @@
       "title": "التنبيهات"
     },
     "empty": {
-      "description": "الوصف",
-      "title": "فارغ"
+      "description": "لم نعثر على منتجات تطابق عوامل البحث الحالية.",
+      "title": "لا توجد منتجات"
     },
     "filters": {
       "allBranches": "الكل الفروع",
@@ -815,7 +1292,11 @@
       "category": "تصنيف"
     },
     "loading": "جاري تحميل المخزون...",
+    "availableStockBadge": "الرصيد: {{quantity}}",
+    "availableStockBalance": "الرصيد غير سالب: {{quantity}}",
     "lowStockBadge": "مخزون منخفض",
+    "negativeStockBadge": "رصيد سالب: {{quantity}}",
+    "negativeStockBalance": "تنبيه، الرصيد سالب: {{quantity}}",
     "outOfStock": "غير متوفر",
     "lowStockPage": {
       "lowStockHint": "أصناف تحتاج طلب توريد أو تصنيع",
@@ -866,6 +1347,7 @@
       "pageHint": "صفحة"
     },
     "table": {
+      "branch": "الفرع",
       "category": "تصنيف",
       "item": "عنصر",
       "low": "منخفض",
@@ -873,6 +1355,7 @@
       "ok": "متوفر",
       "onHand": "المتوفر",
       "sku": "كود: {{sku}}",
+      "severity": "مستوى التنبيه",
       "title": "المخزون",
       "uncategorized": "غير مصنف",
       "unit": "وحدة"
@@ -920,7 +1403,7 @@
     "detail": {
       "balanced": "متوازن",
       "openSource": "فتح المصدر",
-      "postedAt": "مرحّل At",
+      "postedAt": "تاريخ الترحيل",
       "source": "المصدر",
       "statusTitle": "الحالة",
       "subtitle": "تفاصيل",
@@ -952,9 +1435,9 @@
     "modals": {
       "confirmPost": "تأكيد ترحيل",
       "confirmReverse": "تأكيد عكس",
-      "postBody": "ترحيل Body",
+      "postBody": "هل تريد ترحيل هذا القيد؟ لا يمكن تعديله بعد الترحيل.",
       "postTitle": "ترحيل",
-      "reverseBody": "عكس Body",
+      "reverseBody": "هل تريد إنشاء قيد عكسي لهذا القيد؟",
       "reverseTitle": "عكس"
     },
     "searchPlaceholder": "أدخل بحث",
@@ -975,15 +1458,48 @@
       "description": "الوصف",
       "source": "{{type}} رقم {{id}}",
       "title": "قيود اليومية"
-    }
+    },
+    "autoBalanced": "تم موازنة القيد تلقائياً بالفارق",
+    "defaultUnbalancedReason": "مسودة غير متوازنة قيد التدقيق"
   },
   "pos": {
     "addNote": "إضافة ملاحظة",
+    "addItemNote": "إضافة ملاحظة للصنف",
+    "editItemNote": "تعديل ملاحظة الصنف",
+    "noteShort": "ملاحظة",
+    "lineNoteHelp": "تُحفظ هذه الملاحظة مع الصنف وتظهر للمطبخ.",
+    "orderNotesHelp": "هذه الملاحظة تخص الطلب كاملاً.",
+    "customerMatches": "نتائج الزبائن ({{count}})",
+    "noMatchingCustomers": "لا يوجد زبائن مطابقون للبحث.",
+    "phonePickup": {
+      "pendingNotice": "سيُحفظ الطلب ضمن الطلبات المعلقة حتى حضور الزبون.",
+      "customerName": "اسم الزبون",
+      "customerNamePlaceholder": "أدخل اسم الزبون",
+      "customerPhone": "رقم هاتف الزبون"
+    },
+    "printFailure": {
+      "title": "تعذر إكمال الطباعة",
+      "kitchen": "فشل إرسال طلب المطبخ.",
+      "receipt": "فشل إرسال إيصال الزبون.",
+      "retry": "إعادة المحاولة",
+      "openJobs": "فتح مهام الطباعة"
+    },
+    "activity": {
+      "loadFailed": "تعذر عرض البيانات",
+      "loadingHint": "يتم تحديث البيانات، يرجى الانتظار."
+    },
+    "allBranches": "جميع الفروع",
     "apiBaseUrl": "رابط API الأساسي",
+    "branchNumber": "الفرع رقم {{id}}",
+    "connectionChecking": "جارٍ فحص الاتصال",
     "closeSession": "إغلاق الجلسة",
+    "closeSessionConfirmTitle": "تأكيد إغلاق الوردية",
+    "closeSessionConfirmMessage": "راجع ملخص الوردية. سيؤدي التأكيد إلى إغلاقها ومنع مزيد من العمليات عليها.",
     "closeSessionTitle": "إغلاق الجلسة",
     "closingCash": "النقد عند الإغلاق",
     "closingNotes": "ملاحظات الإغلاق",
+    "cashInHint": "سجّل مبلغًا أُضيف فعليًا إلى الصندوق.",
+    "cashOutHint": "سجّل مبلغًا صُرف فعليًا من الصندوق مع السبب.",
     "delivery": {
       "title": "معلومات التوصيل",
       "personName": "اسم المستلم/المندوب",
@@ -1000,11 +1516,25 @@
       "newCourierTitle": "إضافة مندوب",
       "newCourierConfirm": "هل تريد حفظ المندوب \"{{name}}\" في النظام أم استخدامه لهذه المرة فقط؟",
       "useOnce": "استخدام لمرة واحدة",
-      "savePermanently": "حفظ دائم"
+      "savePermanently": "حفظ دائم",
+      "customerName": "اسم العميل",
+      "customerNamePlaceholder": "أدخل اسم العميل",
+      "customerPhone": "هاتف العميل"
     },
     "closingNotesPlaceholder": "أدخل ملاحظات الإغلاق",
+    "sessionCloseHint": "أدخل النقد الفعلي الموجود في الصندوق قبل إنهاء الجلسة.",
+    "sessionCloseSummary": "ملخص إغلاق الجلسة",
+    "sessionCloseSummaryHint": "تم إغلاق الجلسة وتسجيل نتيجة مطابقة الصندوق.",
+    "sessionStartHint": "أدخل رصيد الصندوق الفعلي لبدء المبيعات على هذه المحطة.",
+    "sessionStartSafety": "سيتم توثيق وقت فتح الجلسة والمستخدم والرصيد الافتتاحي.",
     "customerSelection": "اختر العميل",
     "customerSearchPlaceholder": "ابحث بالاسم أو الهاتف...",
+    "availableToReturn": "المتاح للإرجاع",
+    "openingCashHint": "اترك القيمة صفرًا إذا بدأ الصندوق دون رصيد.",
+    "sessionSales": "مبيعات الوردية",
+    "returnQuantity": "كمية الإرجاع",
+    "retryPendingSync": "إعادة محاولة مزامنة {{count}} طلب",
+    "itemsCount": "{{count}} صنف",
     "payments": {
       "cash": "نقدي",
       "card": "بطاقة",
@@ -1030,8 +1560,12 @@
     "loading": "جاري تحميل نقطة البيع...",
     "loadingProducts": "جاري تحميل المنتجات",
     "noProducts": "لا توجد منتجات",
+    "noProductsAvailable": "لا توجد منتجات متاحة للبيع",
+    "noProductsAvailableHint": "أضف منتجًا جديدًا أو فعّل منتجًا موجودًا ليظهر هنا.",
     "noProductsMatch": "لا توجد منتجات مطابقة",
+    "noProductsMatchHint": "جرّب اسمًا أو رمزًا مختلفًا.",
     "noProductsInCategory": "لا توجد منتجات في هذا التصنيف",
+    "noProductsInCategoryHint": "اختر تصنيفًا آخر أو اعرض جميع المنتجات.",
     "noSession": "لا توجد جلسة",
     "openingCash": "النقد الافتتاحي",
     "orderNotes": "ملاحظات الطلب",
@@ -1041,7 +1575,12 @@
     "orderSummary": "طلب رقم {{orderNumber}}",
     "processReturn": "معالجة إرجاع",
     "productSearchLabel": "بحث عن منتج",
+    "productCategories": "تصنيفات المنتجات",
+    "allProducts": "كل المنتجات",
+    "productsVisible": "تم عرض {{shown}} من {{total}}",
+    "loadingMore": "جاري تحميل بقية المنتجات...",
     "productSearchPlaceholder": "ابحث بالاسم أو الكود...",
+    "reorderStatus": "نقل {{product}} قبل {{target}}",
     "refundTotal": "إجمالي الاسترداد: {{total}}",
     "remove": "إزالة",
     "returnQtyPlaceholder": "الحد الأقصى {{max}}",
@@ -1051,13 +1590,28 @@
     "saveSettings": "حفظ الإعدادات",
     "searchMinHint": "اكتب حرفين على الأقل للبحث.",
     "selectItems": "اختر العناصر",
+    "selectItemsHint": "اضغط على المنتج لإضافته إلى الطلب.",
     "sessionLabel": "جلسة {{id}}",
+    "sessionShort": "الجلسة",
     "soldReturned": "{{sold}} مبيع - {{returned}} مرتجع",
     "startSession": "بدء جلسة",
     "stationSettings": "إعدادات المحطة",
     "submitOrder": "إرسال الطلب",
     "lineNote": "ملاحظة المنتج",
     "lineNotePlaceholder": "أضف ملاحظة...",
+    "managerApproval": "موافقة المدير",
+    "managerApprovalHint": "هذه العملية الحساسة تتطلب التحقق من حساب مدير مخوّل.",
+    "discountApproval": "موافقة الخصم",
+    "printPrompt": {
+      "title": "طباعة الطلب",
+      "subtitle": "تم حفظ الطلب {{orderNumber}} بنجاح",
+      "question": "هل تريد طباعة إيصال الزبون وطلب المطبخ؟",
+      "routingHint": "عند اختيار نعم سيُرسل إيصال الزبون، وتُوزّع مواد المطبخ تلقائياً على طابعات الأقسام حسب مسارات الطباعة.",
+      "yes": "نعم، اطبع",
+      "no": "لا، بدون إيصال",
+      "kitchenAutoNote": "طلب المطبخ سيُرسل تلقائياً وفق مسارات الأقسام.",
+      "kitchenOffNote": "الطباعة التلقائية للمطبخ متوقفة؛ يمكنك إرسالها يدويًا."
+    },
     "subtitle": "نقطة البيع",
     "tableTicket": "تذكرة الطاولة",
     "title": "نقطة البيع",
@@ -1090,6 +1644,7 @@
     "managerUsername": "اسم مستخدم المدير",
     "managerUsernamePlaceholder": "أدخل اسم مستخدم المدير عند الحاجة",
     "managerPassword": "كلمة مرور المدير",
+    "managerPasswordPlaceholder": "أدخل كلمة مرور المدير",
     "noOpenSessions": "لا توجد جلسات مفتوحة حالياً",
     "user": "المستخدم",
     "branch": "الفرع",
@@ -1099,13 +1654,15 @@
     "toolbar": {
       "save": "حفظ الطلب",
       "saveDelivery": "حفظ كديلفري معلق",
+      "savePhonePickup": "حفظ الطلب الهاتفي كمعلق",
       "print": "طباعة الإيصال",
-      "sendKitchen": "إرسال للمطبخ",
+      "sendKitchen": "طباعة للمطبخ",
       "reprintReceipt": "إعادة طباعة الإيصال",
       "reprintKOT": "إعادة طباعة أمر التحضير",
       "sales": "المبيعات",
       "returns": "المرتجعات",
       "pendingDelivery": "طلبات معلقة",
+      "addons": "الإضافات السعرية",
       "cashIn": "إدخال نقد",
       "cashOut": "إخراج نقد"
     },
@@ -1116,7 +1673,8 @@
       "label": "نوع الطلب",
       "DINE_IN": "صالة",
       "TAKEAWAY": "سفري",
-      "DELIVERY": "ديلفري"
+      "DELIVERY": "ديلفري",
+      "PHONE_PICKUP": "طلب هاتفي"
     },
     "paymentMode": {
       "label": "طريقة الدفع",
@@ -1125,51 +1683,115 @@
     },
     "pendingOrders": {
       "title": "الطلبات المعلقة",
+      "subtitle": "طلبات التوصيل والهاتف التي لم يُحصّل مبلغها بعد.",
       "empty": "لا توجد طلبات معلقة",
+      "emptyHint": "ستظهر هنا طلبات الدفع عند الاستلام فور حفظها.",
+      "loadFailed": "تعذر تحميل الطلبات المعلقة.",
       "collectBtn": "تحصيل",
-      "collectTitle": "تحصيل طلب ديلفري",
+      "collectTitle": "تحصيل طلب معلق",
+      "collectSubtitle": "راجع الطلب ثم اختر وسيلة التحصيل الفعلية.",
+      "backToList": "العودة إلى الطلبات",
       "confirmCollect": "تأكيد التحصيل",
       "collectAmount": "المبلغ المحصّل",
       "collectSuccess": "تم تحصيل الطلب بنجاح ✓",
       "collectFailed": "فشل تحصيل الطلب",
       "orderTotal": "إجمالي الطلب",
       "deliveryPerson": "المندوب",
-      "itemsCount": "{{count}} صنف"
+      "paymentHint": "اختر الوسيلة التي استُلم بها المبلغ لتبقى التقارير دقيقة.",
+      "itemsCount": "{{count}} صنف",
+      "viewOrder": "عرض الطلب"
     },
     "salesDrawer": {
       "title": "مبيعات الجلسة",
+      "subtitle": "آخر طلبات جلسة الصندوق الحالية مع حالتها وإجماليها.",
       "empty": "لا توجد مبيعات بعد",
+      "emptyHint": "بعد حفظ أول طلب سيظهر هنا مباشرة.",
       "orderNumber": "رقم الطلب",
       "total": "الإجمالي",
       "status": "الحالة",
       "type": "النوع",
       "date": "التاريخ",
       "actions": "الإجراءات",
-      "returnBtn": "إرجاع"
+      "discounted": "حسم",
+      "returnBtn": "إرجاع",
+      "viewOrder": "عرض الطلب"
+    },
+    "orderDetails": {
+      "title": "تفاصيل الطلب",
+      "subtitle": "محتويات الطلب المحفوظة كما سُجلت في نقطة البيع.",
+      "backToList": "العودة إلى القائمة",
+      "loading": "جاري تحميل تفاصيل الطلب...",
+      "loadingHint": "يتم جلب الأصناف والملاحظات والمبالغ المحفوظة.",
+      "loadFailed": "تعذر تحميل تفاصيل الطلب.",
+      "summary": "ملخص الطلب",
+      "createdAt": "التاريخ والوقت",
+      "type": "نوع الطلب",
+      "status": "حالة الطلب",
+      "paymentStatus": "حالة الدفع",
+      "paymentMethod": "وسيلة الدفع",
+      "table": "الطاولة",
+      "customer": "الزبون",
+      "phone": "رقم الهاتف",
+      "deliveryAddress": "عنوان التوصيل",
+      "items": "أصناف الطلب",
+      "itemsCount": "{{count}} صنف",
+      "noItems": "لا توجد أصناف مسجلة في هذا الطلب.",
+      "addons": "الإضافات",
+      "itemNote": "ملاحظة الصنف",
+      "returnedQuantity": "الكمية المرتجعة: {{quantity}}",
+      "orderNotes": "ملاحظات الطلب",
+      "totals": "مجاميع الطلب",
+      "subtotal": "المجموع قبل الحسم",
+      "discount": "الحسم",
+      "tax": "الضريبة",
+      "service": "الخدمة",
+      "tips": "الإكرامية",
+      "total": "الإجمالي النهائي"
     },
     "returnsDrawer": {
       "title": "المرتجعات",
       "empty": "لا توجد مرتجعات",
+      "emptyHint": "لم تُسجل مرتجعات في جلسة الصندوق الحالية.",
+      "historyTab": "سجل المرتجعات",
+      "newTab": "مرتجع جديد",
+      "historySubtitle": "سجل واضح لجميع المبالغ المستردة في الجلسة الحالية.",
+      "createSubtitle": "ابحث عن الطلب، حدد الكميات، ثم اكتب سبب الإرجاع.",
+      "orderRequired": "أدخل رقم الطلب أولًا.",
+      "searchHint": "يمكنك أيضًا بدء المرتجع مباشرة من نافذة مبيعات الجلسة.",
+      "searchTitle": "لم يتم تحديد طلب",
+      "searchEmptyHint": "أدخل رقم الطلب أعلاه لعرض الأصناف المتاحة للإرجاع.",
+      "selectedOrder": "الطلب المحدد",
+      "allQuantity": "الكل",
+      "selectedItems": "{{count}} صنف محدد",
       "orderNumber": "رقم الطلب الأصلي",
       "refund": "مبلغ الاسترداد",
       "reason": "السبب",
       "cashier": "الكاشير",
-      "date": "التاريخ"
+      "date": "التاريخ",
+      "confirmTitle": "تأكيد تنفيذ المرتجع",
+      "confirmMessage": "راجع بيانات الاسترداد قبل تنفيذه. لا يمكن التراجع عن هذه العملية من هذه الشاشة."
     },
     "quantity": {
       "increase": "زيادة",
       "decrease": "تقليل"
     },
     "status": {
+      "failedJobs": "مهام مزامنة متعثرة: {{count}}",
+      "workstation": "محطة العمل: {{id}}",
+      "sessionSales": "مبيعات الجلسة",
+      "sessionReturns": "مرتجعات الجلسة",
+      "expectedCash": "النقد المتوقع",
       "COMPLETED": "مكتمل",
       "VOID": "ملغي",
       "RETURNED": "مرتجع",
       "PENDING_DELIVERY": "بانتظار التوصيل",
       "PAID": "مدفوع",
-      "UNPAID": "غير مدفوع"
+      "UNPAID": "غير مدفوع",
+      "REFUNDED": "مسترد"
     },
     "lastOrder": "آخر طلب: {{orderNumber}} — {{total}}",
     "orderSaved": "تم حفظ الطلب بنجاح ✓",
+    "reorderProduct": "اسحب من هنا لترتيب {{name}}",
     "type": {
       "combo": "كومبو",
       "recipe": "وصفة"
@@ -1180,7 +1802,7 @@
     "actions": {
       "manageCategories": "إدارة التصنيفات",
       "manageUnits": "إدارة الوحدات",
-      "newProduct": "منتج جديد"
+      "newProduct": "إضافة منتج"
     },
     "categories": {
       "actions": {
@@ -1190,6 +1812,7 @@
       "empty": "لا توجد بيانات التصنيفات",
       "existingTitle": "حالي",
       "fields": {
+        "color": "لون التصنيف",
         "description": "الوصف",
         "name": "الاسم"
       },
@@ -1198,17 +1821,20 @@
       "title": "التصنيفات"
     },
     "empty": {
-      "description": "الوصف",
-      "title": "فارغ"
+      "description": "أضف أول منتج ليصبح متاحًا في الكتالوج ونقطة البيع.",
+      "filteredDescription": "غيّر كلمات البحث أو امسح عوامل التصفية لعرض بقية المنتجات.",
+      "filteredTitle": "لا توجد منتجات مطابقة",
+      "title": "لا توجد منتجات نشطة بعد"
     },
     "filters": {
-      "allCategories": "الكل التصنيفات",
-      "category": "تصنيف"
+      "allCategories": "جميع التصنيفات",
+      "category": "التصنيف",
+      "clear": "مسح عوامل التصفية"
     },
     "form": {
       "actions": {
         "archive": "أرشفة",
-        "create": "إنشاء"
+        "create": "حفظ المنتج"
       },
       "archiveConfirm": "أرشفة تأكيد",
       "audit": {
@@ -1225,25 +1851,51 @@
         "name": "الاسم",
         "price": "السعر",
         "sku": "SKU",
+        "skuAuto": "رمز SKU التلقائي",
         "type": "النوع",
-        "unit": "وحدة"
+        "unit": "وحدة",
+        "image": "صورة المنتج"
+      },
+      "errors": {
+        "saveFirst": "احفظ المنتج أولًا قبل رفع الصورة."
       },
       "loadingEdit": "جاري التحميل تعديل",
       "loadingNew": "جاري التحميل جديد",
       "readOnlyNotice": "هذا المنتج للعرض فقط",
       "recipeHint": "الوصفة متاحة فقط للمنتجات النهائية. قم بتغيير نوع المنتج لإضافة المكونات.",
+      "skuGeneratedValue": "سيُنشأ عند الحفظ",
+      "skuGeneratedHint": "ينشئ النظام رمزًا فريدًا مثل PRD-000123 ولا تحتاج إلى كتابته.",
+      "statusHint": "المنتج النشط يكون متاحًا للعرض في نقطة البيع.",
+      "posVisibilityHint": "بعد الحفظ سيظهر المنتج النشط في تبويب «كل المنتجات» بنقطة البيع، ويمكن الوصول إليه أيضًا من تصنيفه.",
+      "placeholders": {
+        "name": "مثال: وجبة شاورما عربي",
+        "description": "مكونات المنتج أو وصف مختصر يظهر للموظف..."
+      },
+      "image": {
+        "previewAlt": "صورة المنتج",
+        "replace": "استبدال",
+        "remove": "إزالة",
+        "dropzone": "اضغط أو اسحب صورة المنتج هنا",
+        "hint": "JPG أو PNG أو WebP حتى 2MB",
+        "uploading": "جاري رفع الصورة...",
+        "invalidType": "اختر ملف صورة صالحًا.",
+        "fileTooLarge": "حجم الصورة أكبر من الحد المسموح ({{maxSizeMB}}MB).",
+        "saveFirstHint": "احفظ المنتج أولًا، ثم يمكنك إضافة صورته مباشرة من صفحة التعديل."
+      },
       "recipeUnavailable": "الوصفة غير متاحة",
       "sections": {
         "audit": "تدقيق",
         "basics": "الأساسيات",
-        "basicsSubtitle": "الأساسيات",
+        "basicsSubtitle": "الاسم والنوع والتصنيف الذي يساعد الموظف على الوصول إلى المنتج.",
         "inventoryPricing": "المخزون والتسعير",
-        "inventoryPricingSubtitle": "إدارة المخزون والأسعار",
-        "recipe": "الوصفة"
+        "inventoryPricingSubtitle": "سعر البيع ووحدة القياس وحد التنبيه للمخزون.",
+        "recipe": "الوصفة",
+        "notePresets": "ملاحظات المنتج السريعة",
+        "notePresetsSubtitle": "أضف خيارات سريعة مثل: بدون دبس، بدون حد، مع دبس... ستظهر كأزرار في نقطة البيع عند إضافة ملاحظة لهذا المنتج."
       },
       "selectUnit": "اختر وحدة",
-      "subtitleEdit": "تعديل المنتج",
-      "subtitleNew": "منتج جديد",
+      "subtitleEdit": "حدّث البيانات والصورة والوصفة مع الحفاظ على رمز المنتج.",
+      "subtitleNew": "أدخل البيانات الأساسية؛ وسيُنشئ النظام رمز SKU فريدًا تلقائيًا.",
       "titleEdit": "تعديل المنتج",
       "titleNew": "منتج جديد",
       "types": {
@@ -1251,9 +1903,15 @@
         "rawMaterial": "مادة خام",
         "service": "خدمة"
       },
-      "uncategorized": "غير مصنف"
+      "uncategorized": "غير مصنف",
+      "notePresets": {
+        "placeholder": "مثال: بدون دبس، مع حد...",
+        "empty": "لا توجد ملاحظات سريعة. أضف خيارات مثل: بدون دبس، بدون حد، مع دبس...",
+        "hint": "ستظهر هذه الخيارات كأزرار سريعة عند إضافة ملاحظة للمنتج في نقطة البيع. الحد الأقصى 20."
+      }
     },
     "loading": "جاري تحميل المنتجات...",
+    "name": "اسم المنتج",
     "recipe": {
       "actions": {
         "addIngredient": "إضافة مكوّن"
@@ -1271,7 +1929,7 @@
       "createIngredient": "إنشاء مادة خام",
       "noIngredients": "لا توجد مواد خام. قم بإنشاء واحدة لبناء الوصفات."
     },
-    "searchPlaceholder": "أدخل بحث",
+    "searchPlaceholder": "ابحث باسم المنتج أو رمز SKU",
     "summary": {
       "pageHint": "صفحة",
       "results": "النتائج",
@@ -1316,7 +1974,79 @@
       "title": "وحدات"
     }
   },
+  "posLayout": {
+    "pageTitle": "قوالب تخطيط نقاط البيع",
+    "createTemplate": "إنشاء قالب",
+    "noTemplates": "لا توجد قوالب بعد. أنشئ القالب الأول للبدء.",
+    "system": "نظامي",
+    "edit": "تعديل",
+    "clone": "نسخ",
+    "saved": "تم حفظ التخطيط.",
+    "resetDone": "تمت إعادة التعيين.",
+    "editing": "تحرير: {{name}}",
+    "showGrid": "إظهار الشبكة",
+    "reset": "إعادة تعيين",
+    "required": "مطلوب",
+    "removeWidget": "إزالة المكوّن",
+    "paletteTitle": "المكوّنات المتاحة",
+    "noAvailableWidgets": "لا توجد مكوّنات متاحة",
+    "stationTitle": "إعدادات تخطيط المحطة",
+    "stationId": "معرّف المحطة",
+    "selectTemplate": "اختيار قالب",
+    "noTemplate": "بدون قالب",
+    "currentAssignment": "التعيين الحالي:",
+    "customLayout": "تخطيط مخصص",
+    "assign": "تعيين",
+    "resetStation": "إعادة تعيين",
+    "confirmResetTitle": "إعادة تعيين التخطيط",
+    "confirmResetMessage": "سيُستبدل التخطيط الحالي بالإعدادات الافتراضية. هل تريد المتابعة؟",
+    "confirmDeleteTitle": "حذف قالب نقطة البيع",
+    "confirmDeleteMessage": "سيُحذف القالب المحدد ولن يعود متاحاً للمحطات. هل تريد المتابعة؟",
+    "confirmStationResetTitle": "إعادة تعيين تخطيط المحطة",
+    "confirmStationResetMessage": "سيُزال تعيين التخطيط الحالي عن هذه المحطة. هل تريد المتابعة؟",
+    "widgets": {
+      "productGrid": "شبكة المنتجات",
+      "categoryBar": "شريط التصنيفات",
+      "searchBox": "مربع البحث",
+      "cartPanel": "سلة الطلب",
+      "quickActions": "إجراءات سريعة",
+      "tableSelector": "اختيار الطاولة",
+      "deliveryPanel": "بيانات التوصيل",
+      "customerSelector": "اختيار الزبون",
+      "discountCouponPanel": "الحسومات والقسائم",
+      "orderNotes": "ملاحظات الطلب",
+      "lastOrderPanel": "آخر طلب",
+      "pendingDeliveryPanel": "طلبات التوصيل المعلقة",
+      "kitchenPrintActions": "طباعة المطبخ",
+      "sessionSummary": "ملخص الجلسة"
+    }
+  },
   "reports": {
+    "waste": {
+      "title": "تقرير الهدر والتالف",
+      "subtitle": "تحليل كميات وتكلفة الهدر حسب السبب والفرع والفترة",
+      "resultsTitle": "تفاصيل الهدر حسب السبب",
+      "empty": "لا توجد حركات هدر ضمن الفترة المحددة.",
+      "summary": {
+        "title": "ملخص الهدر",
+        "totalCost": "إجمالي تكلفة الهدر",
+        "events": "عدد الحركات",
+        "reasons": "عدد الأسباب"
+      },
+      "table": {
+        "reason": "سبب الهدر",
+        "events": "عدد الحركات",
+        "quantity": "الكمية",
+        "cost": "التكلفة"
+      },
+      "reasons": {
+        "EXPIRED": "منتهي الصلاحية",
+        "DAMAGED": "تالف",
+        "KITCHEN_WASTE": "هدر المطبخ",
+        "STAFF_MEAL": "وجبات الموظفين",
+        "OTHER": "أخرى"
+      }
+    },
     "dashboard": {
       "table": {
         "date": "التاريخ",
@@ -1341,7 +2071,8 @@
         "avgOrderValue": "متوسط القيمة {{value}}",
         "avgOrder": "متوسط الطلب",
         "openSessionsCash": "النقد في الجلسات المفتوحة",
-        "itemsBelowMin": "أصناف دون الحد الأدنى"
+        "itemsBelowMin": "أصناف دون الحد الأدنى",
+        "itemsNeedingRestock": "أصناف تحتاج إلى إعادة تزويد"
       },
       "kpiBadges": {
         "today": "اليوم",
@@ -1351,7 +2082,10 @@
         "tickets": "تذاكر",
         "live": "مباشر",
         "action": "يتطلب إجراء",
-        "clear": "سليم"
+        "clear": "سليم",
+        "healthy": "سليم",
+        "critical": "حرج",
+        "perOrder": "لكل طلب"
       },
       "actions": {
         "viewSales": "عرض المبيعات",
@@ -1364,6 +2098,7 @@
       "alerts": {
         "title": "تنبيهات النظام",
         "lowStock": "{{count}} أصناف منخفضة",
+        "lowStockFallback": "مخزون منخفض",
         "allClear": "لا توجد تنبيهات",
         "noCritical": "كل شيء يبدو جيداً! لا توجد تنبيهات حرجة حالياً.",
         "lowStockItem": "الصنف {{name}} منخفض (المتوفر: {{current}}، الحد الأدنى: {{min}})",
@@ -1372,6 +2107,18 @@
           "warning": "تحذير",
           "success": "سليم"
         }
+      },
+      "attention": {
+        "title": "يحتاج انتباهك اليوم",
+        "clear": "لا توجد استثناءات مهمة اليوم",
+        "returns": "مرتجعات",
+        "voids": "طلبات ملغاة",
+        "highDiscounts": "خصومات مرتفعة",
+        "cashVariance": "فروقات صندوق",
+        "negativeStock": "أصناف برصيد سالب",
+        "waste": "هدر وتالف",
+        "failedPrinting": "مهام طباعة فاشلة",
+        "pendingSync": "طلبات تنتظر المزامنة"
       }
     },
     "hub": {
@@ -1380,41 +2127,45 @@
       },
       "cards": {
         "inventory": {
-          "description": "الوصف",
+          "description": "حركات المخزون والكميات الداخلة والخارجة وصافي الرصيد",
           "title": "المخزون"
         },
         "margins": {
-          "description": "الوصف",
+          "description": "الإيراد والتكلفة وهامش الربح حسب الصنف أو التصنيف",
           "title": "الهوامش"
         },
         "sales": {
-          "description": "الوصف",
+          "description": "صافي المبيعات والمرتجعات حسب الصنف والتصنيف وطريقة الدفع",
           "title": "المبيعات"
         },
         "sessionsZ": {
-          "description": "الوصف",
+          "description": "ملخص الجلسات والمقبوضات والمرتجعات وفروقات الصندوق",
           "title": "تقرير Z للجلسات"
         },
         "trialBalance": {
-          "description": "الوصف",
+          "description": "الأرصدة المدينة والدائنة لجميع الحسابات ضمن الفترة",
           "title": "ميزان المراجعة"
+        },
+        "waste": {
+          "description": "تحليل كميات وتكلفة الهدر والتالف حسب السبب",
+          "title": "الهدر والتالف"
         }
       },
       "libraryTitle": "المكتبة",
       "noAccessDescription": "ليس لديك صلاحية لعرض هذا التقرير",
       "noAccessTitle": "لا توجد صلاحية",
       "overviewTitle": "نظرة عامة",
-      "subtitle": "مركز التقارير",
+      "subtitle": "تقارير تشغيلية ومالية مترابطة لاتخاذ القرار",
       "summary": {
         "accessEnabled": "الوصول مفعّل",
-        "accessHint": "صلاحية الوصول",
+        "accessHint": "حسب صلاحيات المستخدم",
         "accessLabel": "الوصول",
         "accessRestricted": "الوصول مقيد",
-        "availableHint": "متاح",
-        "availableLabel": "متاح",
-        "tipHint": "معلومة",
-        "tipLabel": "تلميح",
-        "tipValue": "تلميح"
+        "availableHint": "تقارير جاهزة للاستخدام",
+        "availableLabel": "التقارير المتاحة",
+        "tipHint": "يمكن تصدير التفاصيل بصيغة CSV",
+        "tipLabel": "نصيحة",
+        "tipValue": "حدّد الفترة والفرع"
       },
       "title": "مركز التقارير"
     },
@@ -1518,6 +2269,8 @@
       "title": "دفتر الأستاذ"
     },
     "margins": {
+      "costReadinessWarning": "تقارير تكلفة الطعام تحتاج إعداد الوصفات أو التكلفة لـ {{count}} أصناف مباعة؛ لذلك أخفينا أرقام التكلفة والهامش غير الدقيقة.",
+      "setupRecipes": "أكمل تكلفة الأصناف والوصفات لعرض هامش دقيق.",
       "emptyDescription": "لا توجد بيانات الهوامش بعد.",
       "emptyTitle": "لا توجد بيانات الهوامش",
       "groupBy": {
@@ -1530,8 +2283,8 @@
       },
       "subtitle": "الهوامش",
       "summary": {
-        "cogsHint": "COGS",
-        "cogsLabel": "COGS",
+        "cogsHint": "تكلفة المواد المباعة",
+        "cogsLabel": "تكلفة المواد المباعة",
         "marginHint": "نسبة الهامش: {{value}}%",
         "marginLabel": "الهامش",
         "revenueHint": "الإيرادات",
@@ -1542,7 +2295,7 @@
       },
       "table": {
         "category": "تصنيف",
-        "cogs": "COGS",
+        "cogs": "تكلفة المواد المباعة",
         "date": "التاريخ",
         "item": "عنصر",
         "journal": "يومية",
@@ -1574,6 +2327,10 @@
         "payment": "دفع"
       },
       "loading": "جاري تحميل المبيعات...",
+      "transactionTypes": {
+        "sale": "بيع",
+        "refund": "مرتجع"
+      },
       "results": {
         "title": "المبيعات"
       },
@@ -1607,7 +2364,8 @@
         "qty": "كمية",
         "quantity": "الكمية",
         "revenue": "الإيرادات",
-        "total": "الإجمالي"
+        "total": "الإجمالي",
+        "transactionType": "نوع الحركة"
       },
       "title": "المبيعات",
       "transactions": {
@@ -1728,29 +2486,45 @@
         "type": "النوع"
       },
       "title": "ميزان المراجعة"
+    },
+    "balanceSheet": {
+      "title": "الميزانية العمومية (قائمة المركز المالي)",
+      "subtitle": "الأصول المتداولة والثابتة، الالتزامات، حقوق الملكية والتوازن المحاسبي",
+      "asOfDate": "المركز المالي حتى تاريخ"
+    },
+    "incomeStatement": {
+      "title": "قائمة الدخل (الأرباح والخسائر)",
+      "subtitle": "بيان الإيرادات وتكلفة المبيعات وهوامش الأرباح التشغيلية والصافية"
     }
   },
   "settings": {
     "descriptions": {
+      "accentColor": "يطبّق لون الهوية مباشرةً على الأزرار والعناصر التفاعلية.",
       "allocationRules": "قواعد التوزيع",
+      "borderRadius": "تحكم باستدارة حواف البطاقات والحقول من 0 إلى 24 بكسل.",
       "coaMapping": "ربط دليل الحسابات",
       "costCenters": "مراكز التكلفة",
       "costClassification": "تصنيف التكلفة",
       "discountRules": "قواعد الخصم",
       "fiscalPeriods": "الفترات المالية",
       "inventoryCosting": "تكلفة المخزون",
+      "negativeStock": "تحكم في سياسة البيع عند نفاد الكمية المتوفرة.",
+      "negativeStockPosBehavior": "عند التفعيل يمكن إتمام البيع برصيد سالب؛ تظهر البطاقة بهالة حمراء للرصيد السالب وخضراء لغير السالب.",
       "posOps": "عمليات نقاط البيع",
       "postingPolicies": "سياسات الترحيل",
       "printingDefaults": "إعدادات الطباعة الافتراضية",
+      "printingAuto": "تحكم بما يُطبع تلقائياً بعد حفظ الطلب.",
+      "printingBusiness": "بيانات المنشأة التي تظهر في الإيصال عند توفرها.",
       "printingShortcuts": "اختصارات الطباعة",
       "returnsPolicy": "سياسة المرتجعات",
       "theme": "المظهر",
       "thresholds": "الحدود",
-      "unitRules": "قواعد الوحدات"
+      "unitRules": "قواعد الوحدات",
+      "valuationMethod": "يعتمد النظام متوسط التكلفة المرجّح (WAC) لضمان توافق التقييم مع حركات المخزون."
     },
     "deviceConfig": {
-      "apiBaseUrl": "API العنوان",
-      "apiPlaceholder": "أدخل API",
+      "apiBaseUrl": "عنوان خادم النظام",
+      "apiPlaceholder": "أدخل عنوان الخادم",
       "connectionFailed": "فشل الاتصال.",
       "connectionSuccess": "تم الاتصال بنجاح.",
       "connectionUnexpected": "استجاب الخادم لكن حالة الصحة غير متوقعة.",
@@ -1767,8 +2541,8 @@
     },
     "fields": {
       "accentColor": "لون التمييز",
-      "accentHint": "accent",
-      "accountMapping": "دليل الحسابات Mapping",
+      "accentHint": "لون الواجهة الرئيسي",
+      "accountMapping": "ربط دليل الحسابات",
       "currencyCode": "العملة",
       "currencyCodeHint": "ISO 4217 كود العملة (مثلاً USD).",
       "currencyCodePlaceholder": "USD",
@@ -1780,11 +2554,11 @@
       "allowReturns": "السماح بالمرتجعات",
       "autoCalculateUnitCost": "حساب تكلفة الوحدة تلقائياً",
       "autoDeductStock": "خصم المخزون تلقائياً",
-      "autoPrintKOT": "طباعة KOT تلقائياً",
+      "autoPrintKOT": "طباعة تذكرة المطبخ تلقائياً",
       "autoPrintReceipt": "طباعة الإيصال تلقائياً",
       "borderRadius": "نصف قطر الحواف",
       "classificationDefault": "التصنيف الافتراضي",
-      "cogs": "COGS",
+      "cogs": "تكلفة المواد المباعة",
       "costCentersEnabled": "تفعيل مراكز التكلفة",
       "costingMethod": "طريقة التكلفة",
       "defaultCostCenter": "مركز التكلفة الافتراضي",
@@ -1801,9 +2575,15 @@
       "posBank": "بنك نقاط البيع",
       "posCash": "نقد نقاط البيع",
       "postingPolicy": "سياسة الترحيل",
-      "postingPolicyHint": "ترحيل Policy",
+      "postingPolicyHint": "سياسة ترحيل القيود",
       "quantityPrecision": "دقة الكمية",
       "receiptTemplate": "قالب الإيصال",
+      "receiptAfterSale": "طباعة إيصال الزبون بعد البيع",
+      "kitchenPrintMode": "وضع طباعة المطبخ",
+      "businessName": "اسم المنشأة على الإيصال",
+      "receiptPhone": "هاتف الإيصال",
+      "receiptAddress": "عنوان الإيصال",
+      "receiptFooter": "نص تذييل الإيصال",
       "returnReasonRequired": "سبب الإرجاع مطلوب",
       "returnWindow": "نافذة المرتجعات",
       "revenue": "الإيرادات",
@@ -1817,56 +2597,71 @@
     },
     "loading": "جاري تحميل الإعدادات...",
     "options": {
-      "batch": "batch",
+      "batch": "حسب الدفعات",
       "dark": "داكن",
       "direct": "مباشر",
       "directClassification": "مباشر تصنيف",
-      "fifo": "FIFO",
-      "flexible": "flexible",
+      "fifo": "الوارد أولاً يصرف أولاً",
+      "flexible": "مرن",
       "immediate": "فوري",
       "indirect": "غير مباشر",
       "laborHours": "ساعات العمل",
       "light": "فاتح",
       "manual": "يدوي",
       "monthly": "شهري",
-      "overhead": "overhead",
+      "overhead": "تكاليف غير مباشرة",
       "quarterly": "ربع سنوي",
-      "reciprocal": "reciprocal",
+      "reciprocal": "تبادلي",
       "sales": "المبيعات",
-      "stepDown": "step Down",
-      "strict": "strict",
+      "stepDown": "تنازلي",
+      "strict": "صارم",
+      "system": "تلقائي حسب النظام",
       "units": "وحدات",
-      "wac": "WAC",
+      "wac": "متوسط التكلفة المرجّح",
       "yearly": "سنوي"
+    },
+    "printModes": {
+      "none": "بدون طباعة",
+      "ask": "اسأل بعد الحفظ",
+      "auto": "طباعة تلقائية"
     },
     "printing": {
       "jobs": {
         "actions": {
+          "history": "السجل",
           "processQueue": "معالجة قائمة الانتظار",
+          "reprint": "إعادة الطباعة",
           "retry": "إعادة المحاولة"
         },
-        "empty": "لا توجد بيانات مهام",
+        "empty": "لا توجد مهام طباعة حالياً",
         "filters": {
           "allStatuses": "جميع الحالات",
           "allTypes": "جميع الأنواع",
           "status": "الحالة",
           "type": "النوع"
         },
-        "loading": "جاري تحميل مهام...",
+        "loading": "جارٍ تحميل مهام الطباعة...",
         "status": {
           "cancelled": "ملغاة",
           "failed": "فاشلة",
           "locked": "محجوزة",
           "pending": "قيد الانتظار",
           "printing": "قيد الطباعة",
-          "success": "ناجحة"
+          "success": "ناجحة",
+          "successSent": "أُرسلت إلى Windows"
         },
-        "subtitle": "مهام",
+        "confirmReprint": "سيتم إنشاء محاولة طباعة جديدة لهذه المهمة. هل تريد المتابعة؟",
+        "printingHint": "أُرسلت المهمة إلى Windows بانتظار التأكيد؛ تحقق من الورق قبل إعادة الطباعة.",
+        "history": {
+          "title": "سجل محاولات المهمة",
+          "empty": "لا توجد محاولات مسجلة بعد."
+        },
+        "subtitle": "راقب التنفيذ والأخطاء وأعد إرسال المهام الفاشلة.",
         "summary": {
           "completed": "مكتمل",
           "failed": "فشل",
           "queued": "في الانتظار",
-          "title": "مهام"
+          "title": "ملخص مهام الطباعة"
         },
         "table": {
           "lastError": "آخر خطأ",
@@ -1874,60 +2669,61 @@
           "attempts": "المحاولات",
           "status": "الحالة",
           "time": "الوقت",
-          "title": "مهام",
+          "title": "سجل مهام الطباعة",
           "type": "النوع"
         },
-        "title": "مهام",
+        "title": "مهام الطباعة",
         "types": {
-          "kot": "KOT",
+          "kot": "تذكرة المطبخ",
           "receipt": "إيصال",
           "report": "تقرير"
         }
       },
       "printers": {
         "actions": {
-          "add": "إضافة",
-          "create": "إنشاء"
+          "add": "إضافة طابعة",
+          "create": "إنشاء الطابعة"
         },
         "confirmDisable": "تعطيل الطابعة {{name}}؟",
-        "empty": "لا توجد بيانات الطابعات",
+        "empty": "لا توجد طابعات مضافة بعد",
         "form": {
-          "enabledHint": "مفعل",
-          "ipAddress": "IP العنوان",
-          "name": "الاسم",
-          "port": "port",
-          "target": "target",
+          "enabledHint": "ستقبل الطابعة المهام الجديدة عند تفعيلها.",
+          "ipAddress": "عنوان IP",
+          "name": "اسم الطابعة",
+          "port": "المنفذ",
+          "target": "وجهة الطباعة",
           "type": "النوع"
         },
         "loading": "جاري تحميل الطابعات...",
         "modal": {
-          "addTitle": "إضافة",
-          "editTitle": "تعديل"
+          "addTitle": "إضافة طابعة جديدة",
+          "editTitle": "تعديل إعدادات الطابعة"
         },
-        "subtitle": "الطابعات",
+        "subtitle": "اربط طابعات نقطة البيع والمطبخ واختبرها قبل بدء العمل.",
         "summary": {
           "enabled": "مفعل",
           "kitchen": "المطبخ",
-          "title": "الطابعات"
+          "title": "حالة الطابعات"
         },
         "table": {
           "address": "العنوان",
           "printer": "طابعة",
           "status": "الحالة",
-          "target": "target",
-          "title": "الطابعات",
+          "target": "الوجهة",
+          "title": "الطابعات المسجلة",
           "type": "النوع"
         },
         "targets": {
           "bar": "بار",
           "cashier": "كاشير",
           "kitchen": "المطبخ",
-          "label": "تسمية"
+          "label": "تسمية",
+          "handover": "الاستلام والتسليم"
         },
-        "title": "الطابعات",
+        "title": "إدارة الطابعات",
         "types": {
           "bluetooth": "بلوتوث",
-          "network": "شبكة (Network)",
+          "network": "طابعة شبكة",
           "pdf": "PDF",
           "usb": "USB",
           "windows": "طابعة ويندوز"
@@ -1935,35 +2731,35 @@
       },
       "routes": {
         "actions": {
-          "add": "إضافة",
-          "create": "إنشاء"
+          "add": "إضافة مسار",
+          "create": "إنشاء المسار"
         },
         "confirmDelete": "تأكيد حذف",
-        "empty": "لا توجد بيانات المسارات",
+        "empty": "لا توجد مسارات طباعة بعد",
         "form": {
           "activeHint": "نشط",
           "category": "تصنيف",
           "categoryPlaceholder": "أدخل تصنيف",
-          "jobType": "مهمة النوع",
+          "jobType": "نوع مهمة الطباعة",
           "printer": "طابعة",
           "printerPlaceholder": "أدخل طابعة",
           "report": "تقرير",
           "reportPlaceholder": "أدخل تقرير",
-          "scopeType": "scope النوع",
+          "scopeType": "نطاق التوجيه",
           "station": "محطة",
           "stationPlaceholder": "أدخل محطة",
           "template": "قالب",
           "templateDefault": "قالب افتراضي"
         },
         "jobTypes": {
-          "kot": "KOT",
+          "kot": "تذكرة المطبخ",
           "receipt": "إيصال",
           "report": "تقرير"
         },
         "loading": "جاري تحميل المسارات...",
         "modal": {
-          "addTitle": "إضافة",
-          "editTitle": "تعديل"
+          "addTitle": "مسار طباعة جديد",
+          "editTitle": "تعديل مسار الطباعة"
         },
         "reports": {
           "zReport": "تقرير Z"
@@ -1985,63 +2781,70 @@
           "cashier": "كاشير",
           "kitchen": "المطبخ"
         },
-        "subtitle": "المسارات",
+        "subtitle": "وجّه الإيصالات وتذاكر المطبخ والتقارير إلى الطابعة الصحيحة.",
         "summary": {
           "active": "نشط",
           "printers": "الطابعات",
           "routes": "المسارات",
-          "title": "المسارات"
+          "title": "ملخص المسارات"
         },
         "table": {
-          "jobType": "مهمة النوع",
+          "jobType": "نوع المهمة",
           "printer": "طابعة",
-          "scope": "scope",
+          "scope": "النطاق",
           "status": "الحالة",
           "template": "قالب",
-          "title": "المسارات"
+          "title": "مسارات الطباعة"
         },
-        "title": "المسارات"
+        "title": "مسارات الطباعة"
       },
       "templates": {
         "actions": {
-          "add": "إضافة",
-          "create": "إنشاء"
+          "add": "إضافة قالب",
+          "create": "إنشاء القالب"
         },
         "confirmDisable": "تعطيل القالب {{name}}؟",
-        "empty": "لا توجد بيانات قوالب",
+        "empty": "لا توجد قوالب طباعة بعد",
         "form": {
-          "content": "المحتوى",
-          "defaultHint": "افتراضي",
-          "defaultTitle": "افتراضي",
-          "name": "الاسم",
+          "content": "محتوى القالب",
+          "defaultHint": "يُستخدم تلقائياً عندما لا يحدد المسار قالباً آخر.",
+          "defaultTitle": "القالب الافتراضي",
+          "name": "اسم القالب",
           "type": "النوع"
         },
         "loading": "جاري تحميل قوالب...",
         "modal": {
-          "addTitle": "إضافة",
-          "editTitle": "تعديل"
+          "addTitle": "قالب طباعة جديد",
+          "editTitle": "تعديل قالب الطباعة"
+        },
+        "placeholders": {
+          "title": "الحقول المتاحة — اضغط على أي حقل لإضافته إلى موضع المؤشر"
+        },
+        "preset": {
+          "button": "استعادة القالب العربي المقترح",
+          "confirm": "سيتم استبدال محتوى القالب الحالي. هل تريد المتابعة؟"
         },
         "preview": {
           "empty": "لا توجد معاينة",
-          "title": "معاينة"
+          "title": "معاينة الطباعة"
         },
-        "subtitle": "قوالب",
+        "subtitle": "خصص الإيصالات وتذاكر المطبخ وتقارير Z مع معاينة فورية باللغة العربية.",
         "summary": {
           "active": "نشط",
           "defaults": "افتراضي",
           "templates": "قوالب",
-          "title": "قوالب"
+          "title": "ملخص القوالب"
         },
         "table": {
           "default": "افتراضي",
           "status": "الحالة",
           "template": "قالب",
-          "title": "قوالب",
+          "title": "قوالب الطباعة",
           "type": "النوع"
         },
-        "title": "قوالب",
+        "title": "قوالب الطباعة",
         "types": {
-          "kot": "KOT",
+          "kot": "تذكرة المطبخ",
           "receipt": "إيصال",
           "zReport": "تقرير Z"
         }
@@ -2055,14 +2858,62 @@
       "discountRules": "قواعد الخصم",
       "fiscalPeriods": "الفترات المالية",
       "inventoryCosting": "تكلفة المخزون",
+      "negativeStock": "المخزون السالب",
       "posOps": "عمليات نقاط البيع",
       "postingPolicies": "سياسات الترحيل",
       "printingDefaults": "إعدادات الطباعة الافتراضية",
+      "printingAuto": "الطباعة التلقائية",
+      "printingBusiness": "بيانات الإيصال",
       "printingShortcuts": "اختصارات الطباعة",
       "returnsPolicy": "سياسة المرتجعات",
       "theme": "المظهر",
       "thresholds": "الحدود",
       "unitRules": "قواعد الوحدات"
+    },
+    "navigation": {
+      "appearanceDescription": "اضبط الحجم والسلوك الافتراضي مع بقاء اختيار الطي الشخصي محفوظاً لكل مستخدم على جهازه.",
+      "appearanceTitle": "شكل وسلوك القائمة",
+      "autoExpandActive": "فتح المجموعة النشطة تلقائياً",
+      "autoExpandActiveHint": "يفتح مجموعة الصفحة الحالية حتى لو كانت مطوية.",
+      "collapseSection": "طي المجموعة",
+      "collapseSidebar": "طي القائمة الجانبية",
+      "collapsed": "مصغّرة",
+      "collapsedHint": "أيقونات فقط ومساحة عمل أوسع",
+      "comfortable": "مريحة",
+      "compact": "مضغوطة",
+      "density": "كثافة عناصر القائمة",
+      "description": "بسّط واجهة العمل بإظهار الأقسام الضرورية فقط، مع الحفاظ على حدود صلاحيات كل مستخدم.",
+      "expanded": "موسّعة",
+      "expandedHint": "الأسماء والأيقونات ظاهرة دائماً",
+      "expandSection": "فتح المجموعة",
+      "expandSidebar": "توسيع القائمة الجانبية",
+      "eyebrow": "تجربة استخدام قابلة للتخصيص",
+      "itemCount": "{{count}} واجهة",
+      "mainNavigation": "القائمة الرئيسية",
+      "noResults": "لا توجد واجهات تطابق البحث.",
+      "previewHint": "معاينة تقريبية فورية. تُطبّق النتيجة الحقيقية بعد حفظ التغييرات.",
+      "protectedItem": "مدخل محمي لإدارة القائمة",
+      "protectedSection": "تتضمن هذه المجموعة صفحة الإعدادات المحمية؛ يمكنك إخفاء بقية عناصرها منفردة.",
+      "restoreDefaults": "استعادة الافتراضي",
+      "searchPlaceholder": "ابحث عن واجهة أو قسم...",
+      "searchMenu": "ابحث في القائمة...",
+      "searchPreview": "بحث سريع...",
+      "showQuickPos": "زر نقطة البيع السريع",
+      "showQuickPosHint": "يعرض زر تشغيل واضحاً أعلى القائمة لمن يملك صلاحية البيع.",
+      "showSearch": "البحث داخل القائمة",
+      "showSearchHint": "يساعد في الوصول السريع عندما تكون الواجهات كثيرة.",
+      "showSectionTitles": "عناوين المجموعات",
+      "showSectionTitlesHint": "يعرض أسماء الأقسام وأزرار طيها.",
+      "showUserCard": "بطاقة المستخدم",
+      "showUserCardHint": "تعرض اسم المستخدم ودوره وزر تسجيل الخروج أسفل القائمة.",
+      "startCollapsed": "بدء هذه المجموعة مطوية للمستخدم الجديد",
+      "title": "صمّم القائمة بما يناسب مطعمك",
+      "toggleItem": "تبديل ظهور {{item}}",
+      "toggleSection": "تبديل ظهور قسم {{section}}",
+      "visibilityDescription": "الإخفاء ينظّف الواجهة ولا يمنح أي صلاحية إضافية؛ الصفحات تبقى محمية بنظام الصلاحيات.",
+      "visibilityTitle": "الأقسام والواجهات الظاهرة",
+      "visibleOf": "واجهة ظاهرة من أصل {{total}}",
+      "workspaceLabel": "إدارة المطعم"
     },
     "shortcuts": {
       "jobs": "مهام",
@@ -2070,16 +2921,117 @@
       "routes": "المسارات",
       "templates": "قوالب"
     },
+    "updates": {
+      "eyebrow": "تحديث آمن لتطبيق Windows",
+      "title": "تحديث البرنامج",
+      "description": "يفحص DMS قناة التحديث الموثوقة فقط، ولا ينزّل أو يثبت أي إصدار تلقائيًا.",
+      "currentVersion": "الإصدار الحالي",
+      "availableVersion": "الإصدار المتاح",
+      "channel": "القناة",
+      "channels": {
+        "stable": "مستقرة",
+        "beta": "تجريبية"
+      },
+      "status": {
+        "DISABLED": "متوقف بأمان",
+        "IDLE": "جاهز للفحص",
+        "CHECKING": "جارٍ الفحص",
+        "UP_TO_DATE": "محدّث",
+        "AVAILABLE": "تحديث متاح",
+        "DOWNLOADING": "جارٍ التنزيل",
+        "DOWNLOADED": "جاهز للتثبيت",
+        "INSTALLING": "جارٍ التثبيت",
+        "BLOCKED": "مؤجل لحماية العمل",
+        "ERROR": "تعذر التحديث"
+      },
+      "messages": {
+        "READY": "خدمة التحديث مهيأة وجاهزة للفحص اليدوي.",
+        "NOT_WINDOWS": "التحديث التلقائي متاح لإصدار Windows فقط.",
+        "DEVELOPMENT_BUILD": "الفحص متوقف في نسخة التطوير.",
+        "DISABLED_BY_POLICY": "التحديثات الآلية متوقفة افتراضيًا حتى يهيئ مدير النظام قناة موثوقة.",
+        "INVALID_FEED_URL": "عنوان قناة التحديث غير صالح أو لا يستخدم HTTPS.",
+        "PUBLISHER_NOT_VERIFIED": "لم يُثبت ناشر Windows الموثوق داخل الحزمة؛ لن يقبل DMS تحديثًا غير موقع.",
+        "SERVICE_NOT_READY": "خدمة التحديث لم تجهز بعد.",
+        "UPDATE_AVAILABLE": "يوجد إصدار أحدث. راجع الرقم ثم ابدأ التنزيل يدويًا.",
+        "UP_TO_DATE": "هذا الجهاز يعمل بأحدث إصدار متاح على القناة المحددة.",
+        "UPDATE_DOWNLOADING": "يتم تنزيل الحزمة والتحقق من سلامتها.",
+        "UPDATE_READY_TO_INSTALL": "اكتمل التنزيل والتحقق. يمكن التثبيت بعد إغلاق العمل النشط.",
+        "UPDATE_DEFERRED_ACTIVE_WORK": "أُجّل التثبيت لوجود جلسة بيع أو مطبخ أو طباعة أو جرد نشط.",
+        "UPDATE_INSTALLING": "تم إنشاء النسخة الاحتياطية وسيعاد تشغيل البرنامج للتثبيت.",
+        "UPDATE_SIGNATURE_INVALID": "رُفض التحديث لأن توقيع الناشر غير صالح.",
+        "UPDATE_INTEGRITY_FAILED": "رُفض التحديث لأن فحص سلامة الملف لم ينجح.",
+        "UPDATE_NETWORK_ERROR": "تعذر الوصول إلى خادم التحديث الآمن.",
+        "UPDATE_CHECK_FAILED": "تعذر إكمال فحص التحديث.",
+        "UPDATE_BACKUP_FAILED": "لم يبدأ التثبيت لأن إنشاء النسخة الاحتياطية لم ينجح.",
+        "UNKNOWN": "حالة التحديث غير معروفة؛ أعد الفحص أو راجع مسؤول النظام."
+      },
+      "securityHint": "لا يقبل البرنامج إلا قناة HTTPS وناشر Windows مطابقًا للحزمة، ويمنع التثبيت أثناء العمليات النشطة وينشئ نسخة احتياطية أولًا.",
+      "check": "فحص التحديثات",
+      "download": "تنزيل التحديث",
+      "downloadProgress": "تقدم تنزيل التحديث",
+      "installTitle": "تثبيت تحديث DMS",
+      "installConfirm": "سيفحص البرنامج الجلسات والطباعة والمطبخ والجرد، ثم ينشئ نسخة احتياطية ويعيد التشغيل فقط إذا كان التثبيت آمنًا. هل تريد المتابعة؟",
+      "installAndRestart": "تثبيت وإعادة تشغيل",
+      "actionFailed": "تعذر تنفيذ إجراء التحديث.",
+      "diagnostics": {
+        "title": "تشخيص محلي يحترم الخصوصية",
+        "description": "أنشئ ملفًا تقنيًا منقحًا لحالة التطبيق والشبكة والطباعة وسلامة القاعدة، دون أسماء زبائن أو طلبات أو كلمات مرور أو سجلات خام.",
+        "cloudDisabled": "إرسال الأعطال إلى خدمة سحابية متوقف افتراضيًا.",
+        "privacyLink": "سياسة خصوصية التشخيص",
+        "privacyTitle": "خصوصية بيانات التشخيص",
+        "privacyCollected": "يجمع الملف المحلي إصدار البرنامج، ووضع التشغيل، وحالة اتصال الخادم والطباعة، ونتيجة فحص سلامة قاعدة البيانات فقط.",
+        "privacyExcluded": "لا يتضمن الملف أسماء الزبائن أو الموظفين، الطلبات أو الفواتير، الهواتف والعناوين، كلمات المرور والرموز، مسارات الملفات، قاعدة البيانات أو السجلات الخام.",
+        "privacyCloud": "لا تُرسل أي بيانات إلى الإنترنت. التكامل السحابي غير مثبت وغير مفعّل في هذا الإصدار، ولا يجوز تفعيله مستقبلًا إلا بموافقة صريحة وسياسة منشورة.",
+        "export": "تصدير ملف التشخيص",
+        "exported": "تم حفظ ملف التشخيص: {{fileName}}",
+        "failed": "تعذر إنشاء ملف التشخيص."
+      }
+    },
+    "runtime": {
+      "eyebrow": "إعداد تشغيل الجهاز",
+      "title": "العمل منفرداً أو عبر شبكة المطعم",
+      "description": "اختر مكان قاعدة البيانات وكيف يتصل هذا الكمبيوتر ببقية محطات المطعم.",
+      "current": "الوضع الحالي",
+      "singleMode": "جهاز واحد",
+      "hostMode": "شبكة — الخادم الرئيسي HOST",
+      "clientMode": "شبكة — محطة عمل CLIENT",
+      "networkMode": "العمل على شبكة",
+      "singleDescription": "البرنامج وقاعدة البيانات والطابعات تعمل على هذا الكمبيوتر فقط.",
+      "networkDescription": "استخدم هذا الكمبيوتر كخادم المطعم أو اربطه بالخادم كمحطة عمل.",
+      "active": "الوضع النشط",
+      "useSingle": "التحويل إلى جهاز واحد",
+      "setupNetwork": "إعداد العمل على الشبكة",
+      "safetyTitle": "حماية البيانات أثناء التحويل",
+      "safetyDescription": "يُنشئ DMS نسخة احتياطية قبل تحويل HOST، ولا يحذف قاعدة المطعم أو القوالب أو إعدادات الطباعة.",
+      "networkConfirmTitle": "الانتقال إلى العمل على الشبكة",
+      "networkConfirmMessage": "سيُعاد تشغيل البرنامج وتظهر شاشة اختيار الخادم الرئيسي HOST أو محطة العمل CLIENT. تبقى البيانات المحلية محفوظة.",
+      "singleConfirmTitle": "التحويل إلى جهاز واحد",
+      "hostToSingleWarning": "سيتم إنشاء نسخة احتياطية، إيقاف خدمة HOST وإغلاق منفذها، ثم تشغيل قاعدة المطعم نفسها على هذا الكمبيوتر فقط. ستتوقف المحطات الأخرى عن الاتصال بعد المتابعة.",
+      "clientToSingleWarning": "بيانات المطعم الموجودة على HOST لن تُنسخ إلى هذا الجهاز. سيعمل الجهاز بعد إعادة التشغيل بقاعدة البيانات المحلية الموجودة لديه أو بقاعدة جديدة إن لم توجد.",
+      "continueRestart": "متابعة إلى الاختيار",
+      "switchAndRestart": "تحويل وإعادة تشغيل",
+      "changeFailed": "تعذر تغيير وضع تشغيل الجهاز.",
+      "desktopOnly": "تغيير وضع التشغيل متاح من تطبيق DMS المثبت على Windows فقط.",
+      "permissionRequired": "تحتاج صلاحية إدارة أجهزة الشبكة لتغيير هذا الإعداد.",
+      "pairingNeedsNetwork": "يحتاج اقتران الأجهزة إلى شبكة نشطة",
+      "pairingExpired": "انتهت صلاحية رمز الاقتران",
+      "pairingRemaining": "المتبقي للاقتران",
+      "pairingHint": "أدخل رمز الاقتران للربط"
+    },
     "subtitle": "الإعدادات",
     "tabs": {
       "accounting": "المحاسبة",
       "costing": "التكلفة",
       "inventory": "المخزون",
+      "navigation": "القائمة الجانبية",
       "pos": "نقاط البيع",
       "printing": "الطباعة",
-      "theme": "المظهر"
+      "runtime": "تشغيل الجهاز",
+      "theme": "المظهر",
+      "updates": "التحديثات"
     },
     "title": "الإعدادات",
+    "reviewOnboarding": "مراجعة إعداد المطعم",
     "users": {
       "addUser": "إضافة مستخدم",
       "allBranches": "كافة الفروع",
@@ -2091,7 +3043,9 @@
       "role": "الدور",
       "subtitle": "إدارة مستخدمي النظام، الأدوار، وتعيينات الفروع",
       "title": "إدارة المستخدمين",
-      "username": "اسم المستخدم"
+      "username": "اسم المستخدم",
+      "usernameRequired": "اسم المستخدم مطلوب.",
+      "passwordRequired": "كلمة المرور مطلوبة للمستخدم الجديد."
     },
     "backups": {
       "title": "إدارة النسخ الاحتياطي",
@@ -2104,22 +3058,36 @@
       "filename": "اسم الملف",
       "date": "التاريخ",
       "size": "الحجم"
-    }
+    },
+    "unsavedChanges": "توجد تعديلات غير محفوظة"
   },
   "toast": {
+    "backups": {
+      "configSaved": "تم حفظ إعدادات النسخ الاحتياطي.",
+      "created": "تم إنشاء النسخة الاحتياطية.",
+      "deleted": "تم حذف النسخة الاحتياطية.",
+      "restored": "تمت استعادة النسخة الاحتياطية بنجاح.",
+      "restoredRestarting": "تمت استعادة النسخة الاحتياطية، ويجري إعادة تشغيل البرنامج."
+    },
+    "invoice": {
+      "created": "تم إنشاء الفاتورة بنجاح.",
+      "updated": "تم تحديث الفاتورة بنجاح.",
+      "saveFailed": "تعذر حفظ الفاتورة."
+    },
     "accounts": {
-      "created": "تم إنشاء الحسابات.",
-      "deleted": "تم حذف الحسابات.",
-      "updated": "تم تحديث الحسابات."
+      "created": "تم إنشاء الحساب بنجاح.",
+      "deleted": "تم حذف الحساب بنجاح.",
+      "updated": "تم تحديث بيانات الحساب بنجاح."
     },
     "auth": {
-      "loginSuccess": "تسجيل الدخول Success"
+      "loginSuccess": "تم تسجيل الدخول بنجاح.",
+      "passwordChangedSuccess": "تم تغيير كلمة المرور بنجاح."
     },
     "deviceConfig": {
       "saved": "تم حفظ الجهاز الإعدادات."
     },
     "inventory": {
-      "adjustSaved": "تسوية Saved",
+      "adjustSaved": "تم حفظ تسوية المخزون.",
       "transferCreated": "تحويل تم الإنشاء"
     },
     "journals": {
@@ -2131,11 +3099,18 @@
     "pos": {
       "orderSubmitted": "تم إرسال الطلب {{orderNumber}}.",
       "orderSubmittedGeneric": "تم إرسال الطلب.",
+      "orderSavedAndPrintQueued": "تم حفظ الطلب {{orderNumber}} وإرساله إلى الطابعة.",
+      "orderSavedPrintNotQueued": "تم حفظ الطلب {{orderNumber}}، لكن لم تُنشأ مهمة طباعة. تحقق من ربط الطابعة.",
+      "orderSavedOfflinePrintPending": "تم حفظ الطلب دون اتصال؛ ستتم مزامنته عند عودة الاتصال.",
       "confirmClearCart": "هل أنت متأكد من مسح السلة؟",
       "cashInSaved": "تم تسجيل إدخال النقد.",
       "cashOutSaved": "تم تسجيل إخراج النقد.",
       "kitchenJobQueued": "تم إنشاء مهمة طلب المطبخ.",
+      "kitchenPrintFailedWithReason": "تعذرت طباعة المطبخ: {{reason}}",
+      "receiptPrintFailedWithReason": "تعذرت طباعة الإيصال: {{reason}}",
+      "printAlreadyQueued": "مهمة الطباعة موجودة مسبقاً في قائمة الانتظار.",
       "printJobQueued": "تم إنشاء مهمة الطباعة.",
+      "printBundleQueued": "تم إرسال إيصال الزبون وأوامر المطبخ إلى الطابعات المخصصة.",
       "returnProcessed": "تمت معالجة المرتجع.",
       "sessionClosed": "تم إغلاق الجلسة.",
       "sessionOpened": "تم فتح الجلسة.",
@@ -2168,9 +3143,12 @@
         "updated": "تم تحديث التصنيفات."
       },
       "created": "تم إنشاء المنتجات.",
+      "imageRemoved": "تم حذف صورة المنتج.",
+      "imageUploaded": "تم رفع صورة المنتج.",
       "units": {
         "archived": "تمت أرشفة وحدات.",
-        "conversionSaved": "تحويل Saved",
+        "conversionSaved": "تم حفظ التحويل.",
+        "conversionRemoved": "تم حذف التحويل.",
         "created": "تم إنشاء وحدات.",
         "updated": "تم تحديث وحدات."
       },
@@ -2197,6 +3175,342 @@
       "deleted": "تم حذف المستخدم بنجاح."
     }
   },
+  "kds": {
+    "title": "شاشة المطبخ",
+    "subtitle": "متابعة تذاكر التحضير حسب الحالة والمحطة",
+    "loading": "جاري تحميل تذاكر المطبخ...",
+    "empty": "لا توجد تذاكر مطبخ حالياً.",
+    "order": "طلب {{number}}",
+    "generalStation": "محطة عامة",
+    "table": "طاولة {{number}}",
+    "noTable": "بدون طاولة",
+    "waitMinutes": "{{count}} دقيقة",
+    "filters": {
+      "all": "كل التذاكر"
+    },
+    "status": {
+      "pending": "بانتظار التحضير",
+      "preparing": "قيد التحضير",
+      "ready": "جاهز",
+      "served": "تم التسليم",
+      "cancelled": "ملغى"
+    },
+    "actions": {
+      "start": "بدء التحضير",
+      "ready": "جاهز",
+      "served": "تم التسليم"
+    },
+    "sound": {
+      "on": "الصوت مفعّل",
+      "off": "الصوت متوقف"
+    },
+    "fullscreen": {
+      "enter": "ملء الشاشة",
+      "exit": "إنهاء ملء الشاشة"
+    },
+    "errors": {
+      "update": "تعذر تحديث حالة التذكرة.",
+      "serve": "تعذر تسليم التذكرة.",
+      "fullscreen": "تعذر تشغيل وضع ملء الشاشة."
+    }
+  },
+  "stocktake": {
+    "title": "جرد المخزون",
+    "subtitle": "أدخل الكميات الفعلية دفعة واحدة واعتمد فروقاً موثقة بحركات مخزون.",
+    "navLabel": "جرد المخزون",
+    "branch": "الفرع",
+    "reason": "سبب الجرد",
+    "notes": "ملاحظات",
+    "search": "البحث",
+    "searchPlaceholder": "اسم الصنف أو SKU",
+    "product": "الصنف",
+    "expected": "المسجل",
+    "actual": "الفعلي",
+    "difference": "الفرق",
+    "notEntered": "لم يُدخل",
+    "invalidNumber": "الكمية الفعلية يجب أن تكون رقماً صالحاً.",
+    "noNegative": "الكمية الفعلية لا يمكن أن تكون سالبة.",
+    "noCandidates": "لا توجد أصناف مخزنية فعالة في هذا الفرع لبدء الجرد.",
+    "countStarted": "تم تجميد أرصدة بدء العد؛ أدخل الكميات الفعلية ثم اعتمد.",
+    "startFirst": "ابدأ العد أولاً لتجميد الأرصدة.",
+    "hasConflicts": "تغير رصيد بعض الأصناف بعد بدء العد. راجع التعارضات وأعد العد.",
+    "startCount": "بدء العد",
+    "draftActive": "مسودة جرد نشطة؛ الأرصدة مجمدة منذ بدء العد.",
+    "reconcile": "احتساب الحركات الجديدة ضمن العد (تسوية)",
+    "cancelDraft": "إلغاء المسودة",
+    "postedLine": "مُعتمد",
+    "conflictsTitle": "أصناف متعارضة؛ تغير رصيدها بعد بدء العد",
+    "conflictDetail": "الأساس: {{baselineQuantity}} · الحالي: {{currentQuantity}} · المعدود: {{countedActual}}",
+    "movementsSince": "حركات لاحقة: {{count}}",
+    "recount": "أعد العد",
+    "resume": "استئناف",
+    "entered": "تم عد {{count}} صنف",
+    "differences": "{{count}} فروق",
+    "post": "اعتماد الجرد",
+    "confirmTitle": "تأكيد اعتماد الجرد",
+    "confirmVarianceMessage": "سيؤدي الاعتماد إلى إنشاء حركات تسوية للفروق المعروضة.",
+    "confirmNoVarianceMessage": "سيتم اعتماد الكميات المعدودة دون فروق.",
+    "differencesCount": "عدد الفروق",
+    "enterOne": "أدخل الكمية الفعلية لصنف واحد على الأقل.",
+    "reasonRequired": "سبب الجرد مطلوب.",
+    "saved": "تم اعتماد الجرد وإنشاء {{count}} حركات تسوية.",
+    "saveFailed": "تعذر اعتماد الجرد.",
+    "history": "عمليات الجرد الأخيرة",
+    "noHistory": "لا توجد عمليات جرد سابقة.",
+    "historyCount": "{{counted}} معدود · {{adjusted}} معدل"
+  },
+  "onboarding": {
+    "releaseReady": "إعداد النسخة الإنتاجية",
+    "progress": "الخطوة {{current}} من {{total}}",
+    "back": "السابق",
+    "skip": "الإعداد لاحقاً",
+    "saveContinue": "حفظ ومتابعة",
+    "finish": "بدء العمل",
+    "completed": "تم إعداد DMS بنجاح.",
+    "saveFailed": "تعذر حفظ خطوة الإعداد.",
+    "completeFailed": "تعذر إكمال إعداد النظام.",
+    "reopen": "معالج إعداد النظام",
+    "reopenFailed": "تعذر فتح معالج الإعداد.",
+    "notConfigured": "غير محددة",
+    "steps": {
+      "business": "بيانات المنشأة",
+      "branch": "الفرع",
+      "restaurant": "نمط المطعم",
+      "currency": "العملة",
+      "station": "نقطة البيع",
+      "printers": "الطابعات",
+      "owner": "المستخدمون",
+      "products": "المنتجات",
+      "inventory": "المخزون والوصفات",
+      "review": "المراجعة والبدء"
+    },
+    "descriptions": {
+      "business": "ابدأ باسم المطعم والبيانات التي تريد ظهورها على الإيصال.",
+      "branch": "حدد الفرع الرئيسي دون إنشاء سجلات مكررة.",
+      "restaurant": "اختر سير العمل الأقرب لطريقة خدمة مطعمك.",
+      "currency": "رمز العملة للتخزين ورمزها الظاهر في الشاشات والإيصالات.",
+      "station": "عرّف نقطة البيع الرئيسية لهذا الجهاز.",
+      "printers": "اربط طابعة الزبون والمطبخ واختبرهما قبل البدء.",
+      "owner": "أنشئ حساب مالك آمن بصلاحيات الإدارة الكاملة.",
+      "products": "أضف بضعة منتجات الآن أو استورد ملف CSV بسيطاً.",
+      "inventory": "يمكنك تفعيل تتبع المكونات والوصفات الآن أو لاحقاً.",
+      "review": "راجع الإعدادات الأساسية ثم ابدأ البيع."
+    },
+    "business": {
+      "name": "اسم المنشأة *",
+      "shortName": "الاسم المختصر",
+      "phone": "الهاتف",
+      "address": "العنوان",
+      "header": "رسالة رأس الإيصال",
+      "footer": "رسالة نهاية الإيصال"
+    },
+    "branch": {
+      "name": "اسم الفرع",
+      "code": "رمز الفرع",
+      "address": "عنوان الفرع"
+    },
+    "restaurant": {
+      "COUNTER": {
+        "title": "خدمة سريعة / كاشير",
+        "description": "الدفع غالباً عند الطلب مع واجهة بيع سريعة."
+      },
+      "TABLE_SERVICE": {
+        "title": "مطعم وطاولات",
+        "description": "فتح حساب للطاولة والدفع لاحقاً كخيار افتراضي."
+      }
+    },
+    "currency": {
+      "code": "العملة الأساسية",
+      "symbol": "رمز العرض",
+      "hint": "يُحفظ الرمز البرمجي بصيغة ISO وتظهر هذه العلامة للمستخدم."
+    },
+    "station": {
+      "name": "اسم نقطة البيع",
+      "id": "معرف الجهاز",
+      "hint": "يُكتشف تلقائياً في تطبيق سطح المكتب ويمكن تعديله عند الحاجة."
+    },
+    "printers": {
+      "receipt": "طابعة إيصال الزبون",
+      "kitchen": "طابعة المطبخ",
+      "systemPrinter": "طابعة ويندوز",
+      "none": "بدون طابعة حالياً",
+      "paper": "عرض الورق",
+      "test": "اختبار الطباعة",
+      "testSuccess": "الطابعة تعمل بنجاح.",
+      "testFailed": "فشل اختبار الطباعة.",
+      "desktopRequired": "اختبار الطابعة متاح من تطبيق سطح المكتب بعد اختيار طابعة.",
+      "desktopHint": "ستظهر طابعات ويندوز عند فتح المعالج من تطبيق سطح المكتب. يمكنك متابعة الإعداد الآن وربطها لاحقاً."
+    },
+    "owner": {
+      "name": "اسم المالك",
+      "username": "اسم المستخدم *",
+      "password": "كلمة المرور *",
+      "confirm": "تأكيد كلمة المرور *",
+      "passwordHint": "ثمانية أحرف على الأقل ولا تستخدم admin123.",
+      "keepPasswordHint": "اتركها فارغة للإبقاء على كلمة المرور الحالية."
+    },
+    "products": {
+      "import": "استيراد CSV",
+      "name": "اسم المنتج",
+      "category": "الفئة",
+      "price": "سعر البيع",
+      "unit": "الوحدة",
+      "cost": "التكلفة",
+      "stock": "الرصيد الافتتاحي",
+      "add": "إضافة منتج آخر"
+    },
+    "inventory": {
+      "now": "إعداد تتبع الوصفات",
+      "later": "الإعداد لاحقاً",
+      "nowHint": "فعّل تنبيه إعداد المكونات والوصفات لتصبح تقارير التكلفة دقيقة.",
+      "laterHint": "يمكنك بدء البيع الآن ولن يمنعك النظام من العودة للوصفات لاحقاً."
+    },
+    "validation": {
+      "businessName": "اسم المنشأة مطلوب.",
+      "username": "اسم المستخدم مطلوب.",
+      "passwordLength": "كلمة المرور يجب أن تكون 8 أحرف على الأقل.",
+      "passwordMatch": "تأكيد كلمة المرور غير مطابق."
+    }
+  },
+  "lan": {
+    "setup": {
+      "question": "كيف سيعمل هذا الكمبيوتر؟",
+      "intro": "اختر وضع هذا الكمبيوتر الآن. إذا كانت لديك نسخة سابقة فبياناتها محفوظة، وسيبقى «جهاز واحد» محددًا ما لم تختر تحويلها بأمان إلى HOST.",
+      "single": "جهاز واحد",
+      "singleHint": "البرنامج وقاعدة البيانات والطابعات على هذا الكمبيوتر.",
+      "host": "الخادم الرئيسي SERVER / HOST",
+      "hostHint": "مصدر بيانات المطعم ويخدم المحطات على الشبكة المحلية.",
+      "client": "محطة عمل CLIENT",
+      "clientHint": "تتصل بالكمبيوتر الرئيسي ولا تنشئ قاعدة مطعم محلية.",
+      "serverUrl": "عنوان HOST في الشبكة",
+      "testServer": "اختبار الخادم",
+      "version": "الإصدار",
+      "ready": "جاهز",
+      "notReady": "الإعداد غير مكتمل",
+      "stationName": "اسم المحطة",
+      "stationType": "نوع المحطة",
+      "pairCode": "رمز الربط لمرة واحدة",
+      "hostPort": "منفذ HOST",
+      "hostPortHint": "الافتراضي 4780. غيّره فقط عند وجود تعارض موثق.",
+      "backupConfirm": "أوافق على إنشاء نسخة احتياطية تلقائية قبل تحويل أي بيانات قائمة إلى HOST.",
+      "firewallConsent": "أوافق على فتح منفذ DMS في جدار حماية Windows للشبكات الخاصة فقط وحماية مجلد C:\\DMS.",
+      "saveRestart": "حفظ وإعادة تشغيل البرنامج",
+      "connectionFailed": "تعذر الاتصال بالخادم.",
+      "saveFailed": "تعذر حفظ إعداد التشغيل.",
+      "windowsSetupFailed": "تعذر إعداد HOST في Windows. وافق على نافذة صلاحيات المدير وتأكد أن شبكة المطعم مضبوطة كشبكة خاصة ثم أعد المحاولة."
+    },
+    "stationTypes": {
+      "POS": "نقطة بيع",
+      "KDS": "مطبخ",
+      "ADMIN": "إدارة",
+      "MULTI": "متعددة"
+    },
+    "status": {
+      "reconnecting": "جارٍ إعادة الاتصال بخادم المطعم…",
+      "disconnected": "الاتصال بـHOST مقطوع — لا تعتبر أي عملية بيع مؤكدة قبل عودة الاتصال.",
+      "identityMismatch": "تم إيقاف الاتصال: هوية الخادم مختلفة عن المطعم المرتبط.",
+      "maintenance": "خادم المطعم في وضع الصيانة؛ العمليات الجديدة متوقفة مؤقتًا."
+    },
+    "management": {
+      "title": "تشغيل الشبكة المحلية",
+      "currentMode": "الوضع الحالي",
+      "stationName": "اسم المحطة",
+      "stationBranch": "فرع المحطة",
+      "hostIdentity": "هوية HOST",
+      "databaseHealth": "حالة قاعدة البيانات",
+      "healthy": "سليمة",
+      "needsCheck": "تحتاج فحصًا",
+      "pairNew": "ربط محطة جديدة",
+      "noBranch": "دون فرع",
+      "createCode": "إنشاء رمز لعشر دقائق",
+      "registered": "المحطات المسجلة",
+      "none": "لا توجد محطات مرتبطة.",
+      "branch": "الفرع",
+      "online": "متصل",
+      "offline": "غير متصل",
+      "revoke": "إلغاء الربط",
+      "revoked": "تم إلغاء اعتماد المحطة.",
+      "revokeFailed": "تعذر إلغاء المحطة.",
+      "codeFailed": "تعذر إنشاء رمز الربط.",
+      "changeMode": "اختيار طريقة تشغيل هذا الكمبيوتر",
+      "changeModeHint": "يفتح شاشة جهاز واحد أو SERVER / HOST أو محطة عمل. لن تُحذف البيانات الحالية.",
+      "openModeSelection": "فتح شاشة الاختيار",
+      "changeModeFailed": "تعذر فتح شاشة اختيار التشغيل."
+    }
+  },
+  "ux": {
+    "command": {
+      "open": "البحث العام (Ctrl+K)",
+      "title": "البحث والأوامر",
+      "subtitle": "انتقل إلى الصفحات أو ابحث في السجلات المسموحة.",
+      "placeholder": "ابحث عن صفحة، منتج، فاتورة، زبون أو مورد…",
+      "results": "نتائج البحث",
+      "pages": "الصفحات",
+      "frequent": "الأكثر استخدامًا",
+      "minimum": "اكتب حرفين على الأقل للبحث في السجلات.",
+      "records": "السجلات",
+      "partialFailure": "تعذر البحث في بعض السجلات، ويمكنك متابعة العمل.",
+      "kinds": {
+        "product": "منتج",
+        "invoice": "فاتورة مبيعات",
+        "customer": "زبون",
+        "supplier": "مورد"
+      }
+    },
+    "shortcuts": {
+      "globalSearch": "فتح البحث العام",
+      "goBack": "الرجوع إلى الشاشة السابقة",
+      "focusProductSearch": "الانتقال إلى بحث المنتجات",
+      "selectCategory": "اختيار تصنيف المنتج"
+    },
+    "tours": {
+      "restart": "بدء الجولة التعليمية",
+      "notAvailable": "لا توجد جولة مرتبطة بهذه الشاشة.",
+      "next": "التالي",
+      "previous": "السابق",
+      "finish": "إنهاء",
+      "progress": "{{current}} من {{total}}",
+      "skip": "تخطي الجولة",
+      "pos": {
+        "categoryTitle": "الأقسام",
+        "categoryDescription": "اختر القسم لتصفية منتجات نقطة البيع.",
+        "productsTitle": "المنتجات",
+        "productsDescription": "اضغط على المنتج لإضافته. لن تنفذ هذه الجولة عملية بيع.",
+        "cartTitle": "السلة والكميات",
+        "cartDescription": "راجع الأصناف، عدّل الكمية، وأضف ملاحظة لكل صنف.",
+        "reviewTitle": "مراجعة الطلب",
+        "reviewDescription": "تحقق من الإجمالي والحسم ووسيلة الدفع.",
+        "saveTitle": "حفظ الطلب",
+        "saveDescription": "يحفظ الطلب مرة واحدة. الاختصار الافتراضي F8.",
+        "printTitle": "الطباعة",
+        "printDescription": "من هنا تطبع الإيصال أو ترسل الطلب إلى المطبخ."
+      },
+      "inventory": {
+        "title": "إدارة المخزون",
+        "header": "استخدم العنوان والإجراءات للوصول إلى الجرد والحركات.",
+        "table": "بيانات المخزون",
+        "tableDescription": "راجع الكمية وحالة الصنف، واستخدم البحث للوصول السريع."
+      },
+      "kds": {
+        "title": "شاشة المطبخ",
+        "description": "تظهر الطلبات حسب القسم والحالة دون عرض أسعار الزبائن.",
+        "orders": "بطاقات الطلبات",
+        "ordersDescription": "تابع الوقت والملاحظات ثم حدّث حالة الطلب."
+      },
+      "dashboard": {
+        "title": "لوحة المدير",
+        "description": "ملخص تشغيلي يعرض المبيعات والتنبيهات حسب صلاحياتك.",
+        "filters": "فترة التقرير",
+        "filtersDescription": "غيّر الفترة لتحديث الأرقام من الخادم دون إعادة تحميل الصفحة."
+      },
+      "printing": {
+        "title": "إعداد الطباعة",
+        "description": "ابدأ بتعريف الطابعة، ثم اربط المسار واختبر مهمة طباعة حقيقية.",
+        "devices": "الطابعات والحالة",
+        "devicesDescription": "تحقق من النوع والعرض والجهاز المتصل قبل إرسال الاختبار."
+      }
+    }
+  },
   "delivery": {
     "title": "إدارة التوصيل",
     "subtitle": "متابعة المناديب والعمولات المستحقة",
@@ -2217,6 +3531,10 @@
     "dailyOrders": "طلبات اليوم",
     "unpaidCommission": "عمولات غير مدفوعة",
     "couriersList": "قائمة المناديب",
+    "notes": "ملاحظات",
+    "deleteConfirm": "هل أنت متأكد من حذف هذا المندوب؟",
+    "deleteSuccess": "تم حذف المندوب بنجاح.",
+    "deleteError": "تعذر حذف المندوب.",
     "performanceReport": "تقرير الأداء",
     "policy": {
       "NONE": "بدون عمولة",

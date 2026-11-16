@@ -1,0 +1,22 @@
+.dms-standard-page {
+    width: 100%;
+    min-height: 100%;
+}
+
+.dms-standard-page > .dms-page-header,
+.dms-standard-page__content {
+    width: min(100%, 1280px);
+    margin-inline: auto;
+    padding-inline: var(--space-6);
+}
+
+.dms-standard-page__content {
+    padding-bottom: var(--space-8);
+}
+
+@media (max-width: 720px) {
+    .dms-standard-page > .dms-page-header,
+    .dms-standard-page__content {
+        padding-inline: var(--space-4);
+    }
+}

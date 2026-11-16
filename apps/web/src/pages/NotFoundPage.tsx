@@ -3,15 +3,15 @@ import { Button } from '@dms/ui';
 import { useLocation, useNavigate } from 'react-router-dom';
 import StandardPage, { PageStatus } from '../components/StandardPage';
 import { useAuth } from '../context/AuthContext';
-import { getFallbackPathForRole } from '../routes';
+import { getFallbackPathForAccess } from '../routes';
 import { useTranslation } from 'react-i18next';
 
 export const NotFoundPage: React.FC = () => {
     const navigate = useNavigate();
     const location = useLocation();
-    const { user } = useAuth();
+    const { user, permissions } = useAuth();
     const { t } = useTranslation();
-    const fallbackPath = user ? getFallbackPathForRole(user.role) : '/login';
+    const fallbackPath = user ? getFallbackPathForAccess(permissions, user.role) : '/login';
     const status: PageStatus = 'empty';
 
     return (

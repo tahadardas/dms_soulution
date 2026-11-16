@@ -7,6 +7,8 @@ interface ThemeContextType {
     setTheme: (theme: Theme) => void;
     accentColor: string;
     setAccentColor: (color: string) => void; // Hex color
+    borderRadius: number;
+    setBorderRadius: (radius: number) => void;
 }
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
@@ -15,6 +17,7 @@ interface ThemeProviderProps {
     children: React.ReactNode;
     defaultTheme?: Theme;
     defaultAccent?: string;
+    defaultBorderRadius?: number;
     storageKey?: string;
 }
 
@@ -22,6 +25,7 @@ export function ThemeProvider({
     children,
     defaultTheme = 'system',
     defaultAccent = '#2563eb',
+    defaultBorderRadius = 8,
     storageKey = 'dms-theme'
 }: ThemeProviderProps) {
     const [theme, setTheme] = useState<Theme>(
@@ -31,6 +35,13 @@ export function ThemeProvider({
     const [accentColor, setAccentColor] = useState<string>(
         () => localStorage.getItem(`${storageKey}-accent`) || defaultAccent
     );
+
+    const [borderRadius, setBorderRadius] = useState<number>(() => {
+        const storedValue = localStorage.getItem(`${storageKey}-radius`);
+        if (storedValue === null) return defaultBorderRadius;
+        const stored = Number(storedValue);
+        return Number.isFinite(stored) ? Math.min(24, Math.max(0, stored)) : defaultBorderRadius;
+    });
 
     useEffect(() => {
         const root = window.document.documentElement;
@@ -69,11 +80,23 @@ export function ThemeProvider({
         }
     }, [accentColor, storageKey]);
 
+    useEffect(() => {
+        const radius = Math.min(24, Math.max(0, borderRadius));
+        const root = document.documentElement;
+        root.style.setProperty('--radius-sm', `${Math.max(0, radius - 4)}px`);
+        root.style.setProperty('--radius-md', `${radius}px`);
+        root.style.setProperty('--radius-lg', `${radius + 4}px`);
+        root.style.setProperty('--radius-xl', `${radius + 8}px`);
+        localStorage.setItem(`${storageKey}-radius`, String(radius));
+    }, [borderRadius, storageKey]);
+
     const value = {
         theme,
-        setTheme: (t: Theme) => setTheme(t),
+        setTheme,
         accentColor,
-        setAccentColor: (c: string) => setAccentColor(c),
+        setAccentColor,
+        borderRadius,
+        setBorderRadius,
     };
 
     return (

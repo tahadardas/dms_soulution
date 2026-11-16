@@ -24,17 +24,21 @@ export const InventorySettings: React.FC<InventorySettingsProps> = ({ settings, 
                 title={t('settings.sections.inventoryCosting')}
                 description={t('settings.descriptions.inventoryCosting')}
             >
-                <SettingRow label={t('settings.fields.costingMethod')}>
+                <SettingRow
+                    label={t('settings.fields.costingMethod')}
+                    description={t('settings.descriptions.valuationMethod')}
+                >
                     <Select
-                        value={settings.inventory.valuationMethod}
-                        onChange={(e) => updateInventory({ valuationMethod: e.target.value })}
+                        value="WAC"
+                        disabled
+                        aria-label={t('settings.fields.costingMethod')}
                     >
-                        <option value="FIFO">{t('settings.options.fifo')}</option>
                         <option value="WAC">{t('settings.options.wac')}</option>
                     </Select>
                 </SettingRow>
                 <SettingRow label={t('settings.fields.autoDeductStock')}>
                     <Switch
+                        label={t('settings.fields.autoDeductStock')}
                         checked={settings.inventory.autoDeductStockOnSale}
                         onCheckedChange={(checked) => updateInventory({ autoDeductStockOnSale: checked })}
                     />
@@ -47,9 +51,26 @@ export const InventorySettings: React.FC<InventorySettingsProps> = ({ settings, 
             >
                 <SettingRow label={t('settings.fields.lowStockThreshold')}>
                     <Input
+                        aria-label={t('settings.fields.lowStockThreshold')}
                         type="number"
                         value={String(settings.inventory.lowStockThresholdGlobal)}
                         onChange={(e) => updateInventory({ lowStockThresholdGlobal: Number(e.target.value) })}
+                    />
+                </SettingRow>
+            </SettingSection>
+
+            <SettingSection
+                title={t('settings.sections.negativeStock')}
+                description={t('settings.descriptions.negativeStock')}
+            >
+                <SettingRow
+                    label={t('settings.fields.allowNegativeStock')}
+                    description={t('settings.descriptions.negativeStockPosBehavior')}
+                >
+                    <Switch
+                        label={t('settings.fields.allowNegativeStock')}
+                        checked={settings.inventory.allowNegativeStock}
+                        onCheckedChange={(checked) => updateInventory({ allowNegativeStock: checked })}
                     />
                 </SettingRow>
             </SettingSection>

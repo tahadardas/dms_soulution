@@ -1,0 +1,191 @@
+.dms-data-table {
+    width: 100%;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    color: var(--text-main);
+    overflow: hidden;
+}
+
+.dms-data-table__columns {
+  position: relative;
+  width: max-content;
+  margin: 0 0 0.75rem;
+}
+
+.dms-data-table__columns summary {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-weight: 700;
+}
+
+.dms-data-table__columns-menu {
+  position: absolute;
+  z-index: 6;
+  inset-inline-start: 0;
+  min-width: 220px;
+  padding: 0.75rem;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--surface-elevated, var(--surface));
+  box-shadow: var(--shadow-lg);
+}
+
+.dms-data-table__columns-menu label {
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  cursor: pointer;
+}
+
+.dms-data-table__viewport {
+    width: 100%;
+    max-height: min(62vh, 640px);
+    overflow: auto;
+    outline: none;
+}
+
+.dms-data-table__viewport:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--color-primary, #3b82f6);
+}
+
+.dms-data-table__table {
+    width: 100%;
+    min-width: 680px;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: max(var(--text-sm), 0.875rem);
+}
+
+.dms-data-table__table th,
+.dms-data-table__table td {
+    min-height: 44px;
+    padding: var(--space-3) var(--space-4);
+    border-block-end: 1px solid var(--border-default);
+    text-align: start;
+    vertical-align: middle;
+}
+
+.dms-data-table__table th {
+    position: relative;
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    font-weight: var(--font-semibold);
+    z-index: 2;
+}
+
+.dms-data-table__head--sticky th {
+    position: sticky;
+    inset-block-start: 0;
+}
+
+.dms-data-table__header-button {
+    width: 100%;
+    min-height: 40px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: inherit;
+    cursor: pointer;
+}
+
+.dms-data-table__header-button:disabled {
+    cursor: default;
+}
+
+.dms-data-table__resizer {
+    position: absolute;
+    inset-block: 8px;
+    inset-inline-end: -4px;
+    width: 8px;
+    cursor: col-resize;
+    touch-action: none;
+}
+
+.dms-data-table__resizer.is-resizing,
+.dms-data-table__resizer:hover {
+    background: color-mix(in srgb, var(--color-primary, #3b82f6) 55%, transparent);
+}
+
+.dms-data-table__table tbody tr {
+    transition: background-color var(--transition-base);
+}
+
+.dms-data-table__table tbody tr:hover,
+.dms-data-table__table tbody tr:focus-visible {
+    background: var(--bg-surface-hover);
+    outline: none;
+}
+
+.dms-data-table__table tbody tr.is-clickable {
+    cursor: pointer;
+}
+
+.dms-data-table__state {
+    padding: var(--space-8) !important;
+    text-align: center !important;
+    color: var(--text-muted);
+}
+
+.dms-data-table__state--error {
+    color: var(--color-danger, #dc2626);
+}
+
+.dms-data-table__state--error strong,
+.dms-data-table__state--error span {
+    display: block;
+}
+
+.dms-data-table__state--error span {
+    margin-block-start: var(--space-2);
+    font-weight: normal;
+}
+
+.dms-data-table__footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    min-height: 56px;
+    padding: var(--space-2) var(--space-4);
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+}
+
+.dms-data-table__pagination {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+}
+
+.dms-data-table__pagination button {
+    min-width: 72px;
+    min-height: 40px;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    color: var(--text-main);
+    cursor: pointer;
+}
+
+.dms-data-table__pagination button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+@media (max-width: 768px) {
+    .dms-data-table__footer {
+        align-items: stretch;
+        flex-direction: column;
+    }
+
+    .dms-data-table__pagination {
+        justify-content: space-between;
+    }
+}

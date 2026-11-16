@@ -73,3 +73,98 @@
     color: var(--text-muted);
     font-size: var(--text-sm);
 }
+
+.journal-source-document {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-5);
+    direction: rtl;
+}
+
+.journal-source-document__meta {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: var(--space-3);
+}
+
+.journal-source-document__meta > div {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    padding: var(--space-3);
+    border: 1px solid var(--border-default);
+    background: var(--bg-subtle);
+}
+
+.journal-source-document__meta span,
+.journal-source-document__totals span {
+    color: var(--text-muted);
+    font-size: var(--text-sm);
+}
+
+.journal-source-document__table-wrap {
+    overflow-x: auto;
+}
+
+.journal-source-document__table {
+    width: 100%;
+    border-collapse: collapse;
+    min-width: 720px;
+}
+
+.journal-source-document__table th,
+.journal-source-document__table td {
+    border: 1px solid var(--border-strong, #94a3b8);
+    padding: 10px;
+    text-align: center;
+}
+
+.journal-source-document__table th {
+    background: var(--bg-subtle);
+    font-weight: var(--font-bold);
+}
+
+.journal-source-document__table td:first-child {
+    text-align: start;
+    font-weight: var(--font-medium);
+}
+
+.journal-source-document__table td small {
+    display: block;
+    margin-top: 4px;
+    color: var(--text-muted);
+}
+
+.journal-source-document__addon td {
+    background: var(--bg-subtle);
+    color: var(--text-muted);
+}
+
+.journal-source-document__totals {
+    margin-inline-start: auto;
+    width: min(100%, 380px);
+    border: 1px solid var(--border-default);
+}
+
+.journal-source-document__totals > div {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-4);
+    padding: var(--space-2) var(--space-3);
+    border-bottom: 1px solid var(--border-default);
+}
+
+.journal-source-document__totals > div:last-child {
+    border-bottom: 0;
+}
+
+.journal-source-document__grand-total {
+    background: var(--color-primary-bg, #eff6ff);
+    font-size: var(--text-lg);
+}
+
+.journal-source-document__notes {
+    padding: var(--space-3);
+    border: 1px solid var(--border-default);
+    background: var(--bg-subtle);
+}

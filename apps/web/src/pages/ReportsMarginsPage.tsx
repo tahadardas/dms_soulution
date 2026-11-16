@@ -8,7 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { Branch } from '../types/inventory';
 import { SalesReportItem, SalesReportResponse, SalesTransactionItem } from '../types/reporting';
 import { useCurrency } from '../hooks/useCurrency';
-import { formatDateTime, formatMoney, normalizeLocale } from '../utils/format';
+import { formatDateTime, formatMoney, normalizeLocale, toLocalDateInputValue } from '../utils/format';
 import '../styles/ReportsDetailPage.css';
 
 type MarginGroup = 'item' | 'category';
@@ -28,8 +28,8 @@ const getInitialRange = () => {
     const now = new Date();
     const start = new Date(now.getFullYear(), now.getMonth(), 1);
     return {
-        startDate: start.toISOString().slice(0, 10),
-        endDate: now.toISOString().slice(0, 10)
+        startDate: toLocalDateInputValue(start),
+        endDate: toLocalDateInputValue(now)
     };
 };
 
@@ -44,6 +44,7 @@ export const ReportsMarginsPage: React.FC = () => {
     const [groupBy, setGroupBy] = useState<MarginGroup>('item');
     const [range, setRange] = useState(getInitialRange);
     const [items, setItems] = useState<SalesReportItem[]>([]);
+    const [costReadiness, setCostReadiness] = useState({ ready: true, incompleteItems: 0 });
     const [selected, setSelected] = useState<SalesReportItem | null>(null);
     const [transactions, setTransactions] = useState<SalesTransactionItem[]>([]);
     const [isLoading, setIsLoading] = useState(true);
@@ -85,11 +86,13 @@ export const ReportsMarginsPage: React.FC = () => {
             params.set('endDate', toRangeIso(range.endDate, true));
             params.set('groupBy', groupBy);
             if (branchId) params.set('branchId', branchId);
-            const data = await api<SalesReportResponse>(withQuery('/reports/margins', params));
+            const data = await api<SalesReportResponse & { costReady?: boolean; incompleteCostItems?: number }>(withQuery('/reports/margins', params));
             setItems(data.items || []);
+            setCostReadiness({ ready: data.costReady !== false, incompleteItems: Number(data.incompleteCostItems || 0) });
         } catch (err: any) {
             setError(err?.message || t('errors.reports.marginsLoadFailed'));
             setItems([]);
+            setCostReadiness({ ready: true, incompleteItems: 0 });
         } finally {
             setIsLoading(false);
         }
@@ -162,14 +165,14 @@ export const ReportsMarginsPage: React.FC = () => {
         {
             header: t('reports.margins.table.cogs'),
             accessorKey: 'cost',
-            cell: (row: SalesReportItem) => formatMoneyValue(row.cost || 0)
+            cell: (row: SalesReportItem) => costReadiness.ready ? formatMoneyValue(row.cost || 0) : '—'
         },
         {
             header: t('reports.margins.table.margin'),
             accessorKey: 'margin',
-            cell: (row: SalesReportItem) => formatMoneyValue((row.revenue || 0) - (row.cost || 0))
+            cell: (row: SalesReportItem) => costReadiness.ready ? formatMoneyValue((row.revenue || 0) - (row.cost || 0)) : '—'
         }
-    ]), [formatMoneyValue, groupBy, t]);
+    ]), [costReadiness.ready, formatMoneyValue, groupBy, t]);
 
     const transactionColumns: Column<any>[] = useMemo(() => ([
         {
@@ -181,6 +184,11 @@ export const ReportsMarginsPage: React.FC = () => {
             header: t('reports.margins.table.date'),
             accessorKey: 'created_at',
             cell: (row: SalesTransactionItem) => formatDateTimeValue(row.created_at)
+        },
+        {
+            header: t('reports.sales.table.transactionType'),
+            accessorKey: 'transaction_type',
+            cell: (row: SalesTransactionItem) => t(`reports.sales.transactionTypes.${row.transaction_type === 'REFUND' ? 'refund' : 'sale'}`)
         },
         {
             header: t('reports.margins.table.product'),
@@ -231,13 +239,13 @@ export const ReportsMarginsPage: React.FC = () => {
             row.label,
             String(row.quantity || 0),
             formatMoneyValue(row.revenue || 0),
-            formatMoneyValue(row.cost || 0),
-            formatMoneyValue((row.revenue || 0) - (row.cost || 0))
+            costReadiness.ready ? formatMoneyValue(row.cost || 0) : '',
+            costReadiness.ready ? formatMoneyValue((row.revenue || 0) - (row.cost || 0)) : ''
         ]);
         const csv = [header, ...rows]
             .map((line) => line.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
             .join('\n');
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const blob = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
@@ -265,6 +273,11 @@ export const ReportsMarginsPage: React.FC = () => {
             />
 
             {error && <div className="report-page__error">{error}</div>}
+            {!costReadiness.ready && (
+                <div className="report-page__warning">
+                    {t('reports.margins.costReadinessWarning', { count: costReadiness.incompleteItems })}
+                </div>
+            )}
             {isLoading && <div className="report-page__loading">{t('reports.margins.loading')}</div>}
 
             <div className="report-page__filters">
@@ -310,13 +323,13 @@ export const ReportsMarginsPage: React.FC = () => {
                         </div>
                         <div>
                             <div className="report-page__summary-label">{t('reports.margins.summary.cogsLabel')}</div>
-                            <div className="report-page__summary-value">{formatMoneyValue(totals.cost)}</div>
+                            <div className="report-page__summary-value">{costReadiness.ready ? formatMoneyValue(totals.cost) : '—'}</div>
                             <div className="report-page__summary-hint">{t('reports.margins.summary.cogsHint')}</div>
                         </div>
                         <div>
                             <div className="report-page__summary-label">{t('reports.margins.summary.marginLabel')}</div>
-                            <div className="report-page__summary-value">{formatMoneyValue(totals.margin)}</div>
-                            <div className="report-page__summary-hint">{t('reports.margins.summary.marginHint', { value: totals.marginRate.toFixed(1) })}</div>
+                            <div className="report-page__summary-value">{costReadiness.ready ? formatMoneyValue(totals.margin) : '—'}</div>
+                            <div className="report-page__summary-hint">{costReadiness.ready ? t('reports.margins.summary.marginHint', { value: totals.marginRate.toFixed(1) }) : t('reports.margins.setupRecipes')}</div>
                         </div>
                         <div>
                             <div className="report-page__summary-label">{t('reports.margins.summary.unitsLabel')}</div>
@@ -373,7 +386,7 @@ export const ReportsMarginsPage: React.FC = () => {
                             {transactionError && <div className="report-page__error">{transactionError}</div>}
                             {isLoadingTransactions && <div className="report-page__loading">{t('reports.margins.transactions.loading')}</div>}
                             <Table
-                                data={transactions.map(t => ({ ...t, id: (t.order_id || undefined) as string | undefined }))}
+                                data={transactions.map(item => ({ ...item, id: item.id || item.order_id }))}
                                 columns={transactionColumns}
                                 isLoading={isLoadingTransactions}
                             />

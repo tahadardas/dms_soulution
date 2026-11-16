@@ -1,0 +1,241 @@
+/* ==========================================================================
+   POSSessionDrawerReportModal.css - Comprehensive Cash Drawer & Shift Z-Report
+   ========================================================================== */
+
+.pos-drawer-report {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+    direction: rtl;
+    color: var(--text-primary, #0f172a);
+}
+
+.pos-drawer-report__header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    padding-bottom: 0.75rem;
+    border-bottom: 2px dashed #cbd5e1;
+}
+
+.pos-drawer-report__title-block h2 {
+    margin: 0;
+    font-size: 1.3rem;
+    font-weight: 800;
+    color: #0f172a;
+}
+
+.pos-drawer-report__title-block p {
+    margin: 0.2rem 0 0 0;
+    font-size: 0.82rem;
+    color: #64748b;
+}
+
+.pos-drawer-report__badge {
+    padding: 0.35rem 0.75rem;
+    border-radius: 9999px;
+    font-size: 0.8rem;
+    font-weight: 700;
+}
+
+.pos-drawer-report__badge--open {
+    background: #dcfce7;
+    color: #15803d;
+    border: 1px solid #86efac;
+}
+
+.pos-drawer-report__badge--closed {
+    background: #f1f5f9;
+    color: #475569;
+    border: 1px solid #cbd5e1;
+}
+
+/* Meta Grid */
+.pos-drawer-report__meta-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.75rem;
+    background: var(--bg-secondary, #f8fafc);
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 0.85rem;
+    font-size: 0.85rem;
+}
+
+.pos-drawer-report__meta-item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+}
+
+.pos-drawer-report__meta-label {
+    font-size: 0.76rem;
+    color: #64748b;
+    font-weight: 600;
+}
+
+.pos-drawer-report__meta-val {
+    font-weight: 700;
+    color: #0f172a;
+}
+
+/* Core Drawer Cash Box */
+.pos-drawer-report__cash-card {
+    border: 2px solid #0284c7;
+    border-radius: 8px;
+    background: #f0f9ff;
+    padding: 1rem;
+    box-shadow: 0 2px 8px rgba(2, 132, 199, 0.08);
+}
+
+.pos-drawer-report__cash-title {
+    font-size: 1.05rem;
+    font-weight: 800;
+    color: #0369a1;
+    margin-bottom: 0.75rem;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.pos-drawer-report__reconciliation-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    font-size: 0.88rem;
+}
+
+.pos-drawer-report__recon-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0.35rem 0.5rem;
+    border-radius: 4px;
+}
+
+.pos-drawer-report__recon-row--highlight {
+    background: #e0f2fe;
+    font-weight: 700;
+}
+
+.pos-drawer-report__recon-row--total {
+    background: #0284c7;
+    color: #ffffff;
+    font-weight: 800;
+    font-size: 1.05rem;
+    padding: 0.6rem 0.75rem;
+    border-radius: 6px;
+    margin: 0.35rem 0;
+}
+
+.pos-drawer-report__recon-row--diff-danger {
+    background: #fee2e2;
+    color: #991b1b;
+    font-weight: 800;
+}
+
+.pos-drawer-report__recon-row--diff-success {
+    background: #dcfce7;
+    color: #166534;
+    font-weight: 800;
+}
+
+.pos-drawer-report__op {
+    display: inline-block;
+    width: 20px;
+    text-align: center;
+    font-weight: 800;
+    margin-left: 0.25rem;
+}
+
+/* Non-Cash & KPI Grids */
+.pos-drawer-report__section-title {
+    font-size: 0.95rem;
+    font-weight: 800;
+    color: #334155;
+    margin-bottom: 0.5rem;
+}
+
+.pos-drawer-report__grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+}
+
+.pos-drawer-report__sub-card {
+    background: var(--bg-surface, #ffffff);
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    padding: 0.75rem;
+}
+
+.pos-drawer-report__sub-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    font-size: 0.84rem;
+}
+
+.pos-drawer-report__sub-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0.25rem 0;
+    border-bottom: 1px dashed #f1f5f9;
+}
+
+.pos-drawer-report__sub-item:last-child {
+    border-bottom: none;
+}
+
+/* Cash Movements Log */
+.pos-drawer-report__table-wrap {
+    max-height: 180px;
+    overflow-y: auto;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+}
+
+.pos-drawer-report__table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.82rem;
+}
+
+.pos-drawer-report__table th {
+    background: #f8fafc;
+    padding: 0.45rem;
+    text-align: right;
+    border-bottom: 1px solid #cbd5e1;
+    font-weight: 700;
+}
+
+.pos-drawer-report__table td {
+    padding: 0.45rem;
+    border-bottom: 1px solid #f1f5f9;
+}
+
+/* Print Only Styles (Receipt Printer 80mm format) */
+@media print {
+    body * {
+        visibility: hidden;
+    }
+    .pos-drawer-report-printable,
+    .pos-drawer-report-printable * {
+        visibility: visible;
+    }
+    .pos-drawer-report-printable {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 80mm;
+        margin: 0;
+        padding: 5mm;
+        font-family: 'Courier New', monospace;
+        color: #000;
+        background: #fff;
+    }
+    .no-print {
+        display: none !important;
+    }
+}

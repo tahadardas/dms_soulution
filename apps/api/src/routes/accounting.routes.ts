@@ -1,9 +1,10 @@
 import { FastifyInstance } from 'fastify';
 import z from 'zod';
 import { AccountingService } from '../services/accountingService';
+import { FinancialStatementService } from '../services/financialStatementService';
 import { getDB } from '../database';
 import { authenticate } from '../middleware/auth';
-import { requirePermission } from '../middleware/rbac';
+import { requireAnyPermission, requirePermission } from '../middleware/rbac';
 import { auditAction } from '../middleware/audit';
 import { PERMISSIONS } from '../config/permissions';
 import { parseBody } from './validation';
@@ -35,7 +36,8 @@ const SourceTypeSchema = z.enum([
     'SYSTEM',
     'REVERSAL',
     'SUPPLIER_PAYMENT',
-    'CUSTOMER_RECEIPT'
+    'CUSTOMER_RECEIPT',
+    'OPENING_BALANCE'
 ]);
 
 const AccountCreateSchema = z.object({
@@ -55,6 +57,12 @@ const JournalLineBodySchema = z.object({
     credit: z.coerce.number().min(0).default(0),
     description: optionalTextSchema
 }).passthrough();
+
+const OpeningBalanceBodySchema = z.object({
+    date: z.string().min(1),
+    description: z.string().trim().min(1).optional(),
+    lines: z.array(JournalLineBodySchema).min(1)
+}).strict();
 
 const JournalEntryBodySchema = z.object({
     date: z.string().min(1),
@@ -78,6 +86,7 @@ const JournalEntryUpdateBodySchema = z.object({
 export async function accountingRoutes(fastify: FastifyInstance) {
     const db = getDB();
     const accountingService = new AccountingService(db);
+    const statementService = new FinancialStatementService(db);
 
     fastify.post('/accounting/accounts', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.ACC_EDIT_COA)]
@@ -99,7 +108,7 @@ export async function accountingRoutes(fastify: FastifyInstance) {
     });
 
     fastify.get('/accounting/accounts', {
-        preHandler: [authenticate, requirePermission(PERMISSIONS.ACC_VIEW_COA)]
+        preHandler: [authenticate, requireAnyPermission([PERMISSIONS.ACC_VIEW_COA, PERMISSIONS.ACC_CREATE_JOURNAL])]
     }, async (request) => {
         const query = request.query as any;
         const branchId = query.branchId !== undefined ? Number(query.branchId) : undefined;
@@ -164,6 +173,38 @@ export async function accountingRoutes(fastify: FastifyInstance) {
         }
     });
 
+    fastify.post('/accounting/opening-balances', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.ACC_CREATE_JOURNAL), auditAction('Accounting.OpeningBalanceCreate')]
+    }, async (request, reply) => {
+        const body = parseBody(OpeningBalanceBodySchema, request.body, reply);
+        if (!body) return;
+        try {
+            return accountingService.createOpeningBalanceEntry({
+                date: body.date,
+                description: body.description,
+                branchId: request.user?.branchId ?? null,
+                createdBy: request.user?.userId ?? null,
+                lines: body.lines
+            });
+        } catch (error: any) {
+            reply.status(400).send({ error: error.message });
+        }
+    });
+
+    fastify.get('/accounting/opening-balances', {
+        preHandler: [authenticate, requireAnyPermission([PERMISSIONS.ACC_VIEW_REPORTS, PERMISSIONS.ACC_CREATE_JOURNAL])]
+    }, async (request) => {
+        const query = request.query as { branchId?: string };
+        const requestedBranchId = query.branchId === undefined ? request.user?.branchId : Number(query.branchId);
+        return {
+            items: accountingService.listOpeningBalanceEntries(
+                requestedBranchId === null || requestedBranchId === undefined || Number.isNaN(Number(requestedBranchId))
+                    ? undefined
+                    : Number(requestedBranchId)
+            )
+        };
+    });
+
     fastify.post('/accounting/entries/:id/post', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.ACC_POST_JOURNAL), auditAction('Accounting.PostEntry')]
     }, async (request, reply) => {
@@ -185,6 +226,29 @@ export async function accountingRoutes(fastify: FastifyInstance) {
         return accountingService.getTrialBalance({
             startDate: query.startDate,
             endDate: query.endDate,
+            branchId: Number.isNaN(branchId) ? undefined : branchId
+        });
+    });
+
+    fastify.get('/accounting/reports/income-statement', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.ACC_VIEW_REPORTS)]
+    }, async (request) => {
+        const query = request.query as any;
+        const branchId = query.branchId !== undefined ? Number(query.branchId) : undefined;
+        return statementService.getIncomeStatement({
+            startDate: query.startDate,
+            endDate: query.endDate,
+            branchId: Number.isNaN(branchId) ? undefined : branchId
+        });
+    });
+
+    fastify.get('/accounting/reports/balance-sheet', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.ACC_VIEW_REPORTS)]
+    }, async (request) => {
+        const query = request.query as any;
+        const branchId = query.branchId !== undefined ? Number(query.branchId) : undefined;
+        return statementService.getBalanceSheet({
+            asOfDate: query.asOfDate || query.endDate,
             branchId: Number.isNaN(branchId) ? undefined : branchId
         });
     });

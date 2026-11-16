@@ -7,11 +7,18 @@ export interface OrderLine {
     total: number;
     notes?: string;
     returned_quantity?: number;
+    addons?: Array<{
+        addon_id: number | null;
+        name: string;
+        quantity: number;
+        unit_price: number;
+        total_price: number;
+    }>;
 }
 
-export type OrderType = 'DINE_IN' | 'TAKEAWAY' | 'DELIVERY';
+export type OrderType = 'DINE_IN' | 'TAKEAWAY' | 'DELIVERY' | 'PHONE_PICKUP';
 export type PaymentStatus = 'PAID' | 'UNPAID' | 'REFUNDED';
-export type DeliveryStatus = 'OUT_FOR_DELIVERY' | 'DELIVERED' | null;
+export type DeliveryStatus = 'OUT_FOR_DELIVERY' | 'DELIVERED' | 'AWAITING_PICKUP' | 'PICKED_UP' | null;
 export type OrderStatus = 'COMPLETED' | 'VOID' | 'RETURNED' | 'PENDING_DELIVERY';
 
 export interface Order {
@@ -37,16 +44,38 @@ export interface Order {
     items_count?: number;
 }
 
+export interface OrderNote {
+    content: string;
+    created_at: string;
+}
+
+export interface OrderDetail extends Omit<Order, 'notes'> {
+    notes: OrderNote[] | string;
+    branch_id?: number;
+    total_before_discount?: number;
+    tax_amount?: number;
+    service_charge?: number;
+    tips_amount?: number;
+    payment_method?: 'CASH' | 'CARD' | 'TRANSFER' | 'CREDIT' | string;
+    customer_name_snapshot?: string;
+    customer_phone_snapshot?: string;
+    currency_code?: string;
+    edit?: { editable: boolean; windowMinutes: number; remainingSeconds: number; reason: string | null };
+}
+
 export interface PendingDeliveryOrder {
     id: string;
     order_number: string;
     created_at: string;
     total: number;
+    order_type: OrderType;
     payment_status: PaymentStatus;
     delivery_status: DeliveryStatus;
     delivery_person_name?: string;
     delivery_phone?: string;
     delivery_address?: string;
+    customer_name?: string;
+    customer_phone?: string;
     items_count: number;
 }
 

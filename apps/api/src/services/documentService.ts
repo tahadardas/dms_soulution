@@ -244,17 +244,54 @@ export class DocumentService {
         return this.db.prepare('SELECT * FROM source_document_links WHERE id = ?').get(id);
     }
 
-    nextDocumentNumber(documentTypeCode: DocumentTypeCode, branchId: number | null, date = new Date()): string {
+    private getDocumentNumberContext(documentTypeCode: DocumentTypeCode, branchId: number | null, date: Date) {
         const year = date.getFullYear();
         const documentType = this.db.prepare('SELECT number_prefix FROM document_types WHERE code = ?').get(documentTypeCode) as { number_prefix: string } | undefined;
         if (!documentType) {
             throw new Error(`Document type ${documentTypeCode} is not configured.`);
         }
 
+        return { year, prefix: documentType.number_prefix, branchId: branchId ?? null };
+    }
+
+    private formatDocumentNumber(prefix: string, branchId: number | null, year: number, number: number, padding: number): string {
+        const branchPart = branchId ? `-B${branchId}` : '';
+        return `${prefix}${branchPart}-${year}-${String(number).padStart(padding, '0')}`;
+    }
+
+    /**
+     * Returns the number that would be allocated without changing persistent state.
+     * Preview/read endpoints must use this method so a GET never consumes a number.
+     */
+    peekDocumentNumber(documentTypeCode: DocumentTypeCode, branchId: number | null, date = new Date()): string {
+        const context = this.getDocumentNumberContext(documentTypeCode, branchId, date);
+        const row = this.db.prepare(`
+            SELECT prefix, next_number, padding
+            FROM document_sequences
+            WHERE document_type_code = ?
+              AND COALESCE(branch_id, -1) = COALESCE(?, -1)
+              AND fiscal_year = ?
+            ORDER BY id ASC
+            LIMIT 1
+        `).get(documentTypeCode, context.branchId, context.year) as { prefix: string; next_number: number; padding: number } | undefined;
+
+        return this.formatDocumentNumber(
+            row?.prefix || context.prefix,
+            context.branchId,
+            context.year,
+            row?.next_number || 1,
+            row?.padding || 6
+        );
+    }
+
+    /** Allocate a number while the caller's document-creation transaction is active. */
+    allocateDocumentNumber(documentTypeCode: DocumentTypeCode, branchId: number | null, date = new Date()): string {
+        const context = this.getDocumentNumberContext(documentTypeCode, branchId, date);
+
         this.db.prepare(`
             INSERT OR IGNORE INTO document_sequences (document_type_code, branch_id, fiscal_year, prefix, next_number)
             VALUES (?, ?, ?, ?, 1)
-        `).run(documentTypeCode, branchId ?? null, year, documentType.number_prefix);
+        `).run(documentTypeCode, context.branchId, context.year, context.prefix);
 
         const row = this.db.prepare(`
             SELECT id, prefix, next_number, padding
@@ -262,7 +299,9 @@ export class DocumentService {
             WHERE document_type_code = ?
               AND COALESCE(branch_id, -1) = COALESCE(?, -1)
               AND fiscal_year = ?
-        `).get(documentTypeCode, branchId ?? null, year) as { id: number; prefix: string; next_number: number; padding: number } | undefined;
+            ORDER BY id ASC
+            LIMIT 1
+        `).get(documentTypeCode, context.branchId, context.year) as { id: number; prefix: string; next_number: number; padding: number } | undefined;
         if (!row) {
             throw new Error('Document sequence is not available.');
         }
@@ -274,7 +313,6 @@ export class DocumentService {
             WHERE id = ?
         `).run(row.id);
 
-        const branchPart = branchId ? `-B${branchId}` : '';
-        return `${row.prefix}${branchPart}-${year}-${String(row.next_number).padStart(row.padding, '0')}`;
+        return this.formatDocumentNumber(row.prefix, context.branchId, context.year, row.next_number, row.padding);
     }
 }

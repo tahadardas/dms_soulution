@@ -1,10 +1,142 @@
 {
   "invoices": {
+    "searchPlaceholder": "Invoice number, customer, or branch",
+    "empty": "No matching sales invoices.",
+    "addItem": "Add Item",
+    "customer": "Customer",
+    "edit": "Edit Invoice",
+    "items": "Invoice Items",
+    "newPurchase": "New Purchase Invoice",
+    "newSale": "New Sales Invoice",
+    "quantity": "Quantity",
+    "subtotal": "Subtotal",
+    "supplier": "Supplier",
+    "unitPrice": "Unit Price",
     "actions": {
       "newPurchase": "New Purchase Invoice",
       "newSale": "New Sale Invoice",
       "post": "Post Invoice",
       "saveDraft": "Save as Draft"
+    },
+    "purchase": {
+      "editTitle": "Purchase Invoice Details",
+      "subtitle": "Select the supplier and products, then save a draft or post it to inventory and supplier accounts.",
+      "readOnlyNotice": "This document has been posted and is read-only to preserve inventory and accounting integrity.",
+      "returnPrompt": "Enter the reason for the full purchase return:",
+      "returnDialogTitle": "Full Purchase Return",
+      "defaultReturnReason": "Full purchase return",
+      "actions": {
+        "saveAndPost": "Save and Post",
+        "fullReturn": "Full Return"
+      },
+      "sections": {
+        "document": "Invoice Details",
+        "adjustments": "Discounts and Costs",
+        "totals": "Invoice Summary"
+      },
+      "fields": {
+        "discountRate": "Discount %",
+        "invoiceDiscount": "Invoice Discount",
+        "landedCost": "Freight and Landed Cost"
+      },
+      "hints": {
+        "landedCost": "Included in inventory cost and the supplier payable.",
+        "historicalNonRawProduct": "Historical item shown for reference; replace it with a raw material before saving"
+      },
+      "totals": {
+        "gross": "Gross Total",
+        "lineDiscount": "Line Discounts",
+        "payable": "Supplier Payable"
+      },
+      "stats": {
+        "returnedInvoices": "Returned Invoices"
+      },
+      "filters": {
+        "searchPlaceholder": "Search by invoice number or supplier"
+      },
+      "messages": {
+        "saved": "Purchase invoice saved as a draft.",
+        "posted": "Purchase invoice posted to inventory and the supplier account.",
+        "returned": "The full return was created and the invoice effect reversed."
+      },
+      "errors": {
+        "load": "Could not load the purchase invoice.",
+        "save": "Could not save the purchase invoice.",
+        "return": "Could not process the purchase return.",
+        "returnReason": "Enter a clear return reason of at least 3 characters.",
+        "supplierRequired": "Select a supplier first.",
+        "branchRequired": "Select a branch.",
+        "numberRequired": "Enter the supplier invoice number.",
+        "dateRequired": "Enter the invoice date.",
+        "linesRequired": "Add at least one product.",
+        "productRequired": "Select a product on every line.",
+        "rawMaterialsOnly": "Purchase invoices accept raw materials only. Replace any finished good or service.",
+        "duplicateProduct": "The same product cannot be repeated on the invoice.",
+        "quantityInvalid": "All quantities must be greater than zero.",
+        "amountInvalid": "Prices, taxes, and costs cannot be negative.",
+        "discountRateInvalid": "Discount rates must be between 0 and 100.",
+        "discountTooLarge": "The invoice discount exceeds the line subtotal."
+      }
+    },
+    "sales": {
+      "editTitle": "Sales Invoice Details",
+      "subtitle": "Select the customer and products, save the draft, then post it to inventory and accounting.",
+      "readOnlyNotice": "Posted or cancelled invoices are read-only to preserve inventory and accounting integrity.",
+      "generatedNumber": "Internal number",
+      "generatedOnSave": "Generated automatically on save",
+      "postConfirmTitle": "Post Sales Invoice",
+      "postConfirmMessage": "Posting will reduce inventory and create the accounting entry. The invoice cannot be edited afterward. Continue?",
+      "paymentTitle": "Record Invoice Payment",
+      "returnTitle": "Full Sales Return",
+      "returnConfirmTitle": "Confirm Full Return",
+      "returnConfirmMessage": "Inventory will be returned, the journal entry reversed, and the invoice cancelled. Continue?",
+      "actions": {
+        "recordPayment": "Record Payment",
+        "fullReturn": "Full Return"
+      },
+      "sections": {
+        "document": "Invoice Details",
+        "adjustments": "Discounts",
+        "totals": "Financial Summary"
+      },
+      "fields": {
+        "discountRate": "Discount %",
+        "invoiceDiscount": "Invoice Discount",
+        "destinationAccount": "Receipt Account",
+        "returnReason": "Return Reason"
+      },
+      "totals": {
+        "gross": "Gross Total",
+        "lineDiscount": "Line Discounts",
+        "final": "Final Total",
+        "paid": "Paid",
+        "due": "Outstanding"
+      },
+      "messages": {
+        "saved": "Sales invoice saved as a draft with a server-generated number.",
+        "posted": "Sales invoice posted to inventory and accounting.",
+        "paymentRecorded": "Payment recorded and the outstanding balance updated.",
+        "returned": "The full return was created and the invoice effect reversed."
+      },
+      "errors": {
+        "load": "Could not load the sales invoice.",
+        "save": "Could not save the sales invoice.",
+        "post": "Could not post the sales invoice.",
+        "payment": "Could not record the payment.",
+        "paymentInvalid": "Select a receipt account and enter an amount greater than zero that does not exceed the outstanding balance.",
+        "return": "Could not process the sales return.",
+        "returnReason": "Enter a clear return reason of at least 3 characters.",
+        "customerRequired": "Select a customer first.",
+        "branchRequired": "Select a branch.",
+        "dateRequired": "Enter the invoice date.",
+        "linesRequired": "Add at least one product.",
+        "productRequired": "Select a product on every line.",
+        "duplicateProduct": "The same product cannot be repeated on the invoice.",
+        "quantityInvalid": "All quantities must be greater than zero.",
+        "amountInvalid": "Prices and taxes cannot be negative.",
+        "discountRateInvalid": "Discount rates must be between 0 and 100.",
+        "discountTooLarge": "The invoice discount exceeds the line subtotal."
+      }
     },
     "fields": {
       "customer": "Customer",
@@ -46,6 +178,7 @@
   "suppliers": {
     "title": "Suppliers",
     "subtitle": "Manage suppliers and their financial accounts",
+    "invoicePaymentCount": "{{invoices}} invoices · {{payments}} payments",
     "actions": {
       "newSupplier": "New Supplier",
       "editSupplier": "Edit Supplier",
@@ -54,7 +187,16 @@
     },
     "payment": {
       "details": "Payment Details",
-      "method": "Payment Method"
+      "method": "Payment Method",
+      "referencePlaceholder": "Transfer or check number",
+      "messages": {
+        "recorded": "Supplier payment recorded and the statement was updated."
+      },
+      "errors": {
+        "load": "Could not load payment data.",
+        "required": "Complete the supplier, branch, account, and amount.",
+        "save": "Could not record the supplier payment."
+      }
     },
     "paymentMethods": {
       "cash": "Cash",
@@ -62,7 +204,8 @@
       "check": "Check"
     },
     "hints": {
-      "sourceAccount": "The account from which the payment is made (Cash or Bank)"
+      "sourceAccount": "The account from which the payment is made (Cash or Bank)",
+      "openingBalanceLocked": "Opening balances are adjusted through an accounting entry, not the supplier card."
     },
     "fields": {
       "name": "Name",
@@ -77,7 +220,8 @@
       "amount": "Amount",
       "sourceAccount": "Source Account",
       "paymentMethod": "Payment Method",
-      "referenceNumber": "Reference Number"
+      "referenceNumber": "Reference Number",
+      "currentBalance": "Current Balance"
     },
     "stats": {
       "totalSuppliers": "Total Suppliers",
@@ -86,6 +230,46 @@
     "empty": {
       "title": "No Suppliers",
       "description": "Start by adding your first supplier to link with purchase invoices."
+    },
+    "messages": {
+      "created": "Supplier created with linked accounting accounts.",
+      "updated": "Supplier information updated."
+    },
+    "errors": {
+      "load": "Could not load suppliers.",
+      "loadOne": "Could not load supplier details.",
+      "save": "Could not save supplier details."
+    },
+    "statement": {
+      "title": "Supplier Statement",
+      "openingBalance": "Opening Balance",
+      "closingBalance": "Amount Due",
+      "periodInvoices": "Period Invoices",
+      "periodPayments": "Period Payments",
+      "periodReturns": "Period Returns",
+      "movements": "Supplier Account Activity",
+      "empty": "There are no posted movements in the selected period.",
+      "fields": {
+        "fromDate": "From Date",
+        "toDate": "To Date",
+        "type": "Movement Type",
+        "document": "Document / Reference",
+        "internalDocument": "Internal document no.",
+        "externalReference": "External reference",
+        "increase": "Payable Increase",
+        "decrease": "Payment / Reduction",
+        "balance": "Running Balance"
+      },
+      "types": {
+        "invoice": "Purchase Invoice",
+        "payment": "Supplier Payment",
+        "return": "Purchase Return",
+        "opening": "Opening Balance",
+        "journal": "Journal Entry"
+      },
+      "errors": {
+        "load": "Could not load the supplier statement."
+      }
     }
   },
   "customers": {
@@ -136,7 +320,11 @@
   },
   "accounts": {
     "actions": {
-      "newAccount": "New Account"
+      "newAccount": "New Account",
+      "addChild": "Add Sub-account",
+      "expandAll": "Expand All",
+      "collapseAll": "Collapse All",
+      "viewLedger": "View Ledger"
     },
     "deleteConfirm": "Delete account {{code}}?",
     "editTitle": "Edit",
@@ -157,7 +345,8 @@
     "subtitle": "Accounts",
     "system": "System",
     "table": {
-      "account": "Account"
+      "account": "Account",
+      "currentBalance": "Current Balance"
     },
     "title": "Accounts",
     "types": {
@@ -166,7 +355,16 @@
       "expense": "Expenses",
       "liability": "Liabilities",
       "revenue": "Revenue"
-    }
+    },
+    "addChildTitle": "Add Sub-account",
+    "parentAccount": "Parent Account",
+    "childAccount": "Sub-account",
+    "childCount": "Children Count",
+    "parentHelp": "Parent account",
+    "parentTypeLocked": "Type inherited from parent",
+    "totalAccounts": "Total Accounts",
+    "mainAccounts": "Main Accounts",
+    "subAccounts": "Sub-accounts"
   },
   "audit": {
     "title": "System Audit Logs",
@@ -180,15 +378,28 @@
     }
   },
   "common": {
+    "add": "Add",
     "actions": "Actions",
     "active": "Active",
     "all": "All",
     "allBranches": "All Branches",
     "appTitle": "DMS Soulution",
+    "approve": "Approve",
     "back": "Back",
     "branch": "Branch",
+    "amount": "Amount",
+    "basicInfo": "Basic Information",
     "cancel": "Cancel",
+    "confirm": "Confirm",
+    "confirmDelete": "Are you sure you want to delete this item?",
+    "confirmRestore": "Restore this backup and replace the current data?",
     "close": "Close",
+    "columns": "Columns",
+    "apply": "Apply",
+    "create": "Create",
+    "createdSuccessfully": "Created successfully.",
+    "date": "Date",
+    "description": "Description",
     "default": "Default",
     "delete": "Delete",
     "disable": "Disable",
@@ -200,6 +411,7 @@
     "filters": "Filters",
     "groupBy": "Group By",
     "inactive": "Inactive",
+    "loading": "Loading...",
     "language": {
       "ar": "AR",
       "en": "EN"
@@ -212,15 +424,44 @@
       "subtitle": "Enter your credentials to continue.",
       "title": "Sign In",
       "username": "Username",
-      "usernamePlaceholder": "Enter Username"
+      "usernamePlaceholder": "Enter Username",
+      "usernameRequired": "Enter the username first.",
+      "forgotPassword": "Password Recovery",
+      "forgotPasswordLink": "Forgot your password?",
+      "forgotPasswordSubtitle": "Enter the recovery code to set a new password.",
+      "recoveryCode": "Recovery Code",
+      "enterRecoveryCode": "Enter the recovery code",
+      "verify": "Verify",
+      "recoveryCodeVerified": "Recovery code verified.",
+      "newPassword": "New Password",
+      "enterNewPassword": "Enter the new password",
+      "confirmPassword": "Confirm Password",
+      "resetPassword": "Reset Password",
+      "passwordResetSuccess": "Password reset successfully.",
+      "passwordsDoNotMatch": "Passwords do not match."
+    },
+    "changePassword": {
+      "title": "Change Password",
+      "subtitle": "Set a secure password for your account.",
+      "cardTitle": "Password Details",
+      "currentPassword": "Current Password",
+      "newPassword": "New Password",
+      "confirmPassword": "Confirm New Password",
+      "submit": "Save Password",
+      "logout": "Sign Out"
     },
     "next": "Next",
     "no": "No",
     "none": "None",
+    "noResults": "No matching results.",
     "notes": "Notes",
     "optional": "Optional",
     "page": "Page",
     "pageOf": "{{page}} of {{totalPages}}",
+    "pagination": {
+      "pageOf": "Page {{current}} of {{total}}",
+      "totalRecords": "{{total}} records"
+    },
     "paymentMethods": {
       "cash": "Cash",
       "card": "Card",
@@ -230,11 +471,15 @@
     "previous": "Previous",
     "print": "Print",
     "refresh": "Refresh",
+    "dismiss": "Dismiss",
     "remove": "Remove",
+    "restore": "Restore",
     "rowsCount": "{{count}} rows",
     "save": "Save",
     "saveChanges": "Save Changes",
     "search": "Search",
+    "searchPlaceholder": "Search...",
+    "select": "Select",
     "searchMinHint": "Type at least 2 characters to search.",
     "showMenus": "Show Menus",
     "hideMenus": "Hide Menus",
@@ -269,6 +514,7 @@
     "unassigned": "Unassigned",
     "uncategorized": "Uncategorized",
     "unknown": "Unknown",
+    "notAvailable": "Not specified",
     "unmapped": "Unmapped",
     "viewEntry": "View Entry",
     "viewJournalEntry": "View Journal Entry",
@@ -276,9 +522,34 @@
     "clear": "Clear",
     "defaultBranch": "Default Branch",
     "loadMore": "Load More",
-    "retry": "Retry"
+    "retry": "Retry",
+    "updatedSuccessfully": "Updated successfully.",
+    "view": "View",
+    "welcomeBack": "Welcome back",
+    "theme": {
+      "dark": "Dark mode",
+      "light": "Light mode"
+    },
+    "filter": "Filter",
+    "viewLedger": "View Ledger",
+    "noData": "No Data",
+    "period": "Period",
+    "thisMonth": "This Month",
+    "thisQuarter": "This Quarter",
+    "thisYear": "This Year",
+    "customRange": "Custom Range"
   },
   "errors": {
+    "backups": {
+      "loadFailed": "Failed to load backups.",
+      "createFailed": "Failed to create the backup.",
+      "restoreFailed": "Failed to restore the backup.",
+      "deleteFailed": "Failed to delete the backup.",
+      "configSaveFailed": "Failed to save backup settings."
+    },
+    "invoices": {
+      "loadFailed": "Failed to load invoices."
+    },
     "accounts": {
       "createDenied": "You do not have permission to create accounts.",
       "deleteDenied": "You do not have permission to delete accounts.",
@@ -293,7 +564,11 @@
       "loadFailed": "Failed to load audit logs."
     },
     "auth": {
-      "loginFailed": "Failed to complete authentication."
+      "loginFailed": "Failed to complete authentication.",
+      "cannotUseDefaultPassword": "The default password cannot be reused.",
+      "passwordChangeFailed": "Failed to change the password.",
+      "passwordTooShort": "The password must be at least 8 characters.",
+      "passwordsDoNotMatch": "Passwords do not match."
     },
     "api": {
       "forbidden": "You do not have permission to perform this action.",
@@ -302,7 +577,115 @@
       "network": "Cannot connect to the API server. Check the network or API address.",
       "serverError": "Server error. Please try again later.",
       "sessionExpired": "Your session has expired. Please sign in again.",
-      "timeout": "The API request timed out. Please try again."
+      "timeout": "The API request timed out. Please try again.",
+      "mustChangePassword": "You must change your password before continuing.",
+      "requestReference": "Request reference: {{requestId}}",
+      "validationField": "The “{{field}}” field is invalid. {{reason}}",
+      "codes": {
+        "badRequest": "The request could not be accepted as sent. Review the data and try again.",
+        "unauthorized": "Your session has expired or is no longer valid. Sign in again.",
+        "forbidden": "You do not have permission for this action. Ask an administrator for access.",
+        "notFound": "The requested record was not found or was removed. Refresh and try again.",
+        "conflict": "The request conflicts with the record’s current state. Refresh before retrying.",
+        "validation": "Review the required value and format, then submit again.",
+        "rateLimited": "Too many requests were sent in a short time. Wait briefly and try again.",
+        "serverError": "An internal error was safely recorded. Retry, and send the request reference to support if it persists.",
+        "serviceUnavailable": "The service is temporarily unavailable. Check the server or try again shortly.",
+        "maintenance": "The server is in maintenance mode. Wait for maintenance to finish and retry.",
+        "network": "The server could not be reached. Check the network and server address, then retry.",
+        "timeout": "The connection timed out. Check the network and try again.",
+        "generic": "The request could not be completed. Retry, and contact support if it persists.",
+        "invoiceNotFound": "The sales invoice was not found. Return to the invoice list and refresh it.",
+        "invoiceNotDraft": "The invoice can no longer be edited or posted because it is not a draft. Open it read-only.",
+        "documentAlreadyPosted": "The document was already posted. Refresh to see its current status.",
+        "paymentExceedsOutstanding": "The payment exceeds the outstanding balance. Enter an amount no greater than the amount due.",
+        "paymentAccountInvalid": "The receipt account is invalid. Select an active cash or bank account.",
+        "paidInvoiceReturnBlocked": "An invoice with payments cannot be returned before its linked receipts are reversed.",
+        "reversalReasonRequired": "A return reason is required. Enter a clear reason and retry.",
+        "invoiceLinesRequired": "The invoice needs at least one item. Add an item before saving.",
+        "customerNotFound": "The selected customer does not exist. Choose a valid customer from the list.",
+        "supplierNotFound": "The selected supplier does not exist. Choose a valid supplier from the list.",
+        "branchNotFound": "The selected branch does not exist. Choose a valid branch from the list.",
+        "insufficientStock": "Available stock is insufficient to post the document. Review stock or quantity.",
+        "duplicateRecord": "A record with the same value already exists. Review the duplicate number or data.",
+        "relatedRecordInvalid": "A related record is invalid. Refresh the lists and select it again.",
+        "amountInvalid": "A financial value is invalid. Review quantity, price, discount, and tax.",
+        "printFailed": "The print job could not be completed. Check the printer and route in Print Jobs.",
+        "printRouteNotFound": "No suitable print route exists. Bind the type to a printer and retest.",
+        "duplicateRequest": "This request was already received. Refresh the screen to verify the result.",
+        "invalidCredentials": "The username or password is incorrect. Check the credentials and try again.",
+        "printerOffline": "The printer is offline. Check its power and device connection, then retry.",
+        "stockChanged": "Inventory changed during this operation. Refresh quantities and review differences before continuing.",
+        "duplicateDocumentNumber": "This document number is already in use. Refresh so the server can issue a valid number.",
+        "sessionAlreadyClosed": "This shift is already closed. Refresh the screen and open a new shift if needed.",
+        "cashDifferenceReasonRequired": "The counted cash differs from the expected amount. Enter a reason for the difference and try again.",
+        "cashDifferenceManagerRequired": "The cash difference exceeds the allowed limit and needs manager approval. Enter the manager username and password.",
+        "pendingDeliveryBlocksClose": "The shift cannot be closed: there are uncollected pending delivery orders. Collect or cancel them first.",
+        "pendingDeliveryManagerRequired": "There are pending delivery orders. Closing the shift needs manager approval: enter the manager username and password.",
+        "managerApprovalRequired": "This action needs manager approval: enter the manager username and password.",
+        "managerCredentialsInvalid": "The manager username or password is incorrect.",
+        "managerSelfApproval": "You cannot approve your own action. Ask another manager.",
+        "managerNotAuthorized": "This user is not allowed to approve closing the shift.",
+        "cashAmountInvalid": "Enter the counted cash as a valid number (zero or more).",
+        "sessionAlreadyOpen": "A shift is already open for this station or user. Close it or continue working on it.",
+        "userBranchRequired": "Your account is not linked to a branch. Ask a manager to assign a branch in user management.",
+        "userBranchMismatch": "You cannot open a shift in a branch other than your own. Ask a manager to review your branch.",
+        "userInactive": "The user account does not exist or is disabled. Contact a manager.",
+        "openingCashInvalid": "The opening cash must be zero or more.",
+        "noActiveSession": "There is no open cash register shift. Please open a shift before proceeding.",
+        "maintenanceModeRequired": "HOST maintenance mode must be enabled before performing this operation.",
+        "tableAlreadyOccupied": "There is already an active session on this table or the table is occupied.",
+        "tableNotAvailable": "Cannot open a session on an occupied or disabled table.",
+        "tableSessionNotFound": "Table session was not found or has already been closed.",
+        "tableTransferOccupied": "Cannot transfer to an occupied table except by merging sessions.",
+        "tableTransferDisabled": "Cannot transfer to a disabled table.",
+        "tableMergeMinRequired": "At least two open sessions must be selected for merging.",
+        "tableMergeTargetInvalid": "The target merge session must be among the selected sessions.",
+        "tableMergeAllOpenRequired": "All table sessions selected for merging must be open.",
+        "tableMergeBillsRequired": "Merge table bills before merging sessions to avoid losing open checks.",
+        "tableAlreadyHasOpenOrder": "The table is already linked to another open order.",
+        "tableArchiveBlocked": "Cannot delete or archive a table with an active session.",
+        "tableCloseUnpaidCheck": "Cannot close the table; it has unpaid bills or orders.",
+        "tableNotFound": "The selected table was not found.",
+        "areaNotFound": "The selected dining area was not found.",
+        "tableFieldRequired": "Required table information is missing (area name or table number).",
+        "orderAlreadyPaid": "The order is already settled; cannot add new items to it.",
+        "orderEditExpired": "The allowed time window to edit the order (20 minutes) has expired.",
+        "orderNotFound": "Order was not found or has been deleted.",
+        "discountLimitExceeded": "Discount value exceeds cashier limits and requires manager approval.",
+        "couponInvalidOrExpired": "The coupon is expired or invalid.",
+        "couponLimitExceeded": "The maximum usage limit for this coupon has been reached.",
+        "cashMovementReasonRequired": "A reason for the cash movement is required.",
+        "journalMinLinesRequired": "At least two lines (debit and credit) are required to create a journal entry.",
+        "accountNotFound": "A required general ledger account was not found. Please review the chart of accounts.",
+        "journalUnbalanced": "The journal entry is unbalanced (total debits do not equal total credits).",
+        "journalAlreadyPosted": "Posted journal entries cannot be edited. You can only reverse the entry.",
+        "fiscalYearClosed": "The fiscal year or accounting period is closed for posting.",
+        "wasteQuantityInvalid": "Waste quantity must be greater than zero.",
+        "wasteReasonRequired": "A reason for recording inventory waste is required.",
+        "stockTransferSameBranch": "Cannot transfer inventory to the same branch.",
+        "courierNotFound": "The selected delivery courier was not found.",
+        "courierOrderAlreadyAssigned": "The delivery order is already assigned to another courier."
+      },
+      "fields": {
+        "customer": "Customer",
+        "supplier": "Supplier",
+        "branch": "Branch",
+        "product": "Product",
+        "account": "Account",
+        "stocktake": "Stocktake",
+        "date": "Date",
+        "lines": "Invoice lines",
+        "items": "Items",
+        "quantity": "Quantity",
+        "unitPrice": "Unit price",
+        "tax": "Tax",
+        "discount": "Discount",
+        "amount": "Amount",
+        "reason": "Reason",
+        "body": "Request data",
+        "unknown": "Required value"
+      }
     },
     "dashboard": {
       "loadFailed": "Failed to load dashboard."
@@ -312,6 +695,7 @@
     },
     "inventory": {
       "adjustDenied": "You do not have permission to adjust inventory.",
+      "actualInvalid": "Enter a valid actual quantity before adjustment.",
       "adjustQuantityRequired": "Quantity required.",
       "adjustReasonRequired": "Reason required.",
       "adjustSaveFailed": "Failed to save adjustment.",
@@ -319,6 +703,8 @@
       "loadFailed": "Failed to load inventory.",
       "loadFiltersFailed": "Failed to load filters.",
       "movementsLoadFailed": "Failed to load movements.",
+      "reasonRequired": "An adjustment reason is required.",
+      "settleFailed": "Failed to settle the item balance.",
       "transferBranchMismatch": "Source and destination branches must be different.",
       "transferCreateFailed": "Failed to create transfer.",
       "transferDenied": "You do not have permission to transfer inventory.",
@@ -382,6 +768,8 @@
     },
     "permissionDenied": "You do not have permission to perform this action.",
     "pos": {
+      "loadSessionsFailed": "Failed to load POS sessions.",
+      "noItemsSelected": "Select at least one item to return.",
       "cashOverage": "Entered amount is greater than expected by {{amount}}.",
       "cashShortage": "Entered amount is less than expected by {{amount}}.",
       "cashDifferenceReasonRequired": "Cash difference reason is required before closing session.",
@@ -393,6 +781,7 @@
       "kitchenPrintFailed": "Failed to send kitchen order.",
       "loadOrderFailed": "Failed to load order.",
       "loadProductsFailed": "Failed to load products.",
+      "reorderFailed": "Failed to save the product order. Check the edit-products permission and try again.",
       "noClosePermission": "No permission to close.",
       "noLastOrderToPrint": "Save an order before printing.",
       "noOpenPermission": "No permission to open.",
@@ -402,6 +791,7 @@
       "openFailed": "Failed to open POS.",
       "orderNotFound": "Order not found.",
       "printFailed": "Failed to print order.",
+      "printBundleFailed": "Failed to send the customer receipt and kitchen tickets.",
       "returnFailed": "Return failed.",
       "returnReasonRequired": "Reason required.",
       "returnSelectItems": "Select at least one item to return.",
@@ -442,6 +832,8 @@
       "saveFailed": "Failed to save printer."
     },
     "products": {
+      "imageRemoveFailed": "Failed to remove the product image.",
+      "imageUploadFailed": "Failed to upload the product image.",
       "archiveDenied": "No permission to archive products.",
       "archiveFailed": "Failed to archive products.",
       "categories": {
@@ -460,6 +852,7 @@
       "notFound": "Not found.",
       "recipeValidation": "Recipe validation failed. Select an ingredient and quantity > 0 for each item.",
       "referencesLoadFailed": "Failed to load references.",
+      "recipeSaveFailed": "The product was saved, but its recipe could not be saved. You can retry from the edit page.",
       "saveDenied": "No permission to save products.",
       "saveFailed": "Failed to save products.",
       "units": {
@@ -480,7 +873,9 @@
         "skuRequired": "SKU required.",
         "typeRequired": "Type required."
       },
-      "validationFix": "Please correct the highlighted fields."
+      "validationFix": "Please correct the highlighted fields.",
+      "notePresetsSaveFailed": "Failed to save product note presets.",
+      "recipeInvalid": "Please select a valid ingredient and quantity for all recipe lines."
     },
     "reports": {
       "inventoryLoadFailed": "Failed to load inventory report.",
@@ -490,7 +885,10 @@
       "sessionsLoadFailed": "Failed to load sessions report.",
       "sessionsOrdersLoadFailed": "Failed to load sessions orders.",
       "transactionsLoadFailed": "Failed to load transactions.",
-      "trialBalanceLoadFailed": "Failed to load trial balance."
+      "trialBalanceLoadFailed": "Failed to load trial balance.",
+      "wasteLoadFailed": "Failed to load the waste report.",
+      "balanceSheetLoadFailed": "Failed to load balance sheet",
+      "incomeStatementLoadFailed": "Failed to load income statement"
     },
     "settings": {
       "loadFailed": "Failed to load settings.",
@@ -506,7 +904,21 @@
   "inventory": {
     "actions": {
       "newAdjustment": "New Adjustment",
-      "newTransfer": "New Transfer"
+      "newTransfer": "New Transfer",
+      "settle": "Settle Item Balance",
+      "viewStock": "View Stock"
+    },
+    "settle": {
+      "title": "Settle Item Balance",
+      "actual": "Actual Quantity",
+      "registered": "Registered Quantity",
+      "difference": "Difference",
+      "reason": "Adjustment Reason",
+      "reasonPlaceholder": "Enter a clear reason for the adjustment",
+      "largeChangeTitle": "Confirm Large Stock Difference",
+      "largeChangeMessage": "Registered {{registered}}, actual {{actual}}, difference {{difference}}. Review the quantities before confirming.",
+      "confirmAdjustment": "Confirm Adjustment",
+      "success": "The item balance was adjusted and the inventory movement recorded."
     },
     "adjust": {
       "actions": {
@@ -550,6 +962,7 @@
       }
     },
     "alerts": {
+      "min": "Minimum: {{value}}",
       "emptyDescription": "No alerts data yet.",
       "emptyTitle": "No Alerts",
       "item": "Item",
@@ -560,8 +973,8 @@
       "title": "Alerts"
     },
     "empty": {
-      "description": "Description",
-      "title": "Empty"
+      "description": "No products match the current search and filters.",
+      "title": "No products found"
     },
     "filters": {
       "allBranches": "All Branches",
@@ -570,7 +983,11 @@
       "category": "Category"
     },
     "loading": "Loading Inventory...",
+    "availableStockBadge": "Stock: {{quantity}}",
+    "availableStockBalance": "Non-negative stock balance: {{quantity}}",
     "lowStockBadge": "Low Stock",
+    "negativeStockBadge": "Negative: {{quantity}}",
+    "negativeStockBalance": "Warning, negative stock balance: {{quantity}}",
     "outOfStock": "Out of Stock",
     "lowStockPage": {
       "lowStockHint": "Items that need purchasing or production action",
@@ -621,6 +1038,7 @@
       "pageHint": "Page"
     },
     "table": {
+      "branch": "Branch",
       "category": "Category",
       "item": "Item",
       "low": "Low",
@@ -628,6 +1046,7 @@
       "ok": "OK",
       "onHand": "On Hand",
       "sku": "SKU: {{sku}}",
+      "severity": "Severity",
       "title": "Inventory",
       "uncategorized": "Uncategorized",
       "unit": "Unit"
@@ -730,7 +1149,9 @@
       "description": "Description",
       "source": "{{type}} #{{id}}",
       "title": "Journals"
-    }
+    },
+    "autoBalanced": "Auto-balanced entry with difference",
+    "defaultUnbalancedReason": "Draft pending reconciliation"
   },
   "nav": {
     "routes": {
@@ -763,6 +1184,11 @@
         "navLabel": "Kitchen Stations",
         "subtitle": "Manage order preparation stations",
         "title": "Kitchen Stations"
+      },
+      "departments": {
+        "navLabel": "Departments",
+        "subtitle": "Manage departments, products, printing and preparation stations",
+        "title": "Departments"
       },
       "discountRules": {
         "navLabel": "Discount Rules",
@@ -822,6 +1248,11 @@
         "subtitle": "New Entry",
         "title": "New Entry"
       },
+      "openingBalances": {
+        "navLabel": "Opening Balances",
+        "subtitle": "Initialize restaurant balances before operations",
+        "title": "Opening Balance Entry"
+      },
       "ledger": {
         "navLabel": "Ledger",
         "subtitle": "Ledger",
@@ -835,6 +1266,20 @@
         "subtitle": "Fast sales interface",
         "title": "POS"
       },
+      "posLayouts": {
+        "navLabel": "POS Layouts",
+        "subtitle": "Manage point-of-sale interface templates",
+        "title": "POS Layouts"
+      },
+      "posLayoutEditor": {
+        "subtitle": "Customize the point-of-sale interface",
+        "title": "POS Layout Editor"
+      },
+      "posStationLayout": {
+        "navLabel": "Station Layout",
+        "subtitle": "Assign an interface template to this station",
+        "title": "POS Station Layout"
+      },
       "posSessions": {
         "navLabel": "Session Management",
         "subtitle": "View and close open sessions",
@@ -845,9 +1290,21 @@
         "subtitle": "Manage inventory purchases",
         "title": "Purchases"
       },
+      "purchaseInvoicesNew": {
+        "subtitle": "Create a purchase invoice and receive stock",
+        "title": "New Purchase Invoice"
+      },
+      "purchaseInvoicesDetail": {
+        "subtitle": "View purchase invoice details",
+        "title": "Purchase Invoice Details"
+      },
       "salesInvoicesNew": {
         "title": "New Sales Invoice",
         "subtitle": "Create sales invoice for customers"
+      },
+      "salesInvoicesDetail": {
+        "title": "Sales Invoice Details",
+        "subtitle": "View sales invoice details"
       },
       "suppliers": {
         "navLabel": "Suppliers",
@@ -942,6 +1399,11 @@
         "subtitle": "Manage system users and permissions",
         "title": "Users"
       },
+      "smartRecommendations": {
+        "navLabel": "Smart Recommendations",
+        "subtitle": "Review and approve cost and classification recommendations",
+        "title": "Smart Recommendations"
+      },
       "backups": {
         "navLabel": "Backup Management",
         "subtitle": "Database backup and recovery",
@@ -961,10 +1423,20 @@
         "navLabel": "Trial Balance",
         "subtitle": "Trial Balance",
         "title": "Trial Balance"
+      },
+      "incomeStatement": {
+        "navLabel": "Income Statement",
+        "subtitle": "Profit & Loss statement and margins",
+        "title": "Income Statement"
+      },
+      "balanceSheet": {
+        "navLabel": "Balance Sheet",
+        "subtitle": "Statement of financial position",
+        "title": "Balance Sheet"
       }
     },
     "sections": {
-      "accounting": "Accounting",
+      "accounting": "Finance",
       "administration": "Administration",
       "catalog": "Catalog",
       "general": "General",
@@ -972,7 +1444,15 @@
       "operations": "Operations",
       "printing": "Printing",
       "reports": "Reports",
-      "delivery": "Delivery"
+      "delivery": "Delivery",
+      "settings": "Settings"
+    },
+    "sidebar": {
+      "ariaLabel": "Main navigation",
+      "collapse": "Collapse sidebar",
+      "collapseSection": "Collapse section",
+      "expand": "Expand sidebar",
+      "expandSection": "Expand section"
     },
     "topbar": {
       "apiChecking": "Checking API",
@@ -984,11 +1464,42 @@
   },
   "pos": {
     "addNote": "Add Note",
+    "addItemNote": "Add Item Note",
+    "editItemNote": "Edit Item Note",
+    "noteShort": "Note",
+    "lineNoteHelp": "This note is saved with the item and shown to the kitchen.",
+    "orderNotesHelp": "This note applies to the whole order.",
+    "customerMatches": "Customer matches ({{count}})",
+    "noMatchingCustomers": "No customers match the search.",
+    "phonePickup": {
+      "pendingNotice": "The order will be saved in pending orders until the customer arrives.",
+      "customerName": "Customer Name",
+      "customerNamePlaceholder": "Enter the customer name",
+      "customerPhone": "Customer Phone"
+    },
+    "printFailure": {
+      "title": "Printing Could Not Complete",
+      "kitchen": "The kitchen order could not be sent.",
+      "receipt": "The customer receipt could not be sent.",
+      "retry": "Retry",
+      "openJobs": "Open Print Jobs"
+    },
+    "activity": {
+      "loadFailed": "Unable to display data",
+      "loadingHint": "Refreshing data, please wait."
+    },
+    "allBranches": "All Branches",
     "apiBaseUrl": "API Base URL",
+    "branchNumber": "Branch #{{id}}",
+    "connectionChecking": "Checking connection",
     "closeSession": "Close Session",
+    "closeSessionConfirmTitle": "Confirm Shift Closure",
+    "closeSessionConfirmMessage": "Review the shift summary. Confirming closes it and prevents further operations.",
     "closeSessionTitle": "Close Session",
     "closingCash": "Closing Cash",
     "closingNotes": "Closing Notes",
+    "cashInHint": "Record cash that was physically added to the drawer.",
+    "cashOutHint": "Record cash removed from the drawer and its reason.",
     "delivery": {
       "title": "Delivery Information",
       "personName": "Receiver/Courier Name",
@@ -1005,11 +1516,24 @@
       "newCourierTitle": "Add Courier",
       "newCourierConfirm": "Do you want to save courier \"{{name}}\" permanently or use it once?",
       "useOnce": "Use Once",
-      "savePermanently": "Save Permanently"
+      "savePermanently": "Save Permanently",
+      "customerName": "Customer Name",
+      "customerNamePlaceholder": "Enter customer name",
+      "customerPhone": "Customer Phone"
     },
     "closingNotesPlaceholder": "Enter closing notes",
+    "sessionCloseHint": "Enter the actual cash in the drawer before ending the session.",
+    "sessionCloseSummary": "Session Close Summary",
+    "sessionCloseSummaryHint": "The session is closed and the cash reconciliation is recorded.",
+    "sessionStartHint": "Enter the actual starting drawer balance to begin sales on this station.",
+    "sessionStartSafety": "Opening time, user, and starting balance will be recorded.",
     "customerSelection": "Select Customer",
     "customerSearchPlaceholder": "Search by name or phone...",
+    "availableToReturn": "Available to return",
+    "openingCashHint": "Leave this at zero when the drawer starts without a balance.",
+    "sessionSales": "Shift Sales",
+    "returnQuantity": "Return Quantity",
+    "retryPendingSync": "Retry syncing {{count}} orders",
     "payments": {
       "cash": "Cash",
       "card": "Card",
@@ -1036,8 +1560,12 @@
     "loading": "Loading POS...",
     "loadingProducts": "Loading Products",
     "noProducts": "No Products",
+    "noProductsAvailable": "No products are available for sale",
+    "noProductsAvailableHint": "Add a new product or activate an existing one to show it here.",
     "noProductsMatch": "No products match",
+    "noProductsMatchHint": "Try a different name or code.",
     "noProductsInCategory": "No products in this category",
+    "noProductsInCategoryHint": "Choose another category or show all products.",
     "noSession": "No Session",
     "openingCash": "Opening Cash",
     "orderNotes": "Order Notes",
@@ -1047,7 +1575,12 @@
     "orderSummary": "Order #{{orderNumber}}",
     "processReturn": "Process Return",
     "productSearchLabel": "Product Search",
+    "productCategories": "Product categories",
+    "allProducts": "All products",
+    "productsVisible": "Showing {{shown}} of {{total}}",
+    "loadingMore": "Loading more products...",
     "productSearchPlaceholder": "Search by name or code...",
+    "reorderStatus": "Move {{product}} before {{target}}",
     "refundTotal": "Refund Total: {{total}}",
     "remove": "Remove",
     "returnQtyPlaceholder": "Max {{max}}",
@@ -1057,13 +1590,28 @@
     "saveSettings": "Save Settings",
     "searchMinHint": "Type at least 2 characters to search.",
     "selectItems": "Select Items",
+    "selectItemsHint": "Select a product to add it to the order.",
     "sessionLabel": "Session {{id}}",
+    "sessionShort": "Session",
     "soldReturned": "{{sold}} Sold - {{returned}} Returned",
     "startSession": "Start Session",
     "stationSettings": "Station Settings",
     "submitOrder": "Submit Order",
     "lineNote": "Line Note",
     "lineNotePlaceholder": "Add note...",
+    "managerApproval": "Manager Approval",
+    "managerApprovalHint": "This sensitive operation requires verification by an authorized manager.",
+    "discountApproval": "Discount Approval",
+    "printPrompt": {
+      "title": "Print order",
+      "subtitle": "Order {{orderNumber}} was saved successfully",
+      "question": "Print the customer receipt and kitchen order?",
+      "routingHint": "Choosing yes prints the customer receipt and routes kitchen items automatically to their department printers.",
+      "yes": "Yes, print",
+      "no": "No receipt",
+      "kitchenAutoNote": "The kitchen order will be sent automatically using station routes.",
+      "kitchenOffNote": "Automatic kitchen printing is off; you can send it manually."
+    },
     "subtitle": "Point of Sale",
     "tableTicket": "Table Ticket",
     "title": "POS",
@@ -1096,6 +1644,7 @@
     "managerUsername": "Manager Username",
     "managerUsernamePlaceholder": "Enter manager username if required",
     "managerPassword": "Manager Password",
+    "managerPasswordPlaceholder": "Enter the manager password",
     "noOpenSessions": "No open sessions currently",
     "user": "User",
     "branch": "Branch",
@@ -1105,13 +1654,15 @@
     "toolbar": {
       "save": "Save Order",
       "saveDelivery": "Save as Pending Delivery",
+      "savePhonePickup": "Save Phone Order as Pending",
       "print": "Print Receipt",
-      "sendKitchen": "Send to Kitchen",
+      "sendKitchen": "Print to Kitchen",
       "reprintReceipt": "Reprint Receipt",
       "reprintKOT": "Reprint KOT",
       "sales": "Sales",
       "returns": "Returns",
       "pendingDelivery": "Pending Orders",
+      "addons": "Priced Add-ons",
       "cashIn": "Cash In",
       "cashOut": "Cash Out"
     },
@@ -1122,7 +1673,8 @@
       "label": "Order Type",
       "DINE_IN": "Dine In",
       "TAKEAWAY": "Takeaway",
-      "DELIVERY": "Delivery"
+      "DELIVERY": "Delivery",
+      "PHONE_PICKUP": "Phone Pickup"
     },
     "paymentMode": {
       "label": "Payment Mode",
@@ -1131,51 +1683,115 @@
     },
     "pendingOrders": {
       "title": "Pending Orders",
+      "subtitle": "Delivery and phone pickup orders that have not been collected yet.",
       "empty": "No pending orders",
+      "emptyHint": "Pay-on-collection orders will appear here as soon as they are saved.",
+      "loadFailed": "Unable to load pending orders.",
       "collectBtn": "Collect",
-      "collectTitle": "Collect Delivery Order",
+      "collectTitle": "Collect Pending Order",
+      "collectSubtitle": "Review the order and choose the payment method actually received.",
+      "backToList": "Back to Orders",
       "confirmCollect": "Confirm Collection",
       "collectAmount": "Collected Amount",
       "collectSuccess": "Order collected successfully ✓",
       "collectFailed": "Failed to collect order",
       "orderTotal": "Order Total",
       "deliveryPerson": "Delivery Person",
-      "itemsCount": "{{count}} items"
+      "paymentHint": "Choose the method used to receive payment so reports remain accurate.",
+      "itemsCount": "{{count}} items",
+      "viewOrder": "View Order"
     },
     "salesDrawer": {
       "title": "Session Sales",
+      "subtitle": "Recent orders from the current drawer session with status and totals.",
       "empty": "No sales yet",
+      "emptyHint": "The first saved order will appear here immediately.",
       "orderNumber": "Order Number",
       "total": "Total",
       "status": "Status",
       "type": "Type",
       "date": "Date",
       "actions": "Actions",
-      "returnBtn": "Return"
+      "discounted": "Discount",
+      "returnBtn": "Return",
+      "viewOrder": "View Order"
+    },
+    "orderDetails": {
+      "title": "Order Details",
+      "subtitle": "The saved order contents exactly as recorded at the POS.",
+      "backToList": "Back to List",
+      "loading": "Loading order details...",
+      "loadingHint": "Retrieving saved items, notes, and amounts.",
+      "loadFailed": "Unable to load order details.",
+      "summary": "Order summary",
+      "createdAt": "Date and Time",
+      "type": "Order Type",
+      "status": "Order Status",
+      "paymentStatus": "Payment Status",
+      "paymentMethod": "Payment Method",
+      "table": "Table",
+      "customer": "Customer",
+      "phone": "Phone Number",
+      "deliveryAddress": "Delivery Address",
+      "items": "Order Items",
+      "itemsCount": "{{count}} items",
+      "noItems": "No items are recorded for this order.",
+      "addons": "Add-ons",
+      "itemNote": "Item Note",
+      "returnedQuantity": "Returned quantity: {{quantity}}",
+      "orderNotes": "Order Notes",
+      "totals": "Order Totals",
+      "subtotal": "Subtotal before discount",
+      "discount": "Discount",
+      "tax": "Tax",
+      "service": "Service Charge",
+      "tips": "Tips",
+      "total": "Final Total"
     },
     "returnsDrawer": {
       "title": "Returns",
       "empty": "No returns",
+      "emptyHint": "No returns were recorded in the current drawer session.",
+      "historyTab": "Return History",
+      "newTab": "New Return",
+      "historySubtitle": "A clear record of every refund in the current session.",
+      "createSubtitle": "Find the order, select quantities, and enter the return reason.",
+      "orderRequired": "Enter an order number first.",
+      "searchHint": "You can also start a return directly from Session Sales.",
+      "searchTitle": "No order selected",
+      "searchEmptyHint": "Enter the order number above to show items available for return.",
+      "selectedOrder": "Selected Order",
+      "allQuantity": "All",
+      "selectedItems": "{{count}} selected",
       "orderNumber": "Original Order Number",
       "refund": "Refund Amount",
       "reason": "Reason",
       "cashier": "Cashier",
-      "date": "Date"
+      "date": "Date",
+      "confirmTitle": "Confirm Return",
+      "confirmMessage": "Review the refund details before proceeding. This action cannot be undone from this screen."
     },
     "quantity": {
       "increase": "Increase",
       "decrease": "Decrease"
     },
     "status": {
+      "failedJobs": "Failed sync jobs: {{count}}",
+      "workstation": "Workstation: {{id}}",
+      "sessionSales": "Session Sales",
+      "sessionReturns": "Session Returns",
+      "expectedCash": "Expected Cash",
       "COMPLETED": "Completed",
       "VOID": "Void",
       "RETURNED": "Returned",
       "PENDING_DELIVERY": "Pending Delivery",
       "PAID": "Paid",
-      "UNPAID": "Unpaid"
+      "UNPAID": "Unpaid",
+      "REFUNDED": "Refunded"
     },
     "lastOrder": "Last order: {{orderNumber}} — {{total}}",
     "orderSaved": "Order saved successfully ✓",
+    "reorderProduct": "Drag here to reorder {{name}}",
     "type": {
       "combo": "Combo",
       "recipe": "Recipe"
@@ -1186,7 +1802,7 @@
     "actions": {
       "manageCategories": "Manage Categories",
       "manageUnits": "Manage Units",
-      "newProduct": "New Product"
+      "newProduct": "Add product"
     },
     "categories": {
       "actions": {
@@ -1196,6 +1812,7 @@
       "empty": "No Categories",
       "existingTitle": "Existing",
       "fields": {
+        "color": "Category Color",
         "description": "Description",
         "name": "Name"
       },
@@ -1204,17 +1821,20 @@
       "title": "Categories"
     },
     "empty": {
-      "description": "Description",
-      "title": "Empty"
+      "description": "Add the first product to make it available in the catalog and POS.",
+      "filteredDescription": "Change your search or clear the filters to show other products.",
+      "filteredTitle": "No matching products",
+      "title": "No active products yet"
     },
     "filters": {
       "allCategories": "All Categories",
-      "category": "Category"
+      "category": "Category",
+      "clear": "Clear filters"
     },
     "form": {
       "actions": {
         "archive": "Archive",
-        "create": "Create"
+        "create": "Save product"
       },
       "archiveConfirm": "Archive Confirm",
       "audit": {
@@ -1231,35 +1851,67 @@
         "name": "Name",
         "price": "Price",
         "sku": "SKU",
+        "skuAuto": "Automatic SKU",
         "type": "Type",
-        "unit": "Unit"
+        "unit": "Unit",
+        "image": "Product Image"
+      },
+      "errors": {
+        "saveFirst": "Save the product before uploading an image."
       },
       "loadingEdit": "Loading Edit",
       "loadingNew": "Loading New",
       "readOnlyNotice": "Read Only Notice",
       "recipeHint": "Recipe is only available for finished goods. Change product type to add ingredients.",
+      "skuGeneratedValue": "Generated after saving",
+      "skuGeneratedHint": "The system creates a unique code such as PRD-000123; you do not need to enter one.",
+      "statusHint": "Active products are available in the point of sale.",
+      "posVisibilityHint": "After saving, an active product appears under All Products in the POS and under its selected category.",
+      "placeholders": {
+        "name": "Example: Chicken shawarma meal",
+        "description": "Ingredients or a short description for staff..."
+      },
+      "image": {
+        "previewAlt": "Product image",
+        "replace": "Replace",
+        "remove": "Remove",
+        "dropzone": "Click or drag the product image here",
+        "hint": "JPG, PNG, or WebP up to 2MB",
+        "uploading": "Uploading image...",
+        "invalidType": "Select a valid image file.",
+        "fileTooLarge": "The image exceeds the allowed size ({{maxSizeMB}}MB).",
+        "saveFirstHint": "Save the product first, then add its image from the edit page."
+      },
       "recipeUnavailable": "Recipe Unavailable",
       "sections": {
         "audit": "Audit",
         "basics": "Basics",
-        "basicsSubtitle": "Basics",
+        "basicsSubtitle": "Name, type, and category used by staff to find the product.",
         "inventoryPricing": "Inventory Pricing",
-        "inventoryPricingSubtitle": "Inventory Pricing",
-        "recipe": "Recipe"
+        "inventoryPricingSubtitle": "Selling price, measurement unit, and low-stock threshold.",
+        "recipe": "Recipe",
+        "notePresets": "Quick Product Notes",
+        "notePresetsSubtitle": "Add quick options like: Without molasses, No chili, Extra molasses... They will appear as buttons in POS when adding a note for this product."
       },
       "selectUnit": "Select Unit",
-      "subtitleEdit": "Subtitle Edit",
-      "subtitleNew": "Subtitle New",
-      "titleEdit": "Edit Title",
-      "titleNew": "New Title",
+      "subtitleEdit": "Update product details, image, and recipe while keeping its code.",
+      "subtitleNew": "Enter the essentials; the system generates a unique SKU automatically.",
+      "titleEdit": "Edit product",
+      "titleNew": "Add product",
       "types": {
         "finishedGood": "Finished Good",
         "rawMaterial": "Raw Material",
         "service": "Service"
       },
-      "uncategorized": "Uncategorized"
+      "uncategorized": "Uncategorized",
+      "notePresets": {
+        "placeholder": "e.g. Without molasses, Extra spicy...",
+        "empty": "No quick notes. Add options like: Without molasses, No chili, With molasses...",
+        "hint": "These options will appear as quick buttons in POS when adding a note. Max 20."
+      }
     },
     "loading": "Loading Products...",
+    "name": "Product Name",
     "recipe": {
       "actions": {
         "addIngredient": "Add Ingredient"
@@ -1277,7 +1929,7 @@
       "createIngredient": "Create Raw Material",
       "noIngredients": "No raw materials. Create one to build recipes."
     },
-    "searchPlaceholder": "Enter Search",
+    "searchPlaceholder": "Search by product name or SKU",
     "summary": {
       "pageHint": "Page",
       "results": "Results",
@@ -1322,7 +1974,79 @@
       "title": "Units"
     }
   },
+  "posLayout": {
+    "pageTitle": "POS Layout Templates",
+    "createTemplate": "Create Template",
+    "noTemplates": "No templates yet. Create the first template to get started.",
+    "system": "System",
+    "edit": "Edit",
+    "clone": "Clone",
+    "saved": "Layout saved.",
+    "resetDone": "Layout reset.",
+    "editing": "Editing: {{name}}",
+    "showGrid": "Show grid",
+    "reset": "Reset",
+    "required": "Required",
+    "removeWidget": "Remove widget",
+    "paletteTitle": "Available Widgets",
+    "noAvailableWidgets": "No available widgets",
+    "stationTitle": "Station Layout Settings",
+    "stationId": "Station ID",
+    "selectTemplate": "Select Template",
+    "noTemplate": "No template",
+    "currentAssignment": "Current assignment:",
+    "customLayout": "Custom layout",
+    "assign": "Assign",
+    "resetStation": "Reset",
+    "confirmResetTitle": "Reset Layout",
+    "confirmResetMessage": "The current layout will be replaced with the default settings. Continue?",
+    "confirmDeleteTitle": "Delete POS Template",
+    "confirmDeleteMessage": "The selected template will be deleted and unavailable to stations. Continue?",
+    "confirmStationResetTitle": "Reset Station Layout",
+    "confirmStationResetMessage": "The current layout assignment will be removed from this station. Continue?",
+    "widgets": {
+      "productGrid": "Product grid",
+      "categoryBar": "Category bar",
+      "searchBox": "Search box",
+      "cartPanel": "Order cart",
+      "quickActions": "Quick actions",
+      "tableSelector": "Table selector",
+      "deliveryPanel": "Delivery details",
+      "customerSelector": "Customer selector",
+      "discountCouponPanel": "Discounts and coupons",
+      "orderNotes": "Order notes",
+      "lastOrderPanel": "Last order",
+      "pendingDeliveryPanel": "Pending deliveries",
+      "kitchenPrintActions": "Kitchen printing",
+      "sessionSummary": "Session summary"
+    }
+  },
   "reports": {
+    "waste": {
+      "title": "Waste and Spoilage Report",
+      "subtitle": "Analyze waste quantities and cost by reason, branch, and period",
+      "resultsTitle": "Waste by Reason",
+      "empty": "No waste activity was found for the selected period.",
+      "summary": {
+        "title": "Waste Summary",
+        "totalCost": "Total Waste Cost",
+        "events": "Events",
+        "reasons": "Reasons"
+      },
+      "table": {
+        "reason": "Waste Reason",
+        "events": "Events",
+        "quantity": "Quantity",
+        "cost": "Cost"
+      },
+      "reasons": {
+        "EXPIRED": "Expired",
+        "DAMAGED": "Damaged",
+        "KITCHEN_WASTE": "Kitchen Waste",
+        "STAFF_MEAL": "Staff Meals",
+        "OTHER": "Other"
+      }
+    },
     "dashboard": {
       "actions": {
         "viewInventory": "View Inventory",
@@ -1339,8 +2063,21 @@
         "lowStock": "{{count}} low stock items",
         "lowStockFallback": "Low Stock Default",
         "lowStockItem": "{{name}} below min ({{current}}/{{min}})",
+        "lowStockItemShort": "Available: {{current}} (minimum: {{min}})",
         "noCritical": "No Critical",
         "title": "Alerts"
+      },
+      "attention": {
+        "title": "Needs your attention today",
+        "clear": "No important exceptions today",
+        "returns": "Returns",
+        "voids": "Voided orders",
+        "highDiscounts": "High discounts",
+        "cashVariance": "Cash variances",
+        "negativeStock": "Negative-stock products",
+        "waste": "Waste and spoilage",
+        "failedPrinting": "Failed print jobs",
+        "pendingSync": "Orders awaiting sync"
       },
       "dailySales": "Daily Sales",
       "kpiBadges": {
@@ -1352,7 +2089,9 @@
         "perOrder": "Per Order",
         "tickets": "Tickets",
         "today": "Today",
-        "week": "Week"
+        "week": "Week",
+        "healthy": "Healthy",
+        "critical": "Critical"
       },
       "kpiHints": {
         "avgOrder": "Avg Order",
@@ -1360,7 +2099,8 @@
         "itemsBelowMin": "Items Below Min",
         "marginRate": "Margin rate: {{value}}%",
         "openSessionsCash": "Open Sessions Cash",
-        "postedRevenue": "Posted Revenue"
+        "postedRevenue": "Posted Revenue",
+        "itemsNeedingRestock": "Items needing restock"
       },
       "kpis": {
         "avgTicket": "Avg Ticket",
@@ -1387,41 +2127,45 @@
       },
       "cards": {
         "inventory": {
-          "description": "Description",
+          "description": "Inventory movements, inbound and outbound quantities, and net balance",
           "title": "Inventory"
         },
         "margins": {
-          "description": "Description",
+          "description": "Revenue, cost, and gross margin by item or category",
           "title": "Margins"
         },
         "sales": {
-          "description": "Description",
+          "description": "Net sales and returns by item, category, and payment method",
           "title": "Sales"
         },
         "sessionsZ": {
-          "description": "Description",
+          "description": "Session receipts, returns, cash movements, and drawer differences",
           "title": "Session Z Report"
         },
         "trialBalance": {
-          "description": "Description",
+          "description": "Debit and credit balances for every account in the selected period",
           "title": "Trial Balance"
+        },
+        "waste": {
+          "description": "Analyze waste and spoilage quantities and cost by reason",
+          "title": "Waste and Spoilage"
         }
       },
       "libraryTitle": "Library",
       "noAccessDescription": "No Access",
       "noAccessTitle": "No Access",
       "overviewTitle": "Overview",
-      "subtitle": "Hub",
+      "subtitle": "Connected operational and financial reports for decision-making",
       "summary": {
         "accessEnabled": "Access Enabled",
-        "accessHint": "Access",
+        "accessHint": "Based on user permissions",
         "accessLabel": "Access",
         "accessRestricted": "Access Restricted",
-        "availableHint": "Available",
-        "availableLabel": "Available",
-        "tipHint": "Tip",
+        "availableHint": "Reports ready to use",
+        "availableLabel": "Available Reports",
+        "tipHint": "Detailed data can be exported to CSV",
         "tipLabel": "Tip",
-        "tipValue": "Tip"
+        "tipValue": "Choose a period and branch"
       },
       "title": "Hub"
     },
@@ -1525,6 +2269,8 @@
       "title": "Ledger"
     },
     "margins": {
+      "costReadinessWarning": "Food-cost reporting needs recipe or cost setup for {{count}} sold items, so inaccurate cost and margin figures are hidden.",
+      "setupRecipes": "Complete product costs and recipes to show an accurate margin.",
       "emptyDescription": "No margins data yet.",
       "emptyTitle": "No Margins",
       "groupBy": {
@@ -1581,6 +2327,10 @@
         "payment": "Payment"
       },
       "loading": "Loading Sales...",
+      "transactionTypes": {
+        "sale": "Sale",
+        "refund": "Return"
+      },
       "results": {
         "title": "Sales"
       },
@@ -1614,7 +2364,8 @@
         "qty": "Qty",
         "quantity": "Quantity",
         "revenue": "Revenue",
-        "total": "Total"
+        "total": "Total",
+        "transactionType": "Activity Type"
       },
       "title": "Sales",
       "transactions": {
@@ -1735,25 +2486,41 @@
         "type": "Type"
       },
       "title": "Trial Balance"
+    },
+    "balanceSheet": {
+      "title": "Balance Sheet",
+      "subtitle": "Assets, liabilities, equity, and financial balance",
+      "asOfDate": "As of date"
+    },
+    "incomeStatement": {
+      "title": "Income Statement",
+      "subtitle": "Revenues, COGS, operating expenses, and net profit margins"
     }
   },
   "settings": {
     "descriptions": {
+      "accentColor": "Applies the brand color immediately to buttons and interactive elements.",
       "allocationRules": "Allocation Rules",
+      "borderRadius": "Controls card and field corner rounding from 0 to 24 pixels.",
       "coaMapping": "COA Mapping",
       "costCenters": "Cost Centers",
       "costClassification": "Cost Classification",
       "discountRules": "Discount Rules",
       "fiscalPeriods": "Fiscal Periods",
       "inventoryCosting": "Inventory Costing",
+      "negativeStock": "Control whether sales may continue after available inventory is exhausted.",
+      "negativeStockPosBehavior": "When enabled, sales may create a negative balance. POS cards use a red halo for negative stock and a green halo for non-negative stock.",
       "posOps": "POS Ops",
       "postingPolicies": "Posting Policies",
       "printingDefaults": "Printing Defaults",
+      "printingAuto": "Control what prints automatically after an order is saved.",
+      "printingBusiness": "Business details shown on the receipt when available.",
       "printingShortcuts": "Printing Shortcuts",
       "returnsPolicy": "Returns Policy",
       "theme": "Theme",
       "thresholds": "Thresholds",
-      "unitRules": "Unit Rules"
+      "unitRules": "Unit Rules",
+      "valuationMethod": "The system uses weighted average cost (WAC) so valuation remains consistent with inventory movements."
     },
     "deviceConfig": {
       "apiBaseUrl": "API Base URL",
@@ -1811,6 +2578,12 @@
       "postingPolicyHint": "Posting Policy",
       "quantityPrecision": "Quantity Precision",
       "receiptTemplate": "Receipt Template",
+      "receiptAfterSale": "Print customer receipt after sale",
+      "kitchenPrintMode": "Kitchen Print Mode",
+      "businessName": "Business Name on Receipt",
+      "receiptPhone": "Receipt Phone",
+      "receiptAddress": "Receipt Address",
+      "receiptFooter": "Receipt Footer Text",
       "returnReasonRequired": "Return Reason Required",
       "returnWindow": "Return Window",
       "revenue": "Revenue",
@@ -1842,14 +2615,22 @@
       "sales": "Sales",
       "stepDown": "Step Down",
       "strict": "Strict",
+      "system": "Follow System",
       "units": "Units",
       "wac": "WAC",
       "yearly": "Yearly"
     },
+    "printModes": {
+      "none": "Do not print",
+      "ask": "Ask after saving",
+      "auto": "Print automatically"
+    },
     "printing": {
       "jobs": {
         "actions": {
+          "history": "History",
           "processQueue": "Process Queue",
+          "reprint": "Reprint",
           "retry": "Retry"
         },
         "empty": "No print jobs",
@@ -1866,7 +2647,14 @@
           "locked": "Locked",
           "pending": "Pending",
           "printing": "Printing",
-          "success": "Success"
+          "success": "Success",
+          "successSent": "Sent to Windows"
+        },
+        "confirmReprint": "A new print attempt will be created for this job. Continue?",
+        "printingHint": "The job was sent to Windows and awaits confirmation; check the paper before reprinting.",
+        "history": {
+          "title": "Job Attempt History",
+          "empty": "No attempts have been recorded yet."
         },
         "subtitle": "Jobs",
         "summary": {
@@ -1908,8 +2696,8 @@
         },
         "loading": "Loading printers...",
         "modal": {
-          "addTitle": "Add",
-          "editTitle": "Edit"
+          "addTitle": "Add printer",
+          "editTitle": "Edit printer"
         },
         "subtitle": "Printers",
         "summary": {
@@ -1929,7 +2717,8 @@
           "bar": "Bar",
           "cashier": "Cashier",
           "kitchen": "Kitchen",
-          "label": "Label"
+          "label": "Label",
+          "handover": "Handover"
         },
         "title": "Printers",
         "types": {
@@ -1969,8 +2758,8 @@
         },
         "loading": "Loading routes...",
         "modal": {
-          "addTitle": "Add",
-          "editTitle": "Edit"
+          "addTitle": "New print route",
+          "editTitle": "Edit print route"
         },
         "reports": {
           "zReport": "Z Report"
@@ -2025,12 +2814,19 @@
         },
         "loading": "Loading templates...",
         "modal": {
-          "addTitle": "Add",
-          "editTitle": "Edit"
+          "addTitle": "New print template",
+          "editTitle": "Edit print template"
+        },
+        "placeholders": {
+          "title": "Available fields — select a field to insert it at the cursor"
+        },
+        "preset": {
+          "button": "Restore suggested Arabic template",
+          "confirm": "This will replace the current template content. Continue?"
         },
         "preview": {
           "empty": "No preview data",
-          "title": "Preview"
+          "title": "Print preview"
         },
         "subtitle": "Templates",
         "summary": {
@@ -2062,14 +2858,62 @@
       "discountRules": "Discount Rules",
       "fiscalPeriods": "Fiscal Periods",
       "inventoryCosting": "Inventory Costing",
+      "negativeStock": "Negative Stock",
       "posOps": "POS Ops",
       "postingPolicies": "Posting Policies",
       "printingDefaults": "Printing Defaults",
+      "printingAuto": "Automatic Printing",
+      "printingBusiness": "Receipt Business Details",
       "printingShortcuts": "Printing Shortcuts",
       "returnsPolicy": "Returns Policy",
       "theme": "Theme",
       "thresholds": "Thresholds",
       "unitRules": "Unit Rules"
+    },
+    "navigation": {
+      "appearanceDescription": "Set the default size and behavior while keeping each user's collapse choice on their device.",
+      "appearanceTitle": "Menu appearance and behavior",
+      "autoExpandActive": "Expand the active group",
+      "autoExpandActiveHint": "Keeps the current page group open even when it was collapsed.",
+      "collapseSection": "Collapse section",
+      "collapseSidebar": "Collapse sidebar",
+      "collapsed": "Collapsed",
+      "collapsedHint": "Icons only and more workspace",
+      "comfortable": "Comfortable",
+      "compact": "Compact",
+      "density": "Navigation density",
+      "description": "Keep work focused by showing only the sections you need without bypassing user permissions.",
+      "expanded": "Expanded",
+      "expandedHint": "Labels and icons are always visible",
+      "expandSection": "Expand section",
+      "expandSidebar": "Expand sidebar",
+      "eyebrow": "A configurable workspace",
+      "itemCount": "{{count}} pages",
+      "mainNavigation": "Main navigation",
+      "noResults": "No pages match your search.",
+      "previewHint": "Live approximate preview. The real menu updates after saving.",
+      "protectedItem": "Protected navigation management entry",
+      "protectedSection": "This group contains the protected Settings page; you can hide its other entries individually.",
+      "restoreDefaults": "Restore defaults",
+      "searchPlaceholder": "Search for a page or section...",
+      "searchMenu": "Search menu...",
+      "searchPreview": "Quick search...",
+      "showQuickPos": "Quick POS button",
+      "showQuickPosHint": "Shows a prominent POS launch action for users with sales access.",
+      "showSearch": "Menu search",
+      "showSearchHint": "Makes large navigation sets easier to use.",
+      "showSectionTitles": "Section headings",
+      "showSectionTitlesHint": "Shows section names and their collapse controls.",
+      "showUserCard": "User card",
+      "showUserCardHint": "Shows the user, role, and sign-out action at the bottom.",
+      "startCollapsed": "Start this group collapsed for a new user",
+      "title": "Design the menu around your restaurant",
+      "toggleItem": "Toggle {{item}} visibility",
+      "toggleSection": "Toggle {{section}} visibility",
+      "visibilityDescription": "Hiding simplifies the interface but never grants access; every page remains permission protected.",
+      "visibilityTitle": "Visible sections and pages",
+      "visibleOf": "visible pages out of {{total}}",
+      "workspaceLabel": "Restaurant management"
     },
     "shortcuts": {
       "jobs": "Jobs",
@@ -2077,16 +2921,117 @@
       "routes": "Routes",
       "templates": "Templates"
     },
+    "updates": {
+      "eyebrow": "Secure Windows application updates",
+      "title": "Application updates",
+      "description": "DMS checks only the trusted update channel and never downloads or installs a release automatically.",
+      "currentVersion": "Current version",
+      "availableVersion": "Available version",
+      "channel": "Channel",
+      "channels": {
+        "stable": "Stable",
+        "beta": "Beta"
+      },
+      "status": {
+        "DISABLED": "Safely disabled",
+        "IDLE": "Ready to check",
+        "CHECKING": "Checking",
+        "UP_TO_DATE": "Up to date",
+        "AVAILABLE": "Update available",
+        "DOWNLOADING": "Downloading",
+        "DOWNLOADED": "Ready to install",
+        "INSTALLING": "Installing",
+        "BLOCKED": "Deferred to protect active work",
+        "ERROR": "Update failed"
+      },
+      "messages": {
+        "READY": "The update service is configured and ready for a manual check.",
+        "NOT_WINDOWS": "Automatic updates are available only in the Windows build.",
+        "DEVELOPMENT_BUILD": "Update checks are disabled in development builds.",
+        "DISABLED_BY_POLICY": "Automatic updates are disabled by default until an administrator configures a trusted channel.",
+        "INVALID_FEED_URL": "The update channel address is invalid or does not use HTTPS.",
+        "PUBLISHER_NOT_VERIFIED": "The trusted Windows publisher is not embedded in this package, so DMS will not accept an unsigned update.",
+        "SERVICE_NOT_READY": "The update service is not ready yet.",
+        "UPDATE_AVAILABLE": "A newer release is available. Review the version before downloading it manually.",
+        "UP_TO_DATE": "This device is running the latest version available on the selected channel.",
+        "UPDATE_DOWNLOADING": "The package is being downloaded and verified.",
+        "UPDATE_READY_TO_INSTALL": "Download and verification are complete. Installation can begin after active work is closed.",
+        "UPDATE_DEFERRED_ACTIVE_WORK": "Installation was deferred because a POS session, kitchen ticket, print job, or stocktake is active.",
+        "UPDATE_INSTALLING": "A backup was created and the application will restart to install the update.",
+        "UPDATE_SIGNATURE_INVALID": "The update was rejected because the publisher signature is invalid.",
+        "UPDATE_INTEGRITY_FAILED": "The update was rejected because its integrity check failed.",
+        "UPDATE_NETWORK_ERROR": "The secure update server could not be reached.",
+        "UPDATE_CHECK_FAILED": "The update check could not be completed.",
+        "UPDATE_BACKUP_FAILED": "Installation did not start because the backup could not be created.",
+        "UNKNOWN": "The update state is unknown. Check again or contact the system administrator."
+      },
+      "securityHint": "DMS accepts only an HTTPS channel and a Windows publisher matching the installed package. It blocks installation during active operations and creates a backup first.",
+      "check": "Check for updates",
+      "download": "Download update",
+      "downloadProgress": "Update download progress",
+      "installTitle": "Install DMS update",
+      "installConfirm": "DMS will check POS, printing, kitchen, and stocktake activity, then create a backup and restart only when installation is safe. Continue?",
+      "installAndRestart": "Install and restart",
+      "actionFailed": "The update action could not be completed.",
+      "diagnostics": {
+        "title": "Privacy-preserving local diagnostics",
+        "description": "Create a scrubbed technical file covering application, network, printing, and database health without customer names, orders, passwords, or raw logs.",
+        "cloudDisabled": "Cloud crash reporting is disabled by default.",
+        "privacyLink": "Diagnostics privacy policy",
+        "privacyTitle": "Diagnostics data privacy",
+        "privacyCollected": "The local file contains only the application version, runtime mode, server and printing connection state, and the database integrity check result.",
+        "privacyExcluded": "It excludes customer and employee names, orders and invoices, phone numbers and addresses, passwords and tokens, file paths, the database, and raw logs.",
+        "privacyCloud": "No data is sent over the internet. Cloud telemetry is neither installed nor enabled in this release and may only be enabled later with explicit consent and a published policy.",
+        "export": "Export diagnostics",
+        "exported": "Diagnostics saved as {{fileName}}",
+        "failed": "The diagnostics file could not be created."
+      }
+    },
+    "runtime": {
+      "eyebrow": "Device runtime setup",
+      "title": "Run standalone or on the restaurant network",
+      "description": "Choose where the database lives and how this computer connects to the restaurant stations.",
+      "current": "Current mode",
+      "singleMode": "Single PC",
+      "hostMode": "Network — Main HOST",
+      "clientMode": "Network — CLIENT workstation",
+      "networkMode": "Restaurant network",
+      "singleDescription": "The application, database, and printers run only on this computer.",
+      "networkDescription": "Use this computer as the restaurant Host or connect it to the Host as a workstation.",
+      "active": "Active mode",
+      "useSingle": "Switch to Single PC",
+      "setupNetwork": "Set up network mode",
+      "safetyTitle": "Data protection during switching",
+      "safetyDescription": "DMS creates a backup before converting a Host and does not delete restaurant data, templates, or printer settings.",
+      "networkConfirmTitle": "Switch to network mode",
+      "networkConfirmMessage": "The app will restart and show the Main HOST or CLIENT workstation selector. Local data remains preserved.",
+      "singleConfirmTitle": "Switch to Single PC",
+      "hostToSingleWarning": "A backup will be created, the Host service and its firewall rule will be stopped, then the same restaurant database will run only on this computer. Other stations will disconnect.",
+      "clientToSingleWarning": "Restaurant data on the Host will not be copied to this computer. After restart, this device will use its existing local database or create a new one if none exists.",
+      "continueRestart": "Continue to selector",
+      "switchAndRestart": "Switch and restart",
+      "changeFailed": "Could not change the device runtime mode.",
+      "desktopOnly": "Runtime mode can only be changed from the installed DMS Windows application.",
+      "permissionRequired": "LAN device management permission is required to change this setting.",
+      "pairingNeedsNetwork": "Pairing requires active network",
+      "pairingExpired": "Pairing code expired",
+      "pairingRemaining": "Time remaining",
+      "pairingHint": "Enter pairing code"
+    },
     "subtitle": "Settings",
     "tabs": {
       "accounting": "Accounting",
       "costing": "Costing",
       "inventory": "Inventory",
+      "navigation": "Sidebar",
       "pos": "POS",
       "printing": "Printing",
-      "theme": "Theme"
+      "runtime": "Device Runtime",
+      "theme": "Theme",
+      "updates": "Updates"
     },
     "title": "Settings",
+    "reviewOnboarding": "Review restaurant setup",
     "users": {
       "addUser": "Add User",
       "allBranches": "All Branches",
@@ -2098,7 +3043,9 @@
       "role": "Role",
       "subtitle": "Manage system users, roles, and branch assignments",
       "title": "User Management",
-      "username": "Username"
+      "username": "Username",
+      "usernameRequired": "Username is required.",
+      "passwordRequired": "A password is required for a new user."
     },
     "backups": {
       "title": "Backup Management",
@@ -2111,16 +3058,30 @@
       "filename": "Filename",
       "date": "Date",
       "size": "Size"
-    }
+    },
+    "unsavedChanges": "Unsaved changes"
   },
   "toast": {
+    "backups": {
+      "configSaved": "Backup settings saved.",
+      "created": "Backup created.",
+      "deleted": "Backup deleted.",
+      "restored": "Backup restored successfully.",
+      "restoredRestarting": "Backup restored; the application is restarting."
+    },
+    "invoice": {
+      "created": "Invoice created successfully.",
+      "updated": "Invoice updated successfully.",
+      "saveFailed": "Failed to save the invoice."
+    },
     "accounts": {
       "created": "Accounts created.",
       "deleted": "Accounts deleted.",
       "updated": "Accounts updated."
     },
     "auth": {
-      "loginSuccess": "Login Success"
+      "loginSuccess": "Login successful.",
+      "passwordChangedSuccess": "Password changed successfully."
     },
     "deviceConfig": {
       "saved": "Device Settings saved."
@@ -2138,11 +3099,18 @@
     "pos": {
       "orderSubmitted": "Order {{orderNumber}} submitted.",
       "orderSubmittedGeneric": "Order submitted.",
+      "orderSavedAndPrintQueued": "Order {{orderNumber}} was saved and sent to the printer.",
+      "orderSavedPrintNotQueued": "Order {{orderNumber}} was saved, but no print job was created. Check the printer assignment.",
+      "orderSavedOfflinePrintPending": "The order was saved offline and will sync when the connection returns.",
       "confirmClearCart": "Are you sure you want to clear the cart?",
       "cashInSaved": "Cash in recorded.",
       "cashOutSaved": "Cash out recorded.",
       "kitchenJobQueued": "Kitchen job created.",
+      "kitchenPrintFailedWithReason": "Kitchen printing failed: {{reason}}",
+      "receiptPrintFailedWithReason": "Receipt printing failed: {{reason}}",
+      "printAlreadyQueued": "The print job is already queued.",
       "printJobQueued": "Print job created.",
+      "printBundleQueued": "Customer receipt and kitchen tickets were sent to their assigned printers.",
       "returnProcessed": "Return processed.",
       "sessionClosed": "Session closed.",
       "sessionOpened": "Session opened.",
@@ -2175,9 +3143,12 @@
         "updated": "Categories updated."
       },
       "created": "Products created.",
+      "imageRemoved": "Product image removed.",
+      "imageUploaded": "Product image uploaded.",
       "units": {
         "archived": "Units archived.",
         "conversionSaved": "Conversion Saved",
+        "conversionRemoved": "Conversion removed.",
         "created": "Units created.",
         "updated": "Units updated."
       },
@@ -2204,6 +3175,342 @@
       "deleted": "User deleted successfully."
     }
   },
+  "kds": {
+    "title": "Kitchen Display",
+    "subtitle": "Track preparation tickets by status and station",
+    "loading": "Loading kitchen tickets...",
+    "empty": "There are no kitchen tickets right now.",
+    "order": "Order {{number}}",
+    "generalStation": "General station",
+    "table": "Table {{number}}",
+    "noTable": "No table",
+    "waitMinutes": "{{count}} min",
+    "filters": {
+      "all": "All tickets"
+    },
+    "status": {
+      "pending": "Waiting",
+      "preparing": "Preparing",
+      "ready": "Ready",
+      "served": "Served",
+      "cancelled": "Cancelled"
+    },
+    "actions": {
+      "start": "Start preparing",
+      "ready": "Mark ready",
+      "served": "Mark served"
+    },
+    "sound": {
+      "on": "Sound on",
+      "off": "Sound off"
+    },
+    "fullscreen": {
+      "enter": "Fullscreen",
+      "exit": "Exit fullscreen"
+    },
+    "errors": {
+      "update": "Could not update the ticket.",
+      "serve": "Could not serve the ticket.",
+      "fullscreen": "Could not enter fullscreen mode."
+    }
+  },
+  "stocktake": {
+    "title": "Inventory stocktake",
+    "subtitle": "Enter actual quantities in one batch and post auditable inventory adjustments.",
+    "navLabel": "Inventory stocktake",
+    "branch": "Branch",
+    "reason": "Stocktake reason",
+    "notes": "Notes",
+    "search": "Search",
+    "searchPlaceholder": "Product name or SKU",
+    "product": "Product",
+    "expected": "Expected",
+    "actual": "Actual",
+    "difference": "Difference",
+    "notEntered": "Not entered",
+    "invalidNumber": "Actual quantity must be a valid number.",
+    "noNegative": "Actual quantity cannot be negative.",
+    "noCandidates": "There are no active inventory items in this branch to count.",
+    "countStarted": "Opening balances were frozen; enter actual quantities, then post the count.",
+    "startFirst": "Start the count first to freeze opening balances.",
+    "hasConflicts": "Some item balances changed after counting started. Review conflicts and recount.",
+    "startCount": "Start Count",
+    "draftActive": "A stocktake draft is active; balances are frozen from the count start.",
+    "reconcile": "Include new movements in the count (reconcile)",
+    "cancelDraft": "Cancel Draft",
+    "postedLine": "Posted",
+    "conflictsTitle": "Conflicting items; balances changed after counting started",
+    "conflictDetail": "Baseline: {{baselineQuantity}} · current: {{currentQuantity}} · counted: {{countedActual}}",
+    "movementsSince": "Later movements: {{count}}",
+    "recount": "Recount",
+    "resume": "Resume",
+    "entered": "{{count}} products counted",
+    "differences": "{{count}} differences",
+    "post": "Post stocktake",
+    "confirmTitle": "Confirm Stocktake Posting",
+    "confirmVarianceMessage": "Posting creates adjustment movements for the displayed differences.",
+    "confirmNoVarianceMessage": "The counted quantities will be posted without adjustments.",
+    "differencesCount": "Difference count",
+    "enterOne": "Enter the actual quantity for at least one product.",
+    "reasonRequired": "A stocktake reason is required.",
+    "saved": "Stocktake posted with {{count}} adjustment movements.",
+    "saveFailed": "Could not post the stocktake.",
+    "history": "Recent stocktakes",
+    "noHistory": "No previous stocktakes.",
+    "historyCount": "{{counted}} counted · {{adjusted}} adjusted"
+  },
+  "onboarding": {
+    "releaseReady": "Production setup",
+    "progress": "Step {{current}} of {{total}}",
+    "back": "Back",
+    "skip": "Set up later",
+    "saveContinue": "Save & Continue",
+    "finish": "Start working",
+    "completed": "DMS was configured successfully.",
+    "saveFailed": "Could not save this setup step.",
+    "completeFailed": "Could not complete system setup.",
+    "reopen": "System setup wizard",
+    "reopenFailed": "Could not open the setup wizard.",
+    "notConfigured": "Not configured",
+    "steps": {
+      "business": "Business details",
+      "branch": "Branch",
+      "restaurant": "Restaurant mode",
+      "currency": "Currency",
+      "station": "Point of sale",
+      "printers": "Printers",
+      "owner": "Users",
+      "products": "Products",
+      "inventory": "Inventory & recipes",
+      "review": "Review & start"
+    },
+    "descriptions": {
+      "business": "Start with the restaurant name and receipt details.",
+      "branch": "Configure the main branch without creating duplicates.",
+      "restaurant": "Choose the workflow closest to the way your restaurant serves customers.",
+      "currency": "Set the stored ISO currency and the symbol displayed to users.",
+      "station": "Identify this device's main POS station.",
+      "printers": "Bind customer and kitchen printers, then test them.",
+      "owner": "Create a secure owner account with full administration rights.",
+      "products": "Add a few products now or import a simple CSV file.",
+      "inventory": "Enable ingredient and recipe tracking now or later.",
+      "review": "Review the essentials, then start selling."
+    },
+    "business": {
+      "name": "Business name *",
+      "shortName": "Short name",
+      "phone": "Phone",
+      "address": "Address",
+      "header": "Receipt header",
+      "footer": "Receipt footer"
+    },
+    "branch": {
+      "name": "Branch name",
+      "code": "Branch code",
+      "address": "Branch address"
+    },
+    "restaurant": {
+      "COUNTER": {
+        "title": "Quick service / counter",
+        "description": "Payment is normally taken when the order is placed."
+      },
+      "TABLE_SERVICE": {
+        "title": "Table service",
+        "description": "Open a table check and pay later by default."
+      }
+    },
+    "currency": {
+      "code": "Base currency",
+      "symbol": "Display symbol",
+      "hint": "The ISO code is stored in data while this symbol is displayed to users."
+    },
+    "station": {
+      "name": "POS station name",
+      "id": "Device identifier",
+      "hint": "Detected automatically in the desktop app and editable when needed."
+    },
+    "printers": {
+      "receipt": "Customer receipt printer",
+      "kitchen": "Kitchen printer",
+      "systemPrinter": "Windows printer",
+      "none": "No printer yet",
+      "paper": "Paper width",
+      "test": "Test print",
+      "testSuccess": "The printer is working.",
+      "testFailed": "The print test failed.",
+      "desktopRequired": "Printer testing is available from the desktop app after selecting a printer.",
+      "desktopHint": "Windows printers appear when this wizard is opened in the desktop app. You may continue and bind them later."
+    },
+    "owner": {
+      "name": "Owner name",
+      "username": "Username *",
+      "password": "Password *",
+      "confirm": "Confirm password *",
+      "passwordHint": "Use at least eight characters and do not use admin123.",
+      "keepPasswordHint": "Leave blank to keep the current password."
+    },
+    "products": {
+      "import": "Import CSV",
+      "name": "Product name",
+      "category": "Category",
+      "price": "Sale price",
+      "unit": "Unit",
+      "cost": "Cost",
+      "stock": "Opening stock",
+      "add": "Add another product"
+    },
+    "inventory": {
+      "now": "Set up recipe tracking",
+      "later": "Set up later",
+      "nowHint": "Enable the recipe setup reminder so food-cost reporting can become accurate.",
+      "laterHint": "You can start selling now and return to recipes later."
+    },
+    "validation": {
+      "businessName": "Business name is required.",
+      "username": "Username is required.",
+      "passwordLength": "Password must contain at least 8 characters.",
+      "passwordMatch": "Password confirmation does not match."
+    }
+  },
+  "lan": {
+    "setup": {
+      "question": "How will this computer be used?",
+      "intro": "Choose how this computer will run. Existing restaurant data is preserved and Single PC stays preselected unless you explicitly convert it to Host mode.",
+      "single": "Single PC",
+      "singleHint": "The app, database, and printers run on this computer.",
+      "host": "Main server (SERVER / HOST)",
+      "hostHint": "Owns restaurant data and serves stations on the private LAN.",
+      "client": "Workstation (CLIENT)",
+      "clientHint": "Connects to the Host and never creates a local restaurant database.",
+      "serverUrl": "Host address on the LAN",
+      "testServer": "Test server",
+      "version": "Version",
+      "ready": "Ready",
+      "notReady": "Setup incomplete",
+      "stationName": "Station name",
+      "stationType": "Station type",
+      "pairCode": "One-time pairing code",
+      "hostPort": "Host port",
+      "hostPortHint": "Default is 4780. Change it only for a confirmed conflict.",
+      "backupConfirm": "Create a verified backup before converting any existing data to Host mode.",
+      "firewallConsent": "Allow DMS through Windows Firewall on Private networks only and protect the C:\\DMS data folder.",
+      "saveRestart": "Save and restart",
+      "connectionFailed": "Could not connect to the server.",
+      "saveFailed": "Could not save the runtime configuration.",
+      "windowsSetupFailed": "Windows could not configure the Host. Approve the administrator prompt, ensure the restaurant network is Private, and try again."
+    },
+    "stationTypes": {
+      "POS": "Point of sale",
+      "KDS": "Kitchen",
+      "ADMIN": "Administration",
+      "MULTI": "Multi-purpose"
+    },
+    "status": {
+      "reconnecting": "Reconnecting to the restaurant Host…",
+      "disconnected": "Host connection is down — do not treat a sale as confirmed until it returns.",
+      "identityMismatch": "Connection stopped: this server identity belongs to a different restaurant.",
+      "maintenance": "The restaurant Host is under maintenance; new operations are temporarily paused."
+    },
+    "management": {
+      "title": "Local network runtime",
+      "currentMode": "Current mode",
+      "stationName": "Station name",
+      "stationBranch": "Station branch",
+      "hostIdentity": "Host identity",
+      "databaseHealth": "Database health",
+      "healthy": "Healthy",
+      "needsCheck": "Needs attention",
+      "pairNew": "Pair a new station",
+      "noBranch": "No branch",
+      "createCode": "Create a 10-minute code",
+      "registered": "Registered stations",
+      "none": "No paired stations.",
+      "branch": "Branch",
+      "online": "Online",
+      "offline": "Offline",
+      "revoke": "Revoke",
+      "revoked": "Station access revoked.",
+      "revokeFailed": "Could not revoke the station.",
+      "codeFailed": "Could not create a pairing code.",
+      "changeMode": "Choose how this computer runs",
+      "changeModeHint": "Open the Single PC, SERVER / HOST, or Workstation selector. Existing data will not be deleted.",
+      "openModeSelection": "Open mode selector",
+      "changeModeFailed": "Could not open the runtime mode selector."
+    }
+  },
+  "ux": {
+    "command": {
+      "open": "Global search (Ctrl+K)",
+      "title": "Search and Commands",
+      "subtitle": "Open pages or search records you are allowed to access.",
+      "placeholder": "Search for a page, product, invoice, customer, or supplier…",
+      "results": "Search results",
+      "pages": "Pages",
+      "frequent": "Frequently used",
+      "minimum": "Type at least two characters to search records.",
+      "records": "Records",
+      "partialFailure": "Some records could not be searched. You can continue working.",
+      "kinds": {
+        "product": "Product",
+        "invoice": "Sales invoice",
+        "customer": "Customer",
+        "supplier": "Supplier"
+      }
+    },
+    "shortcuts": {
+      "globalSearch": "Open global search",
+      "goBack": "Go back to the previous screen",
+      "focusProductSearch": "Focus product search",
+      "selectCategory": "Select product category"
+    },
+    "tours": {
+      "restart": "Start guided tour",
+      "notAvailable": "No guided tour is available for this screen.",
+      "next": "Next",
+      "previous": "Previous",
+      "finish": "Finish",
+      "progress": "{{current}} of {{total}}",
+      "skip": "Skip tour",
+      "pos": {
+        "categoryTitle": "Categories",
+        "categoryDescription": "Choose a category to filter POS products.",
+        "productsTitle": "Products",
+        "productsDescription": "Select a product to add it. This tour never submits a sale.",
+        "cartTitle": "Cart and quantities",
+        "cartDescription": "Review items, change quantities, and add a note to each item.",
+        "reviewTitle": "Review order",
+        "reviewDescription": "Check the total, discount, and payment method.",
+        "saveTitle": "Save order",
+        "saveDescription": "Saves the order once. The default shortcut is F8.",
+        "printTitle": "Printing",
+        "printDescription": "Print the receipt or send the order to the kitchen from here."
+      },
+      "inventory": {
+        "title": "Inventory management",
+        "header": "Use the page actions to reach stocktakes and movements.",
+        "table": "Inventory data",
+        "tableDescription": "Review quantities and status, then use search to find an item quickly."
+      },
+      "kds": {
+        "title": "Kitchen display",
+        "description": "Orders appear by station and status without customer pricing.",
+        "orders": "Order cards",
+        "ordersDescription": "Track time and notes, then update the preparation status."
+      },
+      "dashboard": {
+        "title": "Manager dashboard",
+        "description": "An operational summary of sales and alerts based on your permissions.",
+        "filters": "Report period",
+        "filtersDescription": "Change the period to refresh server data without reloading the page."
+      },
+      "printing": {
+        "title": "Printing setup",
+        "description": "Define a printer, bind its route, then submit a real print test.",
+        "devices": "Printers and status",
+        "devicesDescription": "Verify printer type, paper width, and connected device before testing."
+      }
+    }
+  },
   "delivery": {
     "title": "Delivery Management",
     "subtitle": "Track couriers and earned commissions",
@@ -2224,6 +3531,10 @@
     "dailyOrders": "Daily Orders",
     "unpaidCommission": "Unpaid Commission",
     "couriersList": "Couriers List",
+    "notes": "Notes",
+    "deleteConfirm": "Are you sure you want to delete this courier?",
+    "deleteSuccess": "Courier deleted successfully.",
+    "deleteError": "Failed to delete the courier.",
     "performanceReport": "Performance Report",
     "policy": {
       "NONE": "No Commission",

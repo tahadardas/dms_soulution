@@ -7,9 +7,10 @@ export interface MoneyInputProps extends Omit<InputProps, 'type' | 'onChange'> {
     onChange: (value: number) => void;
 }
 
-export const MoneyInput: React.FC<MoneyInputProps> = ({ value, currency = 'JOD', onChange, ...props }) => {
+export const MoneyInput: React.FC<MoneyInputProps> = ({ value, currency, onChange, className, ...props }) => {
     const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        const val = parseFloat(e.target.value);
+        const raw = e.target.value.replace(/,/g, '');
+        const val = parseFloat(raw);
         onChange(isNaN(val) ? 0 : val);
     };
 
@@ -18,8 +19,9 @@ export const MoneyInput: React.FC<MoneyInputProps> = ({ value, currency = 'JOD',
             <Input
                 {...props}
                 type="number"
-                step="0.001"
-                value={value || ''}
+                step="any"
+                className={`font-financial ${className || ''}`}
+                value={value !== undefined && value !== null && !isNaN(value) ? value : ''}
                 onChange={handleChange}
                 suffix={currency}
             />

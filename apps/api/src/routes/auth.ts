@@ -18,6 +18,17 @@ const ChangePasswordSchema = z.object({
     newPassword: z.string().min(8)
 });
 
+const ForgotPasswordSchema = z.object({
+    username: z.string().min(1, 'اسم المستخدم مطلوب.'),
+    recoveryCode: z.string().min(1, 'رمز الاسترجاع مطلوب.')
+});
+
+const ResetPasswordSchema = z.object({
+    username: z.string().min(1, 'اسم المستخدم مطلوب.'),
+    recoveryCode: z.string().min(1, 'رمز الاسترجاع مطلوب.'),
+    newPassword: z.string().min(8, 'كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل.')
+});
+
 const LOGIN_WINDOW_MS = 60_000;
 const MAX_LOGIN_ATTEMPTS = 8;
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
@@ -91,6 +102,26 @@ export async function authRoutes(fastify: FastifyInstance) {
         }
         try {
             return await AuthService.changePassword(userId, body.currentPassword, body.newPassword);
+        } catch (err: any) {
+            return reply.code(400).send({ message: err.message });
+        }
+    });
+
+    fastify.post('/auth/forgot-password', async (request, reply) => {
+        const body = ForgotPasswordSchema.parse(request.body);
+        try {
+            const result = await AuthService.forgotPassword(body.username, body.recoveryCode);
+            return result;
+        } catch (err: any) {
+            return reply.code(400).send({ message: err.message });
+        }
+    });
+
+    fastify.post('/auth/reset-password', async (request, reply) => {
+        const body = ResetPasswordSchema.parse(request.body);
+        try {
+            const result = await AuthService.resetPassword(body.username, body.recoveryCode, body.newPassword);
+            return result;
         } catch (err: any) {
             return reply.code(400).send({ message: err.message });
         }

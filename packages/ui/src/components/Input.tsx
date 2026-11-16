@@ -8,6 +8,7 @@ export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement |
     suffix?: string;
     prefix?: string;
     multiline?: boolean;
+    rows?: number;
 }
 
 export const Input = React.forwardRef<HTMLInputElement | HTMLTextAreaElement, InputProps>(

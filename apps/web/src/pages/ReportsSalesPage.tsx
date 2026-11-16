@@ -8,7 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { Branch } from '../types/inventory';
 import { SalesReportResponse, SalesReportItem, SalesTransactionItem } from '../types/reporting';
 import { useCurrency } from '../hooks/useCurrency';
-import { formatDateTime, formatMoney, normalizeLocale } from '../utils/format';
+import { formatDateTime, formatMoney, normalizeLocale, toLocalDateInputValue } from '../utils/format';
 import '../styles/ReportsDetailPage.css';
 
 type SalesGroup = 'item' | 'category' | 'payment';
@@ -26,8 +26,8 @@ const getInitialRange = () => {
     const now = new Date();
     const start = new Date(now.getFullYear(), now.getMonth(), 1);
     return {
-        startDate: start.toISOString().slice(0, 10),
-        endDate: now.toISOString().slice(0, 10),
+        startDate: toLocalDateInputValue(start),
+        endDate: toLocalDateInputValue(now),
         startTime: '00:00',
         endTime: '23:59'
     };
@@ -207,6 +207,11 @@ export const ReportsSalesPage: React.FC = () => {
                     cell: (row: SalesTransactionItem) => formatDateTimeValue(row.created_at)
                 },
                 {
+                    header: t('reports.sales.table.transactionType'),
+                    accessorKey: 'transaction_type',
+                    cell: (row: SalesTransactionItem) => t(`reports.sales.transactionTypes.${row.transaction_type === 'REFUND' ? 'refund' : 'sale'}`)
+                },
+                {
                     header: t('reports.sales.table.payment'),
                     accessorKey: 'payment_method',
                     cell: (row: SalesTransactionItem) => row.payment_method || t('common.paymentMethods.cash')
@@ -243,6 +248,11 @@ export const ReportsSalesPage: React.FC = () => {
                 header: t('reports.sales.table.date'),
                 accessorKey: 'created_at',
                 cell: (row: SalesTransactionItem) => formatDateTimeValue(row.created_at)
+            },
+            {
+                header: t('reports.sales.table.transactionType'),
+                accessorKey: 'transaction_type',
+                cell: (row: SalesTransactionItem) => t(`reports.sales.transactionTypes.${row.transaction_type === 'REFUND' ? 'refund' : 'sale'}`)
             },
             {
                 header: t('reports.sales.table.product'),
@@ -305,7 +315,7 @@ export const ReportsSalesPage: React.FC = () => {
         const csv = [header, ...rows]
             .map((line) => line.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
             .join('\n');
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const blob = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
@@ -480,7 +490,7 @@ export const ReportsSalesPage: React.FC = () => {
                                 {transactionError && <div className="report-page__error">{transactionError}</div>}
                                 {isLoadingTransactions && <div className="report-page__loading">{t('reports.sales.transactions.loading')}</div>}
                                 <Table
-                                    data={transactions.map(t => ({ ...t, id: (t.order_id || undefined) as string | undefined }))}
+                                    data={transactions.map(item => ({ ...item, id: item.id || item.order_id }))}
                                     columns={transactionColumns}
                                     isLoading={isLoadingTransactions}
                                 />

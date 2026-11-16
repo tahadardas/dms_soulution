@@ -1,22 +1,37 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { buildApiUrl, normalizeApiBase } from '../lib/api';
 import { getDefaultApiBaseUrl } from '../config/apiConfig';
+import { setOutboxSyncBaseUrl } from '../services/outboxSyncService';
+import type { RuntimeConfig } from '../types/window';
 
 interface AppConfig {
     apiUrl: string;
     kioskMode: boolean;
+    runtimeConfig: RuntimeConfig;
+    connectionState: { status: string; message?: string; checkedAt?: string };
 }
 
 interface AppConfigContextValue extends AppConfig {
     setApiUrl: (url: string) => void;
     setKioskMode: (enabled: boolean) => void;
-    saveConfig: (next: AppConfig) => Promise<void>;
+    saveConfig: (next: Pick<AppConfig, 'apiUrl' | 'kioskMode'>) => Promise<void>;
     isLoading: boolean;
 }
 
 const createDefaultConfig = (): AppConfig => ({
     apiUrl: getDefaultApiBaseUrl(),
-    kioskMode: false
+    kioskMode: false,
+    runtimeConfig: {
+        installationMode: typeof window !== 'undefined' && !window.electronAPI ? 'WORKSTATION' : 'SINGLE_PC',
+        serverUrl: null,
+        serverInstallationId: null,
+        stationId: null,
+        stationName: null,
+        stationType: 'ADMIN',
+        branchId: null,
+        networkSetupCompleted: typeof window !== 'undefined' && !window.electronAPI
+    },
+    connectionState: { status: 'UNCONFIGURED' }
 });
 
 const DEFAULT_CONFIG: AppConfig = createDefaultConfig();
@@ -37,17 +52,21 @@ export const AppConfigProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 let resolvedApiUrl = '/api';
                 let resolvedKioskMode = false;
                 let configSource = 'default';
+                let runtimeConfig = createDefaultConfig().runtimeConfig;
+                let connectionState = createDefaultConfig().connectionState;
 
                 if (isElectron) {
                     const stored = await (window as any).electronAPI.getConfig();
                     const fallback = getDefaultApiBaseUrl('electron');
+                    runtimeConfig = stored?.runtimeConfig || runtimeConfig;
+                    connectionState = stored?.connectionState || connectionState;
                     let apiUrl = stored?.apiUrl || fallback;
                     configSource = stored?.apiUrl ? 'electron-store' : 'default';
                     
-                    // Override 4780 in electron dev config
-                    if (isDev) {
-                        const storedStr = String(stored?.apiUrl || '');
-                        if (storedStr.includes('4780') || storedStr.includes('127.0.0.1:4780') || storedStr.includes('localhost:4780')) {
+                    // Override localhost:4780 in electron dev config
+                    if (isDev && runtimeConfig.installationMode !== 'WORKSTATION') {
+                        const storedStr = String(stored?.apiUrl || '').trim();
+                        if (/^(https?:\/\/)?(127\.0\.0\.1|localhost):4780(\/.*)?$/i.test(storedStr)) {
                             apiUrl = fallback; // http://localhost:3000
                             configSource = 'default';
                         }
@@ -65,10 +84,10 @@ export const AppConfigProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                         try {
                             const parsed = JSON.parse(stored) as Partial<AppConfig>;
                             apiUrl = parsed.apiUrl || '/api';
-                            const storedStr = String(apiUrl);
+                            const storedStr = String(apiUrl).trim();
                             
-                            // Migration for browser localStorage containing 4780
-                            if (storedStr.includes('4780') || storedStr.includes('127.0.0.1:4780') || storedStr.includes('localhost:4780')) {
+                            // Migration for browser localStorage containing localhost:4780 from legacy dev
+                            if (/^(https?:\/\/)?(127\.0\.0\.1|localhost):4780(\/.*)?$/i.test(storedStr)) {
                                 apiUrl = '/api';
                                 configSource = 'storage-migrated';
                                 localStorage.setItem(STORAGE_KEY, JSON.stringify({
@@ -86,8 +105,11 @@ export const AppConfigProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
                 const newConfig = {
                     apiUrl: resolvedApiUrl,
-                    kioskMode: resolvedKioskMode
+                    kioskMode: resolvedKioskMode,
+                    runtimeConfig,
+                    connectionState
                 };
+                setOutboxSyncBaseUrl(resolvedApiUrl);
                 setConfig(newConfig);
 
                 // Startup Diagnostics
@@ -116,7 +138,9 @@ export const AppConfigProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             const fallback = getDefaultApiBaseUrl('electron');
             setConfig({
                 apiUrl: normalizeApiBase(next?.apiUrl || fallback),
-                kioskMode: Boolean(next?.kioskMode)
+                kioskMode: Boolean(next?.kioskMode),
+                runtimeConfig: next?.runtimeConfig || createDefaultConfig().runtimeConfig,
+                connectionState: next?.connectionState || { status: 'UNCONFIGURED' }
             });
         });
         return () => {
@@ -126,11 +150,15 @@ export const AppConfigProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         };
     }, []);
 
-    const saveConfig = async (next: AppConfig) => {
+    const saveConfig = async (next: Pick<AppConfig, 'apiUrl' | 'kioskMode'>) => {
+        const normalizedApiUrl = normalizeApiBase(next.apiUrl);
         const normalized = {
-            apiUrl: normalizeApiBase(next.apiUrl),
-            kioskMode: Boolean(next.kioskMode)
+            apiUrl: normalizedApiUrl,
+            kioskMode: Boolean(next.kioskMode),
+            runtimeConfig: config.runtimeConfig,
+            connectionState: config.connectionState
         };
+        setOutboxSyncBaseUrl(normalizedApiUrl);
         setConfig(normalized);
 
         if ((window as any).electronAPI?.saveConfig) {
@@ -143,6 +171,8 @@ export const AppConfigProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const value = useMemo(() => ({
         apiUrl: config.apiUrl,
         kioskMode: config.kioskMode,
+        runtimeConfig: config.runtimeConfig,
+        connectionState: config.connectionState,
         setApiUrl: (url: string) => setConfig(prev => ({ ...prev, apiUrl: normalizeApiBase(url) })),
         setKioskMode: (enabled: boolean) => setConfig(prev => ({ ...prev, kioskMode: enabled })),
         saveConfig,

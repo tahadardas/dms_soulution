@@ -8,6 +8,9 @@ import { authenticate } from '../middleware/auth';
 import { requireAnyPermission, requirePermission } from '../middleware/rbac';
 import { auditAction } from '../middleware/audit';
 import { PERMISSIONS } from '../config/permissions';
+import { resolveUploadsDirectory } from '../config/storagePaths';
+import { StocktakeService } from '../services/stocktakeService';
+import { z } from 'zod';
 
 type AuthenticatedUserContext = {
     userId?: number;
@@ -27,23 +30,138 @@ const toOptionalString = (value: unknown): string | undefined => {
     return String(value);
 };
 
+const toNullableNumber = (value: unknown, fieldName: string): number | null => {
+    if (value === undefined || value === null || value === '') return null;
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) throw new Error(`${fieldName} must be a valid number`);
+    return parsed;
+};
+
 const toIdInput = (value: unknown, fallback: string | number | null = null): string | number | null => {
     if (value === undefined || value === null || value === '') return fallback;
     if (typeof value === 'number' || typeof value === 'string') return value;
     return String(value);
 };
 
+// `null` was emitted by desktop builds before a draft existed. Keep accepting
+// it for upgrade compatibility while treating it exactly like an omitted id.
+export const stocktakeStartSchema = z.object({
+    branchId: z.number().int().positive(),
+    reason: z.string().trim().min(1).max(300),
+    notes: z.string().trim().max(1000).nullable().optional(),
+    stocktakeId: z.string().uuid().nullable().optional(),
+    items: z.array(z.object({
+        productId: z.number().int().positive()
+    }).strict()).min(1).max(200)
+}).strict();
+
 export async function inventoryRoutes(fastify: FastifyInstance) {
     const inventoryService = new InventoryService(getDB());
+    const stocktakeService = new StocktakeService(getDB());
+
+    // Strict numerics: z.number() rejects numeric strings, NaN and Infinity —
+    // nothing coerces silently to 0, and actual counts can never be negative.
+    const stocktakeSchema = z.object({
+        branchId: z.number().int().positive(),
+        reason: z.string().trim().min(1).max(300),
+        notes: z.string().trim().max(1000).nullable().optional(),
+        countedAt: z.string().optional(),
+        items: z.array(z.object({
+            productId: z.number().int().positive(),
+            actualQuantity: z.number().finite().min(0, 'الكمية الفعلية لا يمكن أن تكون سالبة.')
+        }).strict()).min(1)
+    }).strict();
+
+    const stocktakeSubmitSchema = z.object({
+        lines: z.array(z.object({
+            productId: z.number().int().positive(),
+            actualQuantity: z.number().finite().min(0, 'الكمية الفعلية لا يمكن أن تكون سالبة.')
+        }).strict()).min(1).max(200),
+        reconcile: z.boolean().optional()
+    }).strict();
+
+    fastify.get('/inventory/stocktakes/candidates', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.INV_ADJUST)]
+    }, async (request, reply) => {
+        try {
+            const query = request.query as { branchId?: string; search?: string };
+            const branchId = Number(query.branchId || request.user?.branchId || 0);
+            if (!branchId) return reply.code(400).send({ error: 'الفرع مطلوب.' });
+            return stocktakeService.listCandidates(branchId, query.search || '');
+        } catch (error: any) {
+            return reply.code(400).send({ error: error.message });
+        }
+    });
+
+    fastify.get('/inventory/stocktakes', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.INV_ADJUST)]
+    }, async (request) => {
+        const query = request.query as { branchId?: string; limit?: string };
+        return stocktakeService.list(query.branchId ? Number(query.branchId) : undefined, Math.min(200, Math.max(1, Number(query.limit || 50))));
+    });
+
+    fastify.get('/inventory/stocktakes/:id', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.INV_ADJUST)]
+    }, async (request, reply) => {
+        const result = stocktakeService.get((request.params as { id: string }).id);
+        return result || reply.code(404).send({ error: 'عملية الجرد غير موجودة.' });
+    });
+
+    fastify.post('/inventory/stocktakes', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.INV_ADJUST), auditAction('Inventory.Stocktake')]
+    }, async (request, reply) => {
+        try {
+            const body = stocktakeSchema.parse(request.body);
+            return stocktakeService.create({ ...body, createdBy: request.user?.userId ?? null });
+        } catch (error: any) {
+            return reply.code(400).send({ error: error.message });
+        }
+    });
+
+    fastify.post('/inventory/stocktakes/start', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.INV_ADJUST), auditAction('Inventory.StocktakeStart')]
+    }, async (request, reply) => {
+        try {
+            const body = stocktakeStartSchema.parse(request.body);
+            return stocktakeService.startCount({ ...body, createdBy: request.user?.userId ?? null });
+        } catch (error: any) {
+            return reply.code(400).send({ error: error.message });
+        }
+    });
+
+    fastify.post('/inventory/stocktakes/:id/submit', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.INV_ADJUST), auditAction('Inventory.StocktakeSubmit')]
+    }, async (request, reply) => {
+        try {
+            const body = stocktakeSubmitSchema.parse(request.body);
+            return stocktakeService.submit((request.params as { id: string }).id, {
+                ...body,
+                userId: request.user?.userId ?? null
+            });
+        } catch (error: any) {
+            return reply.code(400).send({ error: error.message });
+        }
+    });
+
+    fastify.post('/inventory/stocktakes/:id/cancel', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.INV_ADJUST), auditAction('Inventory.StocktakeCancel')]
+    }, async (request, reply) => {
+        try {
+            return stocktakeService.cancel((request.params as { id: string }).id);
+        } catch (error: any) {
+            return reply.code(400).send({ error: error.message });
+        }
+    });
 
     fastify.get('/inventory/products', {
-        preHandler: [authenticate, requirePermission(PERMISSIONS.PRD_VIEW)]
+        preHandler: [authenticate, requireAnyPermission([PERMISSIONS.PRD_VIEW, PERMISSIONS.INV_PURCHASE, PERMISSIONS.INV_SALES_INV])]
     }, async (request) => {
         const query = request.query as any;
         const isActive = query.isActive === undefined ? undefined : ['true', '1', 'yes'].includes(String(query.isActive).toLowerCase());
         return inventoryService.getProducts({
             search: query.search || '',
             categoryId: query.categoryId ? Number(query.categoryId) : undefined,
+            type: query.type ? String(query.type).toUpperCase() : undefined,
             isActive,
             page: query.page ? Number(query.page) : 1,
             pageSize: query.pageSize ? Number(query.pageSize) : 20
@@ -104,14 +222,13 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
         try {
             return inventoryService.createProduct({
                 name: body.name,
-                sku: body.sku,
                 type: body.type,
-                price: Number(body.price || 0),
+                price: toNullableNumber(body.price, 'price') ?? 0,
                 description: body.description,
-                min_stock_level: body.min_stock_level ? Number(body.min_stock_level) : null,
-                category_id: body.category_id ? Number(body.category_id) : null,
-                unit_id: body.unit_id ? Number(body.unit_id) : null,
-                base_unit_id: body.base_unit_id ? Number(body.base_unit_id) : body.unit_id ? Number(body.unit_id) : null,
+                min_stock_level: toNullableNumber(body.min_stock_level, 'min_stock_level'),
+                category_id: toNullableNumber(body.category_id, 'category_id'),
+                unit_id: toNullableNumber(body.unit_id, 'unit_id'),
+                base_unit_id: toNullableNumber(body.base_unit_id ?? body.unit_id, 'base_unit_id'),
                 is_active: body.is_active !== undefined ? body.is_active : 1
             }, user?.userId);
         } catch (error: any) {
@@ -128,14 +245,13 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
         try {
             return inventoryService.updateProduct(Number(id), {
                 name: body.name,
-                sku: body.sku,
                 type: body.type,
-                price: Number(body.price || 0),
+                price: toNullableNumber(body.price, 'price') ?? 0,
                 description: body.description,
-                min_stock_level: body.min_stock_level ? Number(body.min_stock_level) : null,
-                category_id: body.category_id ? Number(body.category_id) : null,
-                unit_id: body.unit_id ? Number(body.unit_id) : null,
-                base_unit_id: body.base_unit_id ? Number(body.base_unit_id) : body.unit_id ? Number(body.unit_id) : null,
+                min_stock_level: toNullableNumber(body.min_stock_level, 'min_stock_level'),
+                category_id: toNullableNumber(body.category_id, 'category_id'),
+                unit_id: toNullableNumber(body.unit_id, 'unit_id'),
+                base_unit_id: toNullableNumber(body.base_unit_id ?? body.unit_id, 'base_unit_id'),
                 is_active: body.is_active !== undefined ? body.is_active : 1
             }, user?.userId);
         } catch (error: any) {
@@ -171,9 +287,35 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
         }
     });
 
+    fastify.get('/inventory/products/:id/note-presets', {
+        preHandler: [authenticate, requireAnyPermission([PERMISSIONS.PRD_VIEW, PERMISSIONS.POS_SALE])]
+    }, async (request) => {
+        const { id } = request.params as { id: string };
+        return inventoryService.getProductNotePresets(Number(id));
+    });
+
+    fastify.put('/inventory/products/:id/note-presets', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.PRD_EDIT), auditAction('Inventory.UpdateProductNotePresets')]
+    }, async (request, reply) => {
+        const { id } = request.params as { id: string };
+        const user = request.user;
+        const body = request.body as any;
+        try {
+            const items = Array.isArray(body.items) ? body.items : Array.isArray(body.presets) ? body.presets : [];
+            // Support both {items:[{label}]} and plain array of strings
+            const normalized = items.map((item: any) => {
+                if (typeof item === 'string') return { label: item };
+                return { label: item.label ?? item.text ?? '' };
+            });
+            return inventoryService.replaceProductNotePresets(Number(id), normalized, user?.userId);
+        } catch (error: any) {
+            reply.status(400).send({ error: error.message });
+        }
+    });
+
     const ALLOWED_IMAGE_TYPES = ['image/png', 'image/jpg', 'image/jpeg', 'image/webp'];
     const ALLOWED_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp'];
-    const PRODUCT_IMAGES_DIR = path.resolve(__dirname, '..', '..', '..', '..', 'data', 'uploads', 'products');
+    const PRODUCT_IMAGES_DIR = path.join(resolveUploadsDirectory(), 'products');
 
     const ensureUploadDir = () => {
         if (!fs.existsSync(PRODUCT_IMAGES_DIR)) {
@@ -195,6 +337,7 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
             reply.status(404).send({ error: 'Product not found' });
             return;
         }
+        let newFilePath: string | null = null;
         try {
             const data = await request.file();
             if (!data) {
@@ -210,17 +353,30 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
             const ext = ALLOWED_EXTENSIONS.includes(originalExt) ? originalExt : '.jpg';
             const buffer = await data.toBuffer();
             ensureUploadDir();
-            if (replaceExisting) {
-                const current = product as Record<string, unknown>;
-                removeOldImage(current.image_url as string | null);
-            }
             const secureName = `${crypto.randomUUID()}${ext}`;
             const filePath = path.join(PRODUCT_IMAGES_DIR, secureName);
             fs.writeFileSync(filePath, buffer);
+            newFilePath = filePath;
             const imageUrl = `/uploads/products/${secureName}`;
             const updated = inventoryService.updateProductImage(productId, imageUrl, filePath, imageUrl);
+            if (replaceExisting) {
+                const current = product as Record<string, unknown>;
+                try {
+                    removeOldImage(current.image_url as string | null);
+                } catch (cleanupError) {
+                    request.log.warn({ cleanupError, productId }, 'Failed to remove replaced product image');
+                }
+            }
+            newFilePath = null;
             reply.status(replaceExisting ? 200 : 201).send(updated);
         } catch (error: any) {
+            if (newFilePath && fs.existsSync(newFilePath)) {
+                try {
+                    fs.unlinkSync(newFilePath);
+                } catch (cleanupError) {
+                    request.log.warn({ cleanupError, productId }, 'Failed to clean up product image after upload error');
+                }
+            }
             reply.status(400).send({ error: error.message });
         }
     };
@@ -250,8 +406,13 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
             return;
         }
         try {
-            removeOldImage(product.image_url as string | undefined);
-            return inventoryService.updateProductImage(productId, null);
+            const updated = inventoryService.updateProductImage(productId, null);
+            try {
+                removeOldImage(product.image_url as string | undefined);
+            } catch (cleanupError) {
+                request.log.warn({ cleanupError, productId }, 'Failed to remove deleted product image');
+            }
+            return updated;
         } catch (error: any) {
             reply.status(400).send({ error: error.message });
         }
@@ -269,7 +430,12 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
         const user = request.user;
         const body = request.body as any;
         try {
-            return inventoryService.createCategory({ name: body.name, description: body.description }, user?.userId);
+            return inventoryService.createCategory({
+                name: body.name,
+                description: body.description,
+                color: body.color,
+                kitchen_station_id: toNullableNumber(body.kitchen_station_id, 'kitchen_station_id')
+            }, user?.userId);
         } catch (error: any) {
             reply.status(400).send({ error: error.message });
         }
@@ -285,8 +451,29 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
             return inventoryService.updateCategory(Number(id), {
                 name: body.name,
                 description: body.description,
+                color: body.color,
+                kitchen_station_id: body.kitchen_station_id === undefined
+                    ? undefined
+                    : toNullableNumber(body.kitchen_station_id, 'kitchen_station_id'),
                 is_active: body.is_active
             }, user?.userId);
+        } catch (error: any) {
+            reply.status(400).send({ error: error.message });
+        }
+    });
+
+    fastify.put('/inventory/categories/:id/products', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.PRD_EDIT), auditAction('Inventory.AssignCategoryProducts')]
+    }, async (request, reply) => {
+        const { id } = request.params as { id: string };
+        const user = request.user;
+        const body = request.body as any;
+        if (!Array.isArray(body?.productIds)) {
+            reply.status(400).send({ error: 'قائمة الأصناف مطلوبة.' });
+            return;
+        }
+        try {
+            return inventoryService.assignProductsToCategory(Number(id), body.productIds, user?.userId);
         } catch (error: any) {
             reply.status(400).send({ error: error.message });
         }
@@ -461,7 +648,9 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
             branchId: query.branchId ? Number(query.branchId) : undefined,
             productId: query.productId ? Number(query.productId) : undefined,
             page: query.page ? Number(query.page) : 1,
-            pageSize: query.pageSize ? Number(query.pageSize) : 50
+            pageSize: query.pageSize ? Number(query.pageSize) : 50,
+            sortBy: query.sortBy ? String(query.sortBy) : undefined,
+            sortDir: query.sortDir ? String(query.sortDir) : undefined
         });
     });
 
@@ -513,6 +702,39 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
     }, async (request, reply) => {
         try {
             return inventoryService.rebuildStockSnapshot();
+        } catch (error: unknown) {
+            reply.status(400).send({ error: getErrorMessage(error) });
+        }
+    });
+
+    fastify.post('/inventory/settle', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.INV_ADJUST), auditAction('Inventory.SettleStock')]
+    }, async (request, reply) => {
+        try {
+            const user = getRequestUser(request);
+            const body = request.body as Record<string, unknown>;
+            const rawActualQuantity = body.actualQuantity ?? body.actual_quantity;
+            if (rawActualQuantity === null || rawActualQuantity === undefined || String(rawActualQuantity).trim() === '') {
+                reply.status(422).send({ code: 'VALIDATION_FAILED', requestId: request.id, details: [{ field: 'actualQuantity', code: 'required' }] });
+                return;
+            }
+            const actualQuantity = Number(rawActualQuantity);
+            if (!Number.isFinite(actualQuantity) || actualQuantity < 0) {
+                reply.status(422).send({ code: 'VALIDATION_FAILED', requestId: request.id, details: [{ field: 'actualQuantity', code: 'invalid_number' }] });
+                return;
+            }
+            if (!body.reason) {
+                reply.status(400).send({ error: 'Reason is required for stock settlement' });
+                return;
+            }
+            return inventoryService.settleStock({
+                productId: Number(body.product_id ?? body.productId),
+                branchId: toIdInput(body.branchId ?? body.branch_id, user?.branchId ?? null),
+                actualQuantity,
+                reason: String(body.reason),
+                date: toOptionalString(body.date),
+                createdBy: user?.userId ?? null
+            });
         } catch (error: unknown) {
             reply.status(400).send({ error: getErrorMessage(error) });
         }

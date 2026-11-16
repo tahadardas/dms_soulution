@@ -29,6 +29,17 @@
     gap: 0.5rem;
 }
 
+.kds-page__controls {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.55rem;
+}
+
+.kds-page__controls button {
+    gap: 0.4rem;
+}
+
 .kds-page__filter {
     border: 1px solid var(--border-default);
     background: var(--bg-surface);
@@ -39,10 +50,16 @@
 }
 
 .kds-page__filter--active {
-    border-color: var(--color-primary);
-    background: var(--color-primary-bg);
-    color: var(--color-primary);
+    border-color: #2563eb;
+    background: #dbeafe;
+    color: #1d4ed8;
     font-weight: 700;
+}
+
+.dark .kds-page__filter--active {
+    border-color: #60a5fa;
+    background: #1e3a8a;
+    color: #bfdbfe;
 }
 
 .kds-page__grid {
@@ -76,6 +93,14 @@
 .kds-ticket--ready { border-top-color: #16a34a; }
 .kds-ticket--served { border-top-color: #64748b; opacity: 0.78; }
 .kds-ticket--cancelled { border-top-color: #dc2626; opacity: 0.65; }
+.kds-ticket--warning { box-shadow: 0 0 0 2px color-mix(in srgb, #f59e0b 45%, transparent); }
+.kds-ticket--critical { box-shadow: 0 0 0 3px color-mix(in srgb, #dc2626 55%, transparent); }
+.kds-ticket--new { animation: kds-new-ticket 1s ease-in-out 3; }
+
+@keyframes kds-new-ticket {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.012); box-shadow: 0 0 0 5px color-mix(in srgb, #22c55e 40%, transparent); }
+}
 
 .kds-ticket__header,
 .kds-ticket__meta,
@@ -103,6 +128,11 @@
     background: var(--bg-secondary);
     color: var(--text-main) !important;
     font-weight: 700;
+}
+
+.kds-ticket__wait {
+    font-weight: 800;
+    color: var(--text-main);
 }
 
 .kds-ticket__lines {

@@ -8,6 +8,9 @@ const { POSService } = require('../src/services/pos.service');
 const { AccountingService } = require('../src/services/accountingService');
 const { InventoryService } = require('../src/services/inventoryService');
 const { InvoiceService } = require('../src/services/invoiceService');
+const { SettingsService } = require('../src/services/settingsService');
+const { POSAddonService } = require('../src/services/posAddon.service');
+const { DiscountService } = require('../src/services/discount.service');
 
 const createDb = () => {
     const db = initDB();
@@ -136,11 +139,87 @@ test('submit order flow posts journal and updates inventory', () => {
     assert.equal(stock.quantity_on_hand, 48);
     assert.equal(stock.average_cost, 2);
 
-    const journal = db.prepare('SELECT posted FROM journal_entries WHERE source_id = ?').get(result.orderId);
+    const journal = db.prepare('SELECT id, posted FROM journal_entries WHERE source_id = ?').get(result.orderId);
     assert.equal(journal.posted, 1);
+    const journalDetail = new AccountingService(db).getJournalEntry(journal.id);
+    assert.equal(journalDetail.source_document.kind, 'POS_SALE');
+    assert.equal(journalDetail.source_document.document_number, result.orderNumber);
+    assert.equal(journalDetail.source_document.lines[0].product_name, 'Coffee');
+    assert.equal(journalDetail.source_document.lines[0].quantity, 2);
+    assert.equal(journalDetail.source_document.lines[0].unit_price, 5);
 
     const printJobs = db.prepare('SELECT count(*) as count FROM print_jobs WHERE payload LIKE ?').get(`%${result.orderId}%`);
     assert.equal(printJobs.count, 0);
+
+    db.close();
+});
+
+test('POS honors allowNegativeStock and exposes the resulting negative balance', () => {
+    const { db, admin } = createDb();
+    const posService = new POSService(db);
+    const settingsService = new SettingsService(db);
+
+    settingsService.updateSettings('inventory', {
+        valuationMethod: 'WAC',
+        defaultUnit: 'Unit',
+        lowStockThresholdGlobal: 10,
+        autoDeductStockOnSale: true,
+        allowNegativeStock: true,
+        quantityPrecision: 2,
+        unitConversionPolicy: 'STRICT'
+    }, admin.id);
+
+    const productId = db.prepare(
+        'INSERT INTO products (name, sku, type, price, cost, stock_quantity, min_stock_level) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run('Negative Stock Product', 'SKU-NEGATIVE-POS', 'FINISHED_GOOD', 5, 2, 1, 1).lastInsertRowid;
+    seedProductStock(db, productId, 1, 2);
+
+    const session = posService.openSession({
+        userId: admin.id,
+        branchId: 1,
+        openingCash: 100
+    });
+
+    const result = posService.createOrder({
+        sessionId: session.id,
+        items: [{ productId: Number(productId), quantity: 3 }]
+    }, admin.id);
+
+    assert.ok(result.orderId);
+    const stock = db.prepare(
+        'SELECT quantity_on_hand FROM inventory_stock WHERE branch_id = ? AND product_id = ?'
+    ).get(1, productId);
+    assert.equal(stock.quantity_on_hand, -2);
+
+    const product = posService.getProducts('Negative Stock Product', 1, 20).items[0];
+    assert.equal(product.stock_quantity, -2);
+    assert.equal(product.stock_status, 'OUT_OF_STOCK');
+
+    db.close();
+});
+
+test('POS sells service products without requiring an inventory balance', () => {
+    const { db, admin } = createDb();
+    const posService = new POSService(db);
+    const serviceId = db.prepare(
+        'INSERT INTO products (name, sku, type, price, cost, stock_quantity) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run('Delivery Service Sale', 'SKU-SERVICE-SALE', 'SERVICE', 3, 0, 0).lastInsertRowid;
+    const session = posService.openSession({
+        userId: admin.id,
+        branchId: 1,
+        openingCash: 50
+    });
+
+    const result = posService.createOrder({
+        sessionId: session.id,
+        items: [{ productId: Number(serviceId), quantity: 1 }]
+    }, admin.id);
+
+    assert.ok(result.orderId);
+    const movements = db.prepare(
+        "SELECT count(*) as count FROM inventory_movements WHERE product_id = ? AND reference_id = ?"
+    ).get(serviceId, result.orderId);
+    assert.equal(movements.count, 0);
 
     db.close();
 });
@@ -161,6 +240,243 @@ test('POS products DTO does not expose product costs to cashier endpoints', () =
     assert.equal(Object.prototype.hasOwnProperty.call(product, 'averageCost'), false);
     assert.equal(product.min_stock_warning, true);
     assert.equal(product.stock_status, 'LOW_STOCK');
+
+    const serviceId = db.prepare(
+        'INSERT INTO products (name, sku, type, price, cost, stock_quantity) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run('Delivery Service', 'SKU-SERVICE', 'SERVICE', 3, 0, 0).lastInsertRowid;
+    const ingredientId = db.prepare(
+        'INSERT INTO products (name, sku, type, price, cost, stock_quantity) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run('Recipe Ingredient', 'SKU-INGREDIENT', 'RAW_MATERIAL', 1, 0.5, 0).lastInsertRowid;
+    const recipeProductId = db.prepare(
+        'INSERT INTO products (name, sku, type, price, cost, stock_quantity) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run('Prepared Sandwich', 'SKU-RECIPE', 'FINISHED_GOOD', 7, 0, 0).lastInsertRowid;
+    db.prepare('INSERT INTO recipes (product_id, ingredient_id, quantity) VALUES (?, ?, ?)')
+        .run(recipeProductId, ingredientId, 1);
+
+    const availability = posService.getProducts('', 1, 200).items;
+    const serviceProduct = availability.find(item => item.id === Number(serviceId));
+    const rawMaterial = availability.find(item => item.id === Number(ingredientId));
+    const recipeProduct = availability.find(item => item.id === Number(recipeProductId));
+
+    assert.equal(serviceProduct.has_recipe, false);
+    assert.equal(serviceProduct.stock_status, 'IN_STOCK');
+    assert.equal(rawMaterial, undefined);
+    assert.equal(recipeProduct.has_recipe, true);
+    assert.equal(recipeProduct.stock_status, 'IN_STOCK');
+
+    db.close();
+});
+
+test('POS product pagination returns every active product without duplicates', () => {
+    const { db } = createDb();
+    const posService = new POSService(db);
+    const insert = db.prepare(
+        'INSERT INTO products (name, sku, type, price, cost, stock_quantity, is_active) VALUES (?, ?, ?, ?, 0, 0, 1)'
+    );
+
+    for (let index = 1; index <= 31; index += 1) {
+        insert.run(
+            `Pagination Product ${String(index).padStart(2, '0')}`,
+            `PAGE-${String(index).padStart(2, '0')}`,
+            'SERVICE',
+            index
+        );
+    }
+
+    const firstPage = posService.getProducts('', 1, 24);
+    const secondPage = posService.getProducts('', 2, 24);
+    const ids = [...firstPage.items, ...secondPage.items].map((product) => product.id);
+
+    assert.equal(firstPage.items.length, 24);
+    assert.equal(ids.length, firstPage.total);
+    assert.equal(new Set(ids).size, firstPage.total);
+    assert.equal(firstPage.total, secondPage.total);
+
+    db.close();
+});
+
+test('priced add-ons are shared across products and snapshot their sale price', () => {
+    const { db, admin } = createDb();
+    const posService = new POSService(db);
+    const addonService = new POSAddonService(db);
+    const burgerId = Number(db.prepare(`
+        INSERT INTO products (name, sku, type, price, cost, stock_quantity, min_stock_level)
+        VALUES ('همبرغر دبل', 'ADDON-BURGER', 'FINISHED_GOOD', 500, 100, 0, 0)
+    `).run().lastInsertRowid);
+    const shawarmaId = Number(db.prepare(`
+        INSERT INTO products (name, sku, type, price, cost, stock_quantity, min_stock_level)
+        VALUES ('شاورما', 'ADDON-SHAWARMA', 'FINISHED_GOOD', 400, 80, 0, 0)
+    `).run().lastInsertRowid);
+    seedProductStock(db, burgerId, 10, 100);
+    seedProductStock(db, shawarmaId, 10, 80);
+    const addon = addonService.create({
+        name: 'تشيدر 40 غ',
+        description: 'شريحة جبنة إضافية',
+        price: 50,
+        isActive: true,
+        productIds: [burgerId, shawarmaId]
+    }, admin.id);
+    assert.equal(addon.products.length, 2);
+    assert.equal(addonService.listForProduct(burgerId).items[0].name, 'تشيدر 40 غ');
+
+    const session = posService.openSession({ userId: admin.id, branchId: 1, openingCash: 0 });
+    const order = posService.createOrder({
+        sessionId: session.id,
+        orderType: 'TAKEAWAY',
+        printNow: false,
+        items: [{
+            productId: burgerId,
+            quantity: 2,
+            addons: [{ addonId: addon.id, quantity: 1 }]
+        }]
+    }, admin.id);
+    assert.equal(order.subtotalAmount, 1100);
+    assert.equal(order.totalAmount, 1100);
+    const line = db.prepare('SELECT id, unit_price, total_price FROM order_lines WHERE order_id = ?').get(order.orderId);
+    assert.equal(line.unit_price, 550);
+    assert.equal(line.total_price, 1100);
+    const snapshot = db.prepare('SELECT addon_name, quantity, unit_price, total_price FROM order_line_addons WHERE order_line_id = ?').get(line.id);
+    assert.deepEqual(snapshot, { addon_name: 'تشيدر 40 غ', quantity: 1, unit_price: 50, total_price: 100 });
+    const kitchenLine = db.prepare('SELECT note FROM kitchen_ticket_lines WHERE order_line_id = ?').get(line.id);
+    assert.match(kitchenLine.note, /تشيدر 40 غ/);
+
+    addonService.update(addon.id, { price: 75 }, admin.id);
+    const preserved = posService.getOrder(order.orderId);
+    assert.equal(preserved.lines[0].addons[0].unit_price, 50);
+    assert.equal(preserved.lines[0].unit_price, 550);
+    db.close();
+});
+
+test('validated discount rules use the exact subtotal including priced add-ons', async () => {
+    const { db, admin } = createDb();
+    const posService = new POSService(db);
+    const addonService = new POSAddonService(db);
+    const discountService = new DiscountService(db);
+    const productId = Number(db.prepare(`
+        INSERT INTO products (name, sku, type, price, cost, stock_quantity, min_stock_level)
+        VALUES ('وجبة مع إضافة', 'DISCOUNT-ADDON-1', 'FINISHED_GOOD', 500, 100, 0, 0)
+    `).run().lastInsertRowid);
+    seedProductStock(db, productId, 10, 100);
+    const addon = addonService.create({
+        name: 'جبنة إضافية', price: 50, isActive: true, productIds: [productId]
+    }, admin.id);
+    const rule = discountService.createRule({
+        name: 'خصم طلبات 550', type: 'FIXED', value: 50, minOrderAmount: 525
+    });
+    const session = posService.openSession({ userId: admin.id, branchId: 1, openingCash: 0 });
+
+    const order = await posService.submitOrder({
+        sessionId: session.id,
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH',
+        discountRuleId: rule.id,
+        printNow: false,
+        items: [{ productId, quantity: 1, addons: [{ addonId: addon.id, quantity: 1 }] }]
+    }, admin.id);
+
+    assert.equal(order.subtotalAmount, 550);
+    assert.equal(order.discountAmount, 50);
+    assert.equal(order.totalAmount, 500);
+    const stored = db.prepare('SELECT discount_rule_id, discount_amount, total_before_discount FROM orders WHERE id = ?').get(order.orderId);
+    assert.equal(stored.discount_rule_id, rule.id);
+    assert.equal(stored.discount_amount, 50);
+    assert.equal(stored.total_before_discount, 550);
+    db.close();
+});
+
+test('phone pickup is saved pending with customer contact and recognized on collection', async () => {
+    const { db, admin } = createDb();
+    const posService = new POSService(db);
+    const productId = Number(db.prepare(`
+        INSERT INTO products (name, sku, type, price, cost, stock_quantity, min_stock_level)
+        VALUES ('طلب هاتفي', 'PHONE-PICKUP-1', 'FINISHED_GOOD', 250, 90, 0, 0)
+    `).run().lastInsertRowid);
+    seedProductStock(db, productId, 10, 90);
+    const orderSession = posService.openSession({ userId: admin.id, branchId: 1, openingCash: 0 });
+    const order = posService.createOrder({
+        sessionId: orderSession.id,
+        orderType: 'PHONE_PICKUP',
+        paymentMode: 'PAY_LATER',
+        customerName: 'طه الحمصي',
+        customerPhone: '0999123456',
+        printNow: false,
+        items: [{ productId, quantity: 2 }]
+    }, admin.id);
+
+    const pendingRow = db.prepare(`
+        SELECT status, payment_status, delivery_status, customer_name_snapshot, customer_phone_snapshot
+        FROM orders WHERE id = ?
+    `).get(order.orderId);
+    assert.deepEqual(pendingRow, {
+        status: 'PENDING_DELIVERY',
+        payment_status: 'UNPAID',
+        delivery_status: 'AWAITING_PICKUP',
+        customer_name_snapshot: 'طه الحمصي',
+        customer_phone_snapshot: '0999123456'
+    });
+    assert.equal(db.prepare('SELECT quantity_on_hand FROM inventory_stock WHERE branch_id = 1 AND product_id = ?').get(productId).quantity_on_hand, 10);
+    const pendingList = posService.listPendingDeliveryOrders({ branchId: 1 });
+    const pendingOrder = pendingList.items.find(item => item.id === order.orderId);
+    assert.equal(pendingOrder.order_type, 'PHONE_PICKUP');
+    assert.equal(pendingOrder.customer_name, 'طه الحمصي');
+    assert.equal(pendingOrder.customer_phone, '0999123456');
+
+    await posService.collectDeliveryOrder(order.orderId, {
+        amount: 500,
+        paymentMethod: 'CASH',
+        sessionId: orderSession.id
+    }, admin.id);
+    const collected = db.prepare('SELECT status, payment_status, delivery_status FROM orders WHERE id = ?').get(order.orderId);
+    assert.deepEqual(collected, { status: 'COMPLETED', payment_status: 'PAID', delivery_status: 'PICKED_UP' });
+    assert.equal(db.prepare('SELECT quantity_on_hand FROM inventory_stock WHERE branch_id = 1 AND product_id = ?').get(productId).quantity_on_hand, 8);
+    db.close();
+});
+
+test('POS catalog excludes raw-material-only categories', () => {
+    const { db } = createDb();
+    const posService = new POSService(db);
+    const rawCategoryId = Number(db.prepare(
+        "INSERT INTO categories (name, color, is_active) VALUES ('مواد أولية', '#dc2626', 1)"
+    ).run().lastInsertRowid);
+    const saleCategoryId = Number(db.prepare(
+        "INSERT INTO categories (name, color, is_active) VALUES ('وجبات', '#16a34a', 1)"
+    ).run().lastInsertRowid);
+
+    db.prepare(
+        'INSERT INTO products (name, sku, type, price, cost, stock_quantity, category_id) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run('طحين', 'RAW-ONLY-CATEGORY', 'RAW_MATERIAL', 0, 1, 10, rawCategoryId);
+    db.prepare(
+        'INSERT INTO products (name, sku, type, price, cost, stock_quantity, category_id) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run('وجبة', 'SALE-CATEGORY', 'FINISHED_GOOD', 10, 3, 10, saleCategoryId);
+
+    const categories = posService.getCategories();
+    assert.equal(categories.some(category => category.id === rawCategoryId), false);
+    assert.equal(categories.some(category => category.id === saleCategoryId), true);
+
+    db.close();
+});
+
+test('POS product drag order is persisted and new products are appended', () => {
+    const { db, admin } = createDb();
+    const posService = new POSService(db);
+    const inventoryService = new InventoryService(db);
+
+    const first = inventoryService.createProduct({ name: 'Drag Order A', type: 'SERVICE', price: 1 }, admin.id);
+    const second = inventoryService.createProduct({ name: 'Drag Order B', type: 'SERVICE', price: 2 }, admin.id);
+    const third = inventoryService.createProduct({ name: 'Drag Order C', type: 'SERVICE', price: 3 }, admin.id);
+
+    posService.reorderProduct(third.id, first.id, admin.id);
+
+    const reordered = posService.getProducts('Drag Order', 1, 20).items
+        .filter((product) => [first.id, second.id, third.id].includes(product.id));
+    assert.deepEqual(reordered.map((product) => product.id), [third.id, first.id, second.id]);
+
+    const appended = inventoryService.createProduct({ name: 'Drag Order D', type: 'SERVICE', price: 4 }, admin.id);
+    const afterAppend = posService.getProducts('Drag Order', 1, 20).items
+        .filter((product) => [first.id, second.id, third.id, appended.id].includes(product.id));
+    assert.deepEqual(afterAppend.map((product) => product.id), [third.id, first.id, second.id, appended.id]);
+    assert.ok(afterAppend.every((product) => Number.isInteger(product.pos_sort_order)));
 
     db.close();
 });
@@ -803,7 +1119,7 @@ test('order notes persist', () => {
 
     const result = posService.createOrder({
         sessionId: session.id,
-        items: [{ productId: Number(productId), quantity: 1 }],
+        items: [{ productId: Number(productId), quantity: 1, note: 'بدون سكر للصنف' }],
         notes: ['No sugar', 'Extra hot'],
         printNow: true, // This flag should be ignored for order creation - printing is explicit via print endpoint
         printTypes: ['KOT']
@@ -820,8 +1136,9 @@ test('order notes persist', () => {
     assert.equal(notes[0].created_by, admin.id);
     assert.equal(notes[0].created_by_name, 'admin');
 
-    const line = db.prepare('SELECT cost_at_time FROM order_lines WHERE order_id = ? LIMIT 1').get(result.orderId);
+    const line = db.prepare('SELECT cost_at_time, notes FROM order_lines WHERE order_id = ? LIMIT 1').get(result.orderId);
     assert.equal(line.cost_at_time, 1.5);
+    assert.equal(line.notes, 'بدون سكر للصنف');
 
     // Important: Saving an order should NOT automatically create print jobs
     // Printing is an explicit action via the print endpoint

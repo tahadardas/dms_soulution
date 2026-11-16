@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { parseServerDate } from '../lib/serverDate';
 import { 
     Card, 
     Button, 
@@ -11,6 +12,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../hooks/useApi';
 import { useCurrencyFormatter } from '../hooks/useCurrencyFormatter';
+import { POSSessionDrawerReportModal } from './pos-components/POSSessionDrawerReportModal';
 
 interface Session {
     id: string;
@@ -45,6 +47,7 @@ const POSSessionsPage: React.FC = () => {
     const [closingManagerUsername, setClosingManagerUsername] = useState('');
     const [closingManagerPassword, setClosingManagerPassword] = useState('');
     const [isClosing, setIsClosing] = useState(false);
+    const [selectedReportSessionId, setSelectedReportSessionId] = useState<string | null>(null);
 
     const loadSessions = async () => {
         setLoading(true);
@@ -107,7 +110,7 @@ const POSSessionsPage: React.FC = () => {
         },
         {
             header: t('pos.startTime', 'Start Time'),
-            cell: (row: Session) => new Date(row.start_time).toLocaleString()
+            cell: (row: Session) => parseServerDate(row.start_time).toLocaleString()
         },
         {
             header: t('pos.openingCash', 'Opening'),
@@ -124,16 +127,25 @@ const POSSessionsPage: React.FC = () => {
         {
             header: t('common.actions'),
             cell: (row: Session) => (
-                <Button 
-                    variant="danger" 
-                    size="sm" 
-                    onClick={() => {
-                        setClosingSession(row);
-                        setClosingCash((row.opening_cash + row.stats.netAmount).toString());
-                    }}
-                >
-                    {t('pos.closeSession')}
-                </Button>
+                <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                    <Button 
+                        variant="secondary" 
+                        size="sm" 
+                        onClick={() => setSelectedReportSessionId(row.id)}
+                    >
+                        📊 تقرير الصندوق
+                    </Button>
+                    <Button 
+                        variant="danger" 
+                        size="sm" 
+                        onClick={() => {
+                            setClosingSession(row);
+                            setClosingCash((row.opening_cash + row.stats.netAmount).toString());
+                        }}
+                    >
+                        {t('pos.closeSession')}
+                    </Button>
+                </div>
             )
         }
     ];
@@ -157,6 +169,11 @@ const POSSessionsPage: React.FC = () => {
                     isLoading={loading}
                 />
             </Card>
+            <POSSessionDrawerReportModal
+                isOpen={Boolean(selectedReportSessionId)}
+                onClose={() => setSelectedReportSessionId(null)}
+                sessionId={selectedReportSessionId}
+            />
 
             <Modal
                 isOpen={!!closingSession}

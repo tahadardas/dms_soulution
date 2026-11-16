@@ -7,6 +7,7 @@ import { useApi } from '../hooks/useApi';
 import { PERMISSIONS } from '../lib/permissions';
 import { JournalEntry } from '../types/journal';
 import { useTranslation } from 'react-i18next';
+import { toLocalDateInputValue } from '../utils/format';
 import '../styles/JournalsPage.css';
 
 const toRangeIso = (value: string, end: boolean) => {
@@ -20,6 +21,11 @@ const toRangeIso = (value: string, end: boolean) => {
     return date.toISOString();
 };
 
+const sourceDocumentTypes = new Set([
+    'POS_SALES', 'POS_RETURNS', 'PURCHASE_INVOICE', 'PURCHASE_RETURN',
+    'SALES_INVOICE', 'SALES_RETURN', 'SUPPLIER_PAYMENT', 'CUSTOMER_RECEIPT'
+]);
+
 export const JournalsPage: React.FC = () => {
     const api = useApi();
     const navigate = useNavigate();
@@ -32,8 +38,8 @@ export const JournalsPage: React.FC = () => {
         const now = new Date();
         const start = new Date(now.getFullYear(), now.getMonth(), 1);
         return {
-            startDate: start.toISOString().slice(0, 10),
-            endDate: now.toISOString().slice(0, 10)
+            startDate: toLocalDateInputValue(start),
+            endDate: toLocalDateInputValue(now)
         };
     });
     const [isLoading, setIsLoading] = useState(true);
@@ -88,6 +94,12 @@ export const JournalsPage: React.FC = () => {
         return { drafts, posted, unbalanced };
     }, [entries]);
 
+    const tableTotals = useMemo(() => {
+        const debit = entries.reduce((sum, e) => sum + (e.total_debit || 0), 0);
+        const credit = entries.reduce((sum, e) => sum + (e.total_credit || 0), 0);
+        return { debit, credit };
+    }, [entries]);
+
     const locale = i18n.language === 'ar' ? 'ar' : 'en-US';
     const formatDate = useCallback((value: string) => {
         const date = new Date(value);
@@ -128,16 +140,58 @@ export const JournalsPage: React.FC = () => {
             {
                 header: t('journals.table.debit'),
                 accessorKey: 'total_debit',
-                cell: (row: JournalEntry) => (row.total_debit ?? 0).toFixed(2)
+                type: 'numeric',
+                cell: (row: JournalEntry) => (
+                    <span className="financial-amount financial-debit">
+                        {(row.total_debit ?? 0).toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                )
             },
             {
                 header: t('journals.table.credit'),
                 accessorKey: 'total_credit',
-                cell: (row: JournalEntry) => (row.total_credit ?? 0).toFixed(2)
+                type: 'numeric',
+                cell: (row: JournalEntry) => (
+                    <span className="financial-amount financial-credit">
+                        {(row.total_credit ?? 0).toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                )
+            },
+            {
+                header: 'المستند الأصلي',
+                accessorKey: 'source_id',
+                cell: (row: JournalEntry) => sourceDocumentTypes.has(String(row.source_type || '')) ? (
+                    <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            navigate(`/journals/${row.id}?source=1`);
+                        }}
+                    >
+                        عرض الأصل
+                    </Button>
+                ) : '—'
             }
         ],
-        [formatDate, t]
+        [formatDate, locale, navigate, t]
     );
+
+    const tableFooter = useMemo(() => {
+        if (!entries.length) return null;
+        return (
+            <tr>
+                <td colSpan={3}>{t('common.total', 'المجموع العام')}</td>
+                <td className="numeric font-financial">
+                    {tableTotals.debit.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </td>
+                <td className="numeric font-financial">
+                    {tableTotals.credit.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </td>
+                <td></td>
+            </tr>
+        );
+    }, [entries.length, locale, t, tableTotals.credit, tableTotals.debit]);
 
     return (
         <div className="journals-page">
@@ -146,14 +200,18 @@ export const JournalsPage: React.FC = () => {
                 subtitle={t('nav.routes.journals.subtitle')}
                 backButton={<BackButton />}
                 actions={(
-                    <PermissionGate
-                        perm={PERMISSIONS.ACC_CREATE_JOURNAL}
-                        tooltip={t('errors.journals.createDenied')}
-                    >
-                        <Button variant="primary" onClick={() => navigate('/journals/new')}>
-                            {t('journals.actions.new')}
-                        </Button>
-                    </PermissionGate>
+                    <div className="journals-page__header-actions">
+                        <PermissionGate perm={PERMISSIONS.ACC_CREATE_JOURNAL} tooltip={t('errors.journals.createDenied')}>
+                            <Button variant="secondary" onClick={() => navigate('/opening-balances')}>
+                                الأرصدة الافتتاحية
+                            </Button>
+                        </PermissionGate>
+                        <PermissionGate perm={PERMISSIONS.ACC_CREATE_JOURNAL} tooltip={t('errors.journals.createDenied')}>
+                            <Button variant="primary" onClick={() => navigate('/journals/new')}>
+                                {t('journals.actions.new')}
+                            </Button>
+                        </PermissionGate>
+                    </div>
                 )}
             />
 
@@ -221,6 +279,8 @@ export const JournalsPage: React.FC = () => {
                         columns={columns}
                         isLoading={isLoading}
                         onRowClick={(row) => navigate(`/journals/${row.id}`)}
+                        footer={tableFooter}
+                        density="compact"
                     />
                     {!isLoading && entries.length === 0 && (
                         <div className="journals-page__empty">{t('journals.empty')}</div>

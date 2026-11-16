@@ -9,6 +9,12 @@
     max-width: 420px;
 }
 
+[dir="rtl"] .dms-toast-container {
+    right: auto;
+    left: var(--space-4);
+    top: calc(4rem + var(--space-4));
+}
+
 .dms-toast {
     display: flex;
     align-items: flex-start;
@@ -18,7 +24,6 @@
     font-size: var(--text-sm);
     font-weight: var(--font-medium);
     box-shadow: var(--shadow-lg);
-    cursor: pointer;
     min-width: 320px;
     animation: toastSlideIn 0.3s ease-out;
 }
@@ -31,6 +36,48 @@
 
 .dms-toast__content {
     flex: 1;
+    white-space: pre-line;
+    line-height: 1.55;
+}
+
+.dms-toast__action,
+.dms-toast__dismiss {
+    border: 0;
+    color: inherit;
+    background: rgba(255, 255, 255, 0.16);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    font: inherit;
+}
+
+.dms-toast__action {
+    padding: 4px 8px;
+    font-weight: var(--font-bold);
+    white-space: nowrap;
+}
+
+.dms-toast__dismiss {
+    inline-size: 32px;
+    block-size: 32px;
+    padding: 0;
+    font-size: 20px;
+    line-height: 1;
+}
+
+.dms-toast__action:focus-visible,
+.dms-toast__dismiss:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+}
+
+.dms-toast__spinner {
+    flex: 0 0 auto;
+    inline-size: 20px;
+    block-size: 20px;
+    border: 2px solid currentColor;
+    border-inline-end-color: transparent;
+    border-radius: 50%;
+    animation: dmsToastSpin 0.8s linear infinite;
 }
 
 .dms-toast--success {
@@ -53,6 +100,15 @@
     color: var(--color-info-foreground);
 }
 
+.dms-toast--loading {
+    background-color: var(--color-info);
+    color: var(--color-info-foreground);
+}
+
+@keyframes dmsToastSpin {
+    to { transform: rotate(360deg); }
+}
+
 @keyframes toastSlideIn {
     from {
         transform: translateX(100%);
@@ -62,5 +118,26 @@
     to {
         transform: translateX(0);
         opacity: 1;
+    }
+}
+
+@media (max-width: 640px) {
+    .dms-toast-container,
+    [dir="rtl"] .dms-toast-container {
+        inset-inline: var(--space-3);
+        top: var(--space-3);
+        max-width: none;
+    }
+
+    .dms-toast {
+        min-width: 0;
+        width: 100%;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .dms-toast,
+    .dms-toast__spinner {
+        animation: none;
     }
 }

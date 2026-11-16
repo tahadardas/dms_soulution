@@ -68,3 +68,9 @@
     text-align: center;
     color: var(--text-muted);
 }
+
+.journals-page__header-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+}

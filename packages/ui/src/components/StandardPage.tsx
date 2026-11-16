@@ -1,5 +1,6 @@
 import React from 'react';
 import { PageHeader } from './PageHeader';
+import './StandardPage.css';
 
 export interface StandardPageProps {
     title: string;
@@ -23,7 +24,7 @@ export const StandardPage: React.FC<StandardPageProps> = ({
                 subtitle={subtitle} 
                 actions={actions} 
             />
-            <div className="dms-standard-page__content p-6">
+            <div className="dms-standard-page__content">
                 {children}
             </div>
         </div>

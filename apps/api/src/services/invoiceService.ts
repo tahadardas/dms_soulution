@@ -4,6 +4,16 @@ import { InventoryService } from './inventoryService';
 import { AccountingService } from './accountingService';
 import { TABLES } from '../db/schema';
 import { DocumentService, DocumentStatus, DocumentTypeCode } from './documentService';
+import {
+    addMoney,
+    allocateProportionally,
+    compareMoney,
+    multiplyMoney,
+    percentageOfMoney,
+    quantize,
+    subtractMoney,
+    sumMoney
+} from '@dms/shared';
 
 export interface InvoiceLine {
     product_id: number;
@@ -29,11 +39,23 @@ export interface PurchaseInvoiceInput {
 export interface SalesInvoiceInput {
     customer_id: number;
     branch_id: number;
-    invoice_number: string;
+    /** Ignored when supplied by older clients; sales numbers are server allocated. */
+    invoice_number?: string;
     date: string;
     lines: (InvoiceLine & { cost_at_time?: number })[];
     notes?: string;
     discount_amount?: number;
+}
+
+export interface SalesInvoiceListFilters {
+    customerId?: number;
+    branchId?: number;
+    status?: string;
+    search?: string;
+    page?: number;
+    pageSize?: number;
+    sortBy?: string;
+    sortDir?: 'asc' | 'desc' | string;
 }
 
 export class InvoiceService {
@@ -63,25 +85,50 @@ export class InvoiceService {
         return value;
     }
 
+    private moneyValue(value: number | string): number {
+        return Number(quantize(String(value)));
+    }
+
+    private moneyTotal(values: Array<number | string>): number {
+        return Number(sumMoney(values.map(value => String(value))));
+    }
+
+    private toDocumentDate(value: string): Date {
+        const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value || ''));
+        if (!match) throw new Error('Document date is invalid');
+        return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12, 0, 0);
+    }
+
+    private getOrAllocateInvoiceDocumentNumber(
+        documentTypeCode: Extract<DocumentTypeCode, 'PURCHASE_INVOICE' | 'SALES_INVOICE'>,
+        sourceId: string,
+        branchId: number,
+        date: string
+    ): string {
+        const existing = this.documentService.getDocument(documentTypeCode, sourceId) as { document_number?: string | null } | undefined;
+        return existing?.document_number
+            || this.documentService.allocateDocumentNumber(documentTypeCode, branchId, this.toDocumentDate(date));
+    }
+
     private calculateLineNet(line: InvoiceLine) {
         const quantity = this.requirePositiveAmount(Number(line.quantity), 'quantity');
         const unitPrice = this.requireNonNegativeAmount(Number(line.unit_price), 'unit_price');
-        const gross = quantity * unitPrice;
+        const gross = Number(multiplyMoney(String(quantity), String(unitPrice)));
         const discountRate = this.requireNonNegativeAmount(Number(line.discount_rate || 0), 'discount_rate');
         if (discountRate > 100) throw new Error('discount_rate cannot exceed 100');
         const discountAmount = line.discount_amount !== undefined
-            ? this.requireNonNegativeAmount(Number(line.discount_amount), 'discount_amount')
-            : gross * (discountRate / 100);
-        if (discountAmount > gross) throw new Error('Line discount cannot exceed line gross amount');
-        const taxAmount = this.requireNonNegativeAmount(Number(line.tax_amount || 0), 'tax_amount');
-        const landedCostAmount = this.requireNonNegativeAmount(Number(line.landed_cost_amount || 0), 'landed_cost_amount');
+            ? Number(quantize(String(this.requireNonNegativeAmount(Number(line.discount_amount), 'discount_amount'))))
+            : Number(percentageOfMoney(String(gross), String(discountRate)));
+        if (compareMoney(String(discountAmount), String(gross)) > 0) throw new Error('Line discount cannot exceed line gross amount');
+        const taxAmount = Number(quantize(String(this.requireNonNegativeAmount(Number(line.tax_amount || 0), 'tax_amount'))));
+        const landedCostAmount = Number(quantize(String(this.requireNonNegativeAmount(Number(line.landed_cost_amount || 0), 'landed_cost_amount'))));
         return {
             quantity,
             unitPrice,
             gross,
             discountRate,
             discountAmount,
-            net: gross - discountAmount,
+            net: Number(subtractMoney(String(gross), String(discountAmount))),
             taxAmount,
             landedCostAmount
         };
@@ -105,18 +152,12 @@ export class InvoiceService {
         }
     }
 
-    private assertOpeningBalanceIsNotRaw(openingBalance?: number) {
-        const amount = Number(openingBalance || 0);
-        if (Math.abs(amount) > 0.001) {
-            throw new Error('Opening balance must be recorded through an opening journal entry, not as a raw party balance.');
-        }
-    }
-
     private syncInvoiceDocument(input: {
         documentTypeCode: Extract<DocumentTypeCode, 'PURCHASE_INVOICE' | 'SALES_INVOICE'>;
         sourceTable: 'purchase_invoices' | 'sales_invoices';
         id: string;
         invoiceNumber: string;
+        documentNumber?: string;
         status: DocumentStatus;
         branchId: number;
         totalBeforeDiscount?: number;
@@ -133,21 +174,21 @@ export class InvoiceService {
         reversalReason?: string | null;
         createdBy?: number | null;
     }): void {
-        const taxAmount = Number(input.taxAmount || 0);
-        const discountAmount = Number(input.discountAmount || 0);
+        const taxAmount = Number(quantize(String(input.taxAmount || 0)));
+        const discountAmount = Number(quantize(String(input.discountAmount || 0)));
         this.documentService.upsertDocument({
             documentTypeCode: input.documentTypeCode,
             sourceTable: input.sourceTable,
             sourceId: input.id,
-            documentNumber: input.invoiceNumber,
+            documentNumber: input.documentNumber || input.invoiceNumber,
             status: input.status,
             branchId: input.branchId,
             currencyCode: input.currencyCode || 'SYP',
             exchangeRate: input.exchangeRate || 1,
-            totalBeforeDiscount: input.totalBeforeDiscount ?? Number(input.totalAmount || 0) + discountAmount,
+            totalBeforeDiscount: input.totalBeforeDiscount ?? Number(addMoney(String(input.totalAmount || 0), String(discountAmount))),
             discountAmount,
             taxAmount,
-            totalAmount: Number(input.totalAmount || 0) + taxAmount,
+            totalAmount: Number(addMoney(String(input.totalAmount || 0), String(taxAmount))),
             journalEntryId: input.journalEntryId ?? null,
             postedBy: input.postedBy ?? null,
             postedAt: input.postedAt ?? null,
@@ -165,12 +206,14 @@ export class InvoiceService {
         branchId: number;
         amount: number;
         journalEntryId: string;
+        documentNumber: string;
         createdBy?: number | null;
     }): void {
         this.documentService.upsertDocument({
             documentTypeCode: input.documentTypeCode,
             sourceTable: input.sourceTable,
             sourceId: input.id,
+            documentNumber: input.documentNumber,
             status: 'POSTED',
             branchId: input.branchId,
             currencyCode: 'SYP',
@@ -185,7 +228,7 @@ export class InvoiceService {
     }
 
     private calculateStoredLineDiscountTotal(lines: Array<{ discount_amount?: number | null }> = []): number {
-        return lines.reduce((sum, line) => sum + Number(line.discount_amount || 0), 0);
+        return Number(sumMoney(lines.map(line => String(line.discount_amount || 0))));
     }
 
     private allocateLandedCosts(
@@ -196,12 +239,12 @@ export class InvoiceService {
             return lineAmounts.map(() => 0);
         }
 
-        const explicitTotal = lineAmounts.reduce((sum, line) => sum + Number(line.landedCostAmount || 0), 0);
-        if (explicitTotal > 0 && Math.abs(explicitTotal - totalLandedCost) < 0.001) {
-            return lineAmounts.map(line => Number(line.landedCostAmount || 0));
+        const explicitTotal = Number(sumMoney(lineAmounts.map(line => String(line.landedCostAmount || 0))));
+        if (explicitTotal > 0 && compareMoney(String(explicitTotal), String(totalLandedCost)) === 0) {
+            return lineAmounts.map(line => Number(quantize(String(line.landedCostAmount || 0))));
         }
 
-        const basisTotal = lineAmounts.reduce((sum, line) => sum + Number(line.net || 0), 0);
+        const basisTotal = Number(sumMoney(lineAmounts.map(line => String(line.net || 0))));
         return this.allocateByLineNet(lineAmounts, totalLandedCost, basisTotal);
     }
 
@@ -214,24 +257,17 @@ export class InvoiceService {
             return lineAmounts.map(() => 0);
         }
         if (basisTotal <= 0) {
-            const evenShare = totalAmount / lineAmounts.length;
-            return lineAmounts.map(() => evenShare);
+            return allocateProportionally(String(totalAmount), lineAmounts.map(() => '1')).map(Number);
         }
-
-        let allocated = 0;
-        return lineAmounts.map((line, index) => {
-            if (index === lineAmounts.length - 1) {
-                return totalAmount - allocated;
-            }
-            const amount = totalAmount * (Number(line.net || 0) / basisTotal);
-            allocated += amount;
-            return amount;
-        });
+        return allocateProportionally(
+            String(totalAmount),
+            lineAmounts.map(line => String(line.net || 0))
+        ).map(Number);
     }
 
     // --- Suppliers ---
 
-    createSupplier(data: { 
+    createSupplier(data: {
         name: string; 
         phone?: string; 
         email?: string; 
@@ -240,8 +276,9 @@ export class InvoiceService {
         currency_code?: string;
         payment_terms_days?: number;
         opening_balance?: number;
-    }) {
-        this.assertOpeningBalanceIsNotRaw(data.opening_balance);
+    }, context: { branchId?: number | null; userId?: number | null; date?: string } = {}) {
+        const openingBalance = Number(data.opening_balance || 0);
+        if (!Number.isFinite(openingBalance)) throw new Error('الرصيد الافتتاحي غير صحيح.');
         this.assertNoPartyDuplicate('suppliers', data);
         return this.db.transaction(() => {
             const stmt = this.db.prepare(`
@@ -256,7 +293,7 @@ export class InvoiceService {
                 tax_number: data.tax_number ?? null,
                 currency_code: data.currency_code || 'SYP',
                 payment_terms_days: data.payment_terms_days || 0,
-                opening_balance: data.opening_balance || 0
+                opening_balance: 0
             });
             const supplierId = info.lastInsertRowid;
 
@@ -304,13 +341,33 @@ export class InvoiceService {
             this.db.prepare('UPDATE suppliers SET payable_account_id = ?, advance_account_id = ? WHERE id = ?')
                 .run(apId, advId, supplierId);
 
+            let openingJournalEntryId: string | null = null;
+            if (Math.abs(openingBalance) > 0.001) {
+                const openingEntry = this.accountingService.createOpeningBalanceEntry({
+                    date: context.date || new Date().toISOString(),
+                    description: `رصيد افتتاحي للمورد: ${data.name}`,
+                    branchId: context.branchId ?? this.getDefaultBranchId(),
+                    createdBy: context.userId ?? null,
+                    sourceId: `SUPPLIER-${supplierId}`,
+                    lines: [{
+                        account_id: Number(openingBalance > 0 ? apId : advId),
+                        debit: openingBalance < 0 ? Math.abs(openingBalance) : 0,
+                        credit: openingBalance > 0 ? openingBalance : 0,
+                        description: `رصيد افتتاحي للمورد ${data.name}`
+                    }]
+                }) as any;
+                openingJournalEntryId = openingEntry?.id || null;
+            }
+
             return { 
                 ...data, 
                 id: supplierId,
                 payable_account_id: apId,
                 advance_account_id: advId,
                 payable_account_code: nextApCode,
-                advance_account_code: nextAdvCode
+                advance_account_code: nextAdvCode,
+                opening_balance: openingBalance,
+                opening_journal_entry_id: openingJournalEntryId
             };
         })();
     }
@@ -323,10 +380,12 @@ export class InvoiceService {
         tax_number?: string;
         is_active?: number;
         currency_code?: string;
+        payment_terms_days?: number;
     }) {
         const sets: string[] = [];
         const params: any = { id };
-        Object.entries(data).forEach(([key, value]) => {
+        const allowedFields = ['name', 'phone', 'email', 'address', 'tax_number', 'is_active', 'currency_code', 'payment_terms_days'];
+        Object.entries(data).filter(([key]) => allowedFields.includes(key)).forEach(([key, value]) => {
             if (value !== undefined) {
                 sets.push(`${key} = @${key}`);
                 params[key] = value;
@@ -350,13 +409,29 @@ export class InvoiceService {
         }
     }
 
-    listSuppliers() {
+    listSuppliers(filters: { search?: string; pageSize?: number } = {}) {
+        const search = String(filters.search || '').trim();
+        const pageSize = Math.min(Math.max(Number(filters.pageSize || 100), 1), 200);
+        const where = search ? 'WHERE s.name LIKE ? OR COALESCE(s.phone, \'\') LIKE ?' : '';
+        const params: Array<string | number> = search
+            ? [`%${search}%`, `%${search}%`, pageSize]
+            : [pageSize];
         return this.db.prepare(`
-            SELECT s.*, a.code as payable_account_code, a.name as payable_account_name 
+            SELECT s.*, a.code as payable_account_code, a.name as payable_account_name,
+                   COALESCE((
+                       SELECT SUM(jl.credit - jl.debit)
+                       FROM journal_lines jl
+                       JOIN journal_entries je ON je.id = jl.entry_id
+                       WHERE jl.account_id = s.payable_account_id AND je.posted = 1
+                   ), 0) AS current_balance,
+                   (SELECT COUNT(*) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.status = 'POSTED') AS posted_invoice_count,
+                   (SELECT COUNT(*) FROM supplier_payments sp WHERE sp.supplier_id = s.id) AS payment_count
             FROM suppliers s
             LEFT JOIN accounts a ON s.payable_account_id = a.id
+            ${where}
             ORDER BY s.name ASC
-        `).all();
+            LIMIT ?
+        `).all(...params);
     }
 
     getSupplier(id: number) {
@@ -366,6 +441,27 @@ export class InvoiceService {
             LEFT JOIN accounts a ON s.payable_account_id = a.id
             WHERE s.id = ?
         `).get(id) as any;
+    }
+
+    listSupplierPaymentAccounts() {
+        return this.db.prepare(`
+            SELECT id, code, name, type, is_control, is_active, branch_id
+            FROM accounts
+            WHERE type = 'ASSET'
+              AND is_active = 1
+              AND COALESCE(is_control, 0) = 0
+              AND (
+                  code IN ('1010', '1020')
+                  OR code LIKE '1010.%'
+                  OR code LIKE '1020.%'
+                  OR parent_id IN (SELECT id FROM accounts WHERE code IN ('1010', '1020'))
+              )
+            ORDER BY code ASC
+        `).all();
+    }
+
+    listCustomerPaymentAccounts() {
+        return this.listSupplierPaymentAccounts();
     }
 
     recordSupplierPayment(data: {
@@ -379,31 +475,39 @@ export class InvoiceService {
         notes?: string;
     }, userId?: number) {
         return this.db.transaction(() => {
+            const amount = this.requirePositiveAmount(Number(data.amount), 'amount');
             const supplier = this.db.prepare('SELECT name, payable_account_id FROM suppliers WHERE id = ?').get(data.supplier_id) as { name: string, payable_account_id: number } | undefined;
             if (!supplier) throw new Error('Supplier not found');
             if (!supplier.payable_account_id) throw new Error('Supplier does not have a linked payable account');
+            const allowedPaymentAccount = this.listSupplierPaymentAccounts().some((account: any) => account.id === data.account_id);
+            if (!allowedPaymentAccount) throw new Error('Supplier payments must use an active cash or bank account');
 
             const paymentId = crypto.randomUUID();
+            const documentNumber = this.documentService.allocateDocumentNumber(
+                'SUPPLIER_PAYMENT',
+                data.branch_id,
+                this.toDocumentDate(data.date)
+            );
 
             // 1. Create Journal Entry
             const journal = this.accountingService.createJournalEntry({
                 date: data.date,
-                description: `Payment to Supplier: ${supplier.name} (${data.payment_method})${data.reference_number ? ` Ref: ${data.reference_number}` : ''}`,
+                description: `دفعة إلى المورد: ${supplier.name} (${data.payment_method})${data.reference_number ? ` - المرجع: ${data.reference_number}` : ''}`,
                 source_type: 'SUPPLIER_PAYMENT',
                 source_id: paymentId,
                 branch_id: data.branch_id,
                 lines: [
                     {
                         account_id: supplier.payable_account_id,
-                        debit: data.amount,
+                        debit: amount,
                         credit: 0,
-                        description: `Payment to ${supplier.name}`
+                        description: `سداد للمورد ${supplier.name}`
                     },
                     {
                         account_id: data.account_id,
                         debit: 0,
-                        credit: data.amount,
-                        description: `Payment to ${supplier.name}`
+                        credit: amount,
+                        description: `سداد للمورد ${supplier.name}`
                     }
                 ]
             });
@@ -419,7 +523,7 @@ export class InvoiceService {
                 data.supplier_id,
                 data.branch_id,
                 data.account_id,
-                data.amount,
+                amount,
                 data.date,
                 data.reference_number || null,
                 data.payment_method,
@@ -433,22 +537,29 @@ export class InvoiceService {
                 sourceTable: 'supplier_payments',
                 id: paymentId,
                 branchId: data.branch_id,
-                amount: data.amount,
+                amount,
                 journalEntryId: journal.id!,
+                documentNumber,
                 createdBy: userId ?? null
             });
 
-            return { success: true, payment_id: paymentId, journal_entry_id: journal.id };
+            return { success: true, payment_id: paymentId, document_number: documentNumber, journal_entry_id: journal.id };
         })();
     }
 
-    listCustomers() {
+    listCustomers(filters: { search?: string; pageSize?: number } = {}) {
+        const search = String(filters.search || '').trim();
+        const pageSize = Math.min(Math.max(Number(filters.pageSize || 100), 1), 200);
+        const where = search ? 'WHERE c.name LIKE ? OR COALESCE(c.phone, \'\') LIKE ?' : '';
+        const params = search ? [`%${search}%`, `%${search}%`, pageSize] : [pageSize];
         return this.db.prepare(`
             SELECT c.*, a.code as receivable_account_code, a.name as receivable_account_name 
             FROM customers c
             LEFT JOIN accounts a ON c.receivable_account_id = a.id
-            ORDER BY c.name ASC
-        `).all();
+            ${where}
+            ORDER BY c.name COLLATE NOCASE ASC, c.phone ASC, c.id ASC
+            LIMIT ?
+        `).all(...params);
     }
 
     getCustomer(id: number) {
@@ -460,7 +571,7 @@ export class InvoiceService {
         `).get(id) as any;
     }
 
-    createCustomer(data: { 
+    createCustomer(data: {
         name: string; 
         phone?: string; 
         email?: string; 
@@ -468,8 +579,9 @@ export class InvoiceService {
         tax_number?: string;
         currency_code?: string;
         opening_balance?: number;
-    }) {
-        this.assertOpeningBalanceIsNotRaw(data.opening_balance);
+    }, context: { branchId?: number | null; userId?: number | null; date?: string } = {}) {
+        const openingBalance = Number(data.opening_balance || 0);
+        if (!Number.isFinite(openingBalance)) throw new Error('الرصيد الافتتاحي غير صحيح.');
         this.assertNoPartyDuplicate('customers', data);
         return this.db.transaction(() => {
             const stmt = this.db.prepare(`
@@ -483,7 +595,7 @@ export class InvoiceService {
                 address: data.address ?? null,
                 tax_number: data.tax_number ?? null,
                 currency_code: data.currency_code || 'SYP',
-                opening_balance: data.opening_balance || 0
+                opening_balance: 0
             });
             const customerId = info.lastInsertRowid;
 
@@ -530,14 +642,39 @@ export class InvoiceService {
             this.db.prepare('UPDATE customers SET receivable_account_id = ?, advance_account_id = ? WHERE id = ?')
                 .run(arId, advId, customerId);
 
-            return { id: customerId, receivable_account_id: arId, advance_account_id: advId };
+            let openingJournalEntryId: string | null = null;
+            if (Math.abs(openingBalance) > 0.001) {
+                const openingEntry = this.accountingService.createOpeningBalanceEntry({
+                    date: context.date || new Date().toISOString(),
+                    description: `رصيد افتتاحي للزبون: ${data.name}`,
+                    branchId: context.branchId ?? this.getDefaultBranchId(),
+                    createdBy: context.userId ?? null,
+                    sourceId: `CUSTOMER-${customerId}`,
+                    lines: [{
+                        account_id: Number(openingBalance > 0 ? arId : advId),
+                        debit: openingBalance > 0 ? openingBalance : 0,
+                        credit: openingBalance < 0 ? Math.abs(openingBalance) : 0,
+                        description: `رصيد افتتاحي للزبون ${data.name}`
+                    }]
+                }) as any;
+                openingJournalEntryId = openingEntry?.id || null;
+            }
+
+            return {
+                id: customerId,
+                receivable_account_id: arId,
+                advance_account_id: advId,
+                opening_balance: openingBalance,
+                opening_journal_entry_id: openingJournalEntryId
+            };
         })();
     }
 
     updateCustomer(id: number, data: any) {
         const sets: string[] = [];
         const params: any = { id };
-        Object.entries(data).forEach(([key, value]) => {
+        const allowedFields = ['name', 'phone', 'email', 'address', 'tax_number', 'is_active', 'currency_code'];
+        Object.entries(data).filter(([key]) => allowedFields.includes(key)).forEach(([key, value]) => {
             if (value !== undefined) {
                 sets.push(`${key} = @${key}`);
                 params[key] = value;
@@ -570,6 +707,11 @@ export class InvoiceService {
             if (!customer.receivable_account_id) throw new Error('Customer does not have a linked receivable account');
 
             const receiptId = crypto.randomUUID();
+            const documentNumber = this.documentService.allocateDocumentNumber(
+                'CUSTOMER_RECEIPT',
+                data.branch_id,
+                this.toDocumentDate(data.date)
+            );
 
             const journal = this.accountingService.createJournalEntry({
                 date: data.date,
@@ -619,10 +761,11 @@ export class InvoiceService {
                 branchId: data.branch_id,
                 amount: data.amount,
                 journalEntryId: journal.id!,
+                documentNumber,
                 createdBy: userId ?? null
             });
 
-            return { success: true, receipt_id: receiptId, journal_entry_id: journal.id };
+            return { success: true, receipt_id: receiptId, document_number: documentNumber, journal_entry_id: journal.id };
         })();
     }
 
@@ -630,24 +773,30 @@ export class InvoiceService {
 
     createPurchaseInvoice(input: PurchaseInvoiceInput, userId: number) {
         return this.db.transaction(() => {
+            this.validatePurchaseInvoiceReferences(input);
             // Check for unique invoice number per supplier
             const existing = this.db.prepare('SELECT id FROM purchase_invoices WHERE supplier_id = ? AND invoice_number = ?').get(input.supplier_id, input.invoice_number);
             if (existing) throw new Error(`Invoice number ${input.invoice_number} already exists for this supplier`);
 
             const id = crypto.randomUUID();
+            const internalDocumentNumber = this.documentService.allocateDocumentNumber(
+                'PURCHASE_INVOICE',
+                input.branch_id,
+                this.toDocumentDate(input.date)
+            );
             if (!input.lines || input.lines.length === 0) throw new Error('Invoice must have at least one line');
             const lineAmounts = input.lines.map(line => this.calculateLineNet(line));
-            const lineGrossTotal = lineAmounts.reduce((sum, line) => sum + line.gross, 0);
-            const lineDiscountTotal = lineAmounts.reduce((sum, line) => sum + line.discountAmount, 0);
-            const lineNetTotal = lineAmounts.reduce((sum, line) => sum + line.net, 0);
-            const invoiceDiscount = this.requireNonNegativeAmount(Number(input.discount_amount || 0), 'discount_amount');
-            if (invoiceDiscount > lineNetTotal) throw new Error('Invoice discount cannot exceed invoice subtotal');
-            const totalAmount = lineNetTotal - invoiceDiscount;
-            const totalTax = lineAmounts.reduce((sum, line) => sum + line.taxAmount, 0);
-            const landedCostAmount = this.requireNonNegativeAmount(
-                Number(input.landed_cost_amount ?? lineAmounts.reduce((sum, line) => sum + line.landedCostAmount, 0)),
+            const lineGrossTotal = this.moneyTotal(lineAmounts.map(line => line.gross));
+            const lineDiscountTotal = this.moneyTotal(lineAmounts.map(line => line.discountAmount));
+            const lineNetTotal = this.moneyTotal(lineAmounts.map(line => line.net));
+            const invoiceDiscount = this.moneyValue(this.requireNonNegativeAmount(Number(input.discount_amount || 0), 'discount_amount'));
+            if (compareMoney(String(invoiceDiscount), String(lineNetTotal)) > 0) throw new Error('Invoice discount cannot exceed invoice subtotal');
+            const totalAmount = Number(subtractMoney(String(lineNetTotal), String(invoiceDiscount)));
+            const totalTax = this.moneyTotal(lineAmounts.map(line => line.taxAmount));
+            const landedCostAmount = this.moneyValue(this.requireNonNegativeAmount(
+                Number(input.landed_cost_amount ?? this.moneyTotal(lineAmounts.map(line => line.landedCostAmount))),
                 'landed_cost_amount'
-            );
+            ));
             const landedCostAllocations = this.allocateLandedCosts(lineAmounts, landedCostAmount);
             const invoiceDiscountAllocations = this.allocateByLineNet(lineAmounts, invoiceDiscount);
 
@@ -689,7 +838,7 @@ export class InvoiceService {
                     product_id: line.product_id,
                     quantity: amounts.quantity,
                     unit_price: amounts.unitPrice,
-                    total_price: amounts.net - invoiceDiscountAllocations[index],
+                    total_price: Number(subtractMoney(String(amounts.net), String(invoiceDiscountAllocations[index]))),
                     tax_amount: amounts.taxAmount,
                     discount_amount: amounts.discountAmount,
                     discount_rate: amounts.discountRate,
@@ -702,12 +851,13 @@ export class InvoiceService {
                 sourceTable: 'purchase_invoices',
                 id,
                 invoiceNumber: input.invoice_number,
+                documentNumber: internalDocumentNumber,
                 status: 'DRAFT',
                 branchId: input.branch_id,
                 totalBeforeDiscount: lineGrossTotal,
                 totalAmount,
                 taxAmount: totalTax,
-                discountAmount: lineDiscountTotal + invoiceDiscount,
+                discountAmount: Number(addMoney(String(lineDiscountTotal), String(invoiceDiscount))),
                 createdBy: userId
             });
 
@@ -720,20 +870,33 @@ export class InvoiceService {
             const current = this.getPurchaseInvoice(id);
             if (!current) throw new Error('Invoice not found');
             if (current.status !== 'DRAFT') throw new Error('Only draft invoices can be updated');
+            this.validatePurchaseInvoiceReferences(input);
+            const internalDocumentNumber = this.getOrAllocateInvoiceDocumentNumber(
+                'PURCHASE_INVOICE',
+                id,
+                input.branch_id,
+                input.date
+            );
+
+            const duplicate = this.db.prepare(`
+                SELECT id FROM purchase_invoices
+                WHERE supplier_id = ? AND invoice_number = ? AND id <> ?
+            `).get(input.supplier_id, input.invoice_number, id);
+            if (duplicate) throw new Error(`Invoice number ${input.invoice_number} already exists for this supplier`);
 
             if (!input.lines || input.lines.length === 0) throw new Error('Invoice must have at least one line');
             const lineAmounts = input.lines.map(line => this.calculateLineNet(line));
-            const lineGrossTotal = lineAmounts.reduce((sum, line) => sum + line.gross, 0);
-            const lineDiscountTotal = lineAmounts.reduce((sum, line) => sum + line.discountAmount, 0);
-            const lineNetTotal = lineAmounts.reduce((sum, line) => sum + line.net, 0);
-            const invoiceDiscount = this.requireNonNegativeAmount(Number(input.discount_amount || 0), 'discount_amount');
-            if (invoiceDiscount > lineNetTotal) throw new Error('Invoice discount cannot exceed invoice subtotal');
-            const totalAmount = lineNetTotal - invoiceDiscount;
-            const totalTax = lineAmounts.reduce((sum, line) => sum + line.taxAmount, 0);
-            const landedCostAmount = this.requireNonNegativeAmount(
-                Number(input.landed_cost_amount ?? lineAmounts.reduce((sum, line) => sum + line.landedCostAmount, 0)),
+            const lineGrossTotal = this.moneyTotal(lineAmounts.map(line => line.gross));
+            const lineDiscountTotal = this.moneyTotal(lineAmounts.map(line => line.discountAmount));
+            const lineNetTotal = this.moneyTotal(lineAmounts.map(line => line.net));
+            const invoiceDiscount = this.moneyValue(this.requireNonNegativeAmount(Number(input.discount_amount || 0), 'discount_amount'));
+            if (compareMoney(String(invoiceDiscount), String(lineNetTotal)) > 0) throw new Error('Invoice discount cannot exceed invoice subtotal');
+            const totalAmount = Number(subtractMoney(String(lineNetTotal), String(invoiceDiscount)));
+            const totalTax = this.moneyTotal(lineAmounts.map(line => line.taxAmount));
+            const landedCostAmount = this.moneyValue(this.requireNonNegativeAmount(
+                Number(input.landed_cost_amount ?? this.moneyTotal(lineAmounts.map(line => line.landedCostAmount))),
                 'landed_cost_amount'
-            );
+            ));
             const landedCostAllocations = this.allocateLandedCosts(lineAmounts, landedCostAmount);
             const invoiceDiscountAllocations = this.allocateByLineNet(lineAmounts, invoiceDiscount);
 
@@ -773,7 +936,7 @@ export class InvoiceService {
                     product_id: line.product_id,
                     quantity: amounts.quantity,
                     unit_price: amounts.unitPrice,
-                    total_price: amounts.net - invoiceDiscountAllocations[index],
+                    total_price: Number(subtractMoney(String(amounts.net), String(invoiceDiscountAllocations[index]))),
                     tax_amount: amounts.taxAmount,
                     discount_amount: amounts.discountAmount,
                     discount_rate: amounts.discountRate,
@@ -786,12 +949,13 @@ export class InvoiceService {
                 sourceTable: 'purchase_invoices',
                 id,
                 invoiceNumber: input.invoice_number,
+                documentNumber: internalDocumentNumber,
                 status: 'DRAFT',
                 branchId: input.branch_id,
                 totalBeforeDiscount: lineGrossTotal,
                 totalAmount,
                 taxAmount: totalTax,
-                discountAmount: lineDiscountTotal + invoiceDiscount
+                discountAmount: Number(addMoney(String(lineDiscountTotal), String(invoiceDiscount)))
             });
 
             return this.getPurchaseInvoice(id);
@@ -799,10 +963,47 @@ export class InvoiceService {
     }
 
     getPurchaseInvoice(id: string) {
-        const invoice = this.db.prepare('SELECT * FROM purchase_invoices WHERE id = ?').get(id) as any;
+        const invoice = this.db.prepare(`
+            SELECT pi.*, s.name AS supplier_name, s.phone AS supplier_phone,
+                   s.payable_account_id, a.code AS payable_account_code,
+                   b.name AS branch_name, d.document_number AS internal_document_number
+            FROM purchase_invoices pi
+            JOIN suppliers s ON s.id = pi.supplier_id
+            LEFT JOIN accounts a ON a.id = s.payable_account_id
+            JOIN branches b ON b.id = pi.branch_id
+            LEFT JOIN documents d ON d.document_type_code = 'PURCHASE_INVOICE' AND d.source_id = pi.id
+            WHERE pi.id = ?
+        `).get(id) as any;
         if (!invoice) return null;
-        const lines = this.db.prepare('SELECT * FROM purchase_invoice_lines WHERE invoice_id = ?').all(id);
+        const lines = this.db.prepare(`
+            SELECT pil.*, p.name AS product_name, p.sku AS product_sku,
+                   p.unit_id, u.name AS unit_name, u.abbreviation AS unit_abbr
+            FROM purchase_invoice_lines pil
+            JOIN products p ON p.id = pil.product_id
+            LEFT JOIN units u ON u.id = p.unit_id
+            WHERE pil.invoice_id = ?
+            ORDER BY pil.id ASC
+        `).all(id);
         return { ...invoice, lines };
+    }
+
+    private validatePurchaseInvoiceReferences(input: PurchaseInvoiceInput): void {
+        const supplier = this.db.prepare('SELECT id, is_active FROM suppliers WHERE id = ?').get(input.supplier_id) as { id: number; is_active: number } | undefined;
+        if (!supplier) throw new Error('Supplier not found');
+        if (supplier.is_active !== 1) throw new Error('Inactive supplier cannot be used on a purchase invoice');
+
+        const branch = this.db.prepare('SELECT id FROM branches WHERE id = ?').get(input.branch_id);
+        if (!branch) throw new Error('Branch not found');
+
+        const productLookup = this.db.prepare('SELECT id, is_active, type FROM products WHERE id = ?');
+        for (const line of input.lines || []) {
+            const product = productLookup.get(line.product_id) as { id: number; is_active: number; type: string } | undefined;
+            if (!product) throw new Error(`Product not found: ${line.product_id}`);
+            if (product.is_active !== 1) throw new Error(`Inactive product cannot be purchased: ${line.product_id}`);
+            if (String(product.type).toUpperCase() !== 'RAW_MATERIAL') {
+                throw new Error(`يمكن إضافة المواد الخام فقط إلى فاتورة المشتريات: ${line.product_id}`);
+            }
+        }
     }
 
     postPurchaseInvoice(id: string, userId: number) {
@@ -814,6 +1015,13 @@ export class InvoiceService {
 
             // --- Strict Validation ---
             if (!invoice.lines || invoice.lines.length === 0) throw new Error('Invoice must have at least one line');
+            this.validatePurchaseInvoiceReferences({
+                supplier_id: invoice.supplier_id,
+                branch_id: invoice.branch_id,
+                invoice_number: invoice.invoice_number,
+                date: invoice.date,
+                lines: invoice.lines
+            });
             
             const supplier = this.db.prepare('SELECT * FROM suppliers WHERE id = ?').get(invoice.supplier_id) as any;
             if (!supplier) throw new Error('Supplier not found');
@@ -839,7 +1047,7 @@ export class InvoiceService {
                     type: 'PURCHASE',
                     referenceId: invoice.id,
                     sourceType: 'PURCHASE_INVOICE',
-                    description: `Purchase Invoice ${invoice.invoice_number}`,
+                    description: `فاتورة شراء ${invoice.invoice_number}`,
                     date: invoice.date,
                     createdBy: userId
                 });
@@ -860,13 +1068,13 @@ export class InvoiceService {
                     account_id: inventoryAccount.id, 
                     debit: inventoryValue, 
                     credit: 0, 
-                    description: `Inventory Increase - Inv ${invoice.invoice_number}` 
+        description: `زيادة مخزون - فاتورة ${invoice.invoice_number}`
                 },
                 { 
                     account_id: supplier.payable_account_id, 
                     debit: 0, 
                     credit: inventoryValue + (invoice.tax_amount || 0), 
-                    description: `Payable to ${supplier.name} - Inv ${invoice.invoice_number}` 
+        description: `ذمة المورد ${supplier.name} - فاتورة ${invoice.invoice_number}`
                 }
             ];
 
@@ -876,13 +1084,13 @@ export class InvoiceService {
                     account_id: vatInputAccount.id,
                     debit: invoice.tax_amount,
                     credit: 0,
-                    description: `VAT Input - Inv ${invoice.invoice_number}`
+                    description: `ضريبة مدخلات - فاتورة ${invoice.invoice_number}`
                 });
             }
 
             const journal = this.accountingService.createJournalEntry({
                 date: invoice.date,
-                description: `Purchase Invoice ${invoice.invoice_number} - Supplier ${supplier.name}`,
+                description: `فاتورة شراء ${invoice.invoice_number} - المورد ${supplier.name}`,
                 source_type: 'PURCHASE_INVOICE',
                 source_id: invoice.id,
                 branch_id: invoice.branch_id,
@@ -906,6 +1114,12 @@ export class InvoiceService {
                 sourceTable: 'purchase_invoices',
                 id: invoice.id,
                 invoiceNumber: invoice.invoice_number,
+                documentNumber: this.getOrAllocateInvoiceDocumentNumber(
+                    'PURCHASE_INVOICE',
+                    invoice.id,
+                    invoice.branch_id,
+                    invoice.date
+                ),
                 status: 'DRAFT',
                 branchId: invoice.branch_id,
                 totalBeforeDiscount: Number(invoice.total_amount || 0)
@@ -932,20 +1146,23 @@ export class InvoiceService {
 
     createSalesInvoice(input: SalesInvoiceInput, userId: number) {
         return this.db.transaction(() => {
-            // Check for unique invoice number per customer
-            const existing = this.db.prepare('SELECT id FROM sales_invoices WHERE customer_id = ? AND invoice_number = ?').get(input.customer_id, input.invoice_number);
-            if (existing) throw new Error(`Invoice number ${input.invoice_number} already exists for this customer`);
-
             const id = crypto.randomUUID();
             if (!input.lines || input.lines.length === 0) throw new Error('Invoice must have at least one line');
+            if (!this.getCustomer(input.customer_id)) throw new Error('Customer not found');
+            if (!this.db.prepare('SELECT id FROM branches WHERE id = ?').get(input.branch_id)) throw new Error('Branch not found');
+            const invoiceNumber = this.documentService.allocateDocumentNumber(
+                'SALES_INVOICE',
+                input.branch_id,
+                new Date(`${input.date}T12:00:00`)
+            );
             const lineAmounts = input.lines.map(line => this.calculateLineNet(line));
-            const lineGrossTotal = lineAmounts.reduce((sum, line) => sum + line.gross, 0);
-            const lineDiscountTotal = lineAmounts.reduce((sum, line) => sum + line.discountAmount, 0);
-            const lineNetTotal = lineAmounts.reduce((sum, line) => sum + line.net, 0);
-            const invoiceDiscount = this.requireNonNegativeAmount(Number(input.discount_amount || 0), 'discount_amount');
-            if (invoiceDiscount > lineNetTotal) throw new Error('Invoice discount cannot exceed invoice subtotal');
-            const totalAmount = lineNetTotal - invoiceDiscount;
-            const totalTax = lineAmounts.reduce((sum, line) => sum + line.taxAmount, 0);
+            const lineGrossTotal = this.moneyTotal(lineAmounts.map(line => line.gross));
+            const lineDiscountTotal = this.moneyTotal(lineAmounts.map(line => line.discountAmount));
+            const lineNetTotal = this.moneyTotal(lineAmounts.map(line => line.net));
+            const invoiceDiscount = this.moneyValue(this.requireNonNegativeAmount(Number(input.discount_amount || 0), 'discount_amount'));
+            if (compareMoney(String(invoiceDiscount), String(lineNetTotal)) > 0) throw new Error('Invoice discount cannot exceed invoice subtotal');
+            const totalAmount = Number(subtractMoney(String(lineNetTotal), String(invoiceDiscount)));
+            const totalTax = this.moneyTotal(lineAmounts.map(line => line.taxAmount));
 
             this.db.prepare(`
                 INSERT INTO sales_invoices (
@@ -959,6 +1176,7 @@ export class InvoiceService {
             `).run({
                 id,
                 ...input,
+                invoice_number: invoiceNumber,
                 total_amount: totalAmount,
                 tax_amount: totalTax,
                 discount_amount: invoiceDiscount,
@@ -1003,13 +1221,13 @@ export class InvoiceService {
                 documentTypeCode: 'SALES_INVOICE',
                 sourceTable: 'sales_invoices',
                 id,
-                invoiceNumber: input.invoice_number,
+                invoiceNumber,
                 status: 'DRAFT',
                 branchId: input.branch_id,
                 totalBeforeDiscount: lineGrossTotal,
                 totalAmount,
                 taxAmount: totalTax,
-                discountAmount: lineDiscountTotal + invoiceDiscount,
+                discountAmount: Number(addMoney(String(lineDiscountTotal), String(invoiceDiscount))),
                 createdBy: userId
             });
 
@@ -1025,17 +1243,17 @@ export class InvoiceService {
 
             if (!input.lines || input.lines.length === 0) throw new Error('Invoice must have at least one line');
             const lineAmounts = input.lines.map(line => this.calculateLineNet(line));
-            const lineGrossTotal = lineAmounts.reduce((sum, line) => sum + line.gross, 0);
-            const lineDiscountTotal = lineAmounts.reduce((sum, line) => sum + line.discountAmount, 0);
-            const lineNetTotal = lineAmounts.reduce((sum, line) => sum + line.net, 0);
-            const invoiceDiscount = this.requireNonNegativeAmount(Number(input.discount_amount || 0), 'discount_amount');
-            if (invoiceDiscount > lineNetTotal) throw new Error('Invoice discount cannot exceed invoice subtotal');
-            const totalAmount = lineNetTotal - invoiceDiscount;
-            const totalTax = lineAmounts.reduce((sum, line) => sum + line.taxAmount, 0);
+            const lineGrossTotal = this.moneyTotal(lineAmounts.map(line => line.gross));
+            const lineDiscountTotal = this.moneyTotal(lineAmounts.map(line => line.discountAmount));
+            const lineNetTotal = this.moneyTotal(lineAmounts.map(line => line.net));
+            const invoiceDiscount = this.moneyValue(this.requireNonNegativeAmount(Number(input.discount_amount || 0), 'discount_amount'));
+            if (compareMoney(String(invoiceDiscount), String(lineNetTotal)) > 0) throw new Error('Invoice discount cannot exceed invoice subtotal');
+            const totalAmount = Number(subtractMoney(String(lineNetTotal), String(invoiceDiscount)));
+            const totalTax = this.moneyTotal(lineAmounts.map(line => line.taxAmount));
 
             this.db.prepare(`
                 UPDATE sales_invoices 
-                SET customer_id = @customer_id, branch_id = @branch_id, invoice_number = @invoice_number, 
+                SET customer_id = @customer_id, branch_id = @branch_id,
                     date = @date, total_amount = @total_amount, tax_amount = @total_tax,
                     discount_amount = @discount_amount, notes = @notes
                 WHERE id = @id
@@ -1085,13 +1303,13 @@ export class InvoiceService {
                 documentTypeCode: 'SALES_INVOICE',
                 sourceTable: 'sales_invoices',
                 id,
-                invoiceNumber: input.invoice_number,
+                invoiceNumber: current.invoice_number,
                 status: 'DRAFT',
                 branchId: input.branch_id,
                 totalBeforeDiscount: lineGrossTotal,
                 totalAmount,
                 taxAmount: totalTax,
-                discountAmount: lineDiscountTotal + invoiceDiscount
+                discountAmount: Number(addMoney(String(lineDiscountTotal), String(invoiceDiscount)))
             });
 
             return this.getSalesInvoice(id);
@@ -1099,9 +1317,26 @@ export class InvoiceService {
     }
 
     getSalesInvoice(id: string) {
-        const invoice = this.db.prepare('SELECT * FROM sales_invoices WHERE id = ?').get(id) as any;
+        const invoice = this.db.prepare(`
+            SELECT si.*, c.name AS customer_name, c.phone AS customer_phone,
+                   b.name AS branch_name,
+                   MAX(0, (si.total_amount + si.tax_amount) - COALESCE(si.paid_amount, 0)) AS due_amount,
+                   (si.total_amount + si.tax_amount) AS invoice_total
+            FROM sales_invoices si
+            JOIN customers c ON c.id = si.customer_id
+            JOIN branches b ON b.id = si.branch_id
+            WHERE si.id = ?
+        `).get(id) as any;
         if (!invoice) return null;
-        const lines = this.db.prepare('SELECT * FROM sales_invoice_lines WHERE invoice_id = ?').all(id);
+        const lines = this.db.prepare(`
+            SELECT sil.*, p.name AS product_name, p.sku AS product_sku,
+                   u.name AS unit_name, u.abbreviation AS unit_abbr
+            FROM sales_invoice_lines sil
+            JOIN products p ON p.id = sil.product_id
+            LEFT JOIN units u ON u.id = p.unit_id
+            WHERE sil.invoice_id = ?
+            ORDER BY sil.id
+        `).all(id);
         return { ...invoice, lines };
     }
 
@@ -1281,6 +1516,8 @@ export class InvoiceService {
             if (!invoice) throw new Error('Invoice not found');
             if (invoice.status !== 'POSTED') throw new Error('Only posted invoices can receive payments');
             const amount = this.requirePositiveAmount(Number(data.amount), 'amount');
+            const allowedPaymentAccount = this.listCustomerPaymentAccounts().some((account: any) => account.id === data.account_id);
+            if (!allowedPaymentAccount) throw new Error('Customer receipts must use an active cash or bank account');
             const invoiceTotal = Number(invoice.total_amount || 0) + Number(invoice.tax_amount || 0);
             const paidAmount = Number(invoice.paid_amount || 0);
             if (paidAmount + amount > invoiceTotal + 0.001) {
@@ -1337,7 +1574,12 @@ export class InvoiceService {
                     createdBy: userId ?? null
                 });
             }
-            const reversal = this.accountingService.reverseEntry(invoice.journal_entry_id, userId);
+            const reversalSourceId = `PURCHASE_RETURN-${invoice.id}`;
+            const reversal = this.accountingService.reverseEntry(invoice.journal_entry_id, userId, {
+                sourceType: 'PURCHASE_RETURN',
+                sourceId: reversalSourceId,
+                description: `مرتجع شراء ${invoice.invoice_number} - ${reversalReason}`
+            });
             this.db.prepare(`
                 UPDATE purchase_invoices
                 SET status = 'CANCELLED',
@@ -1355,7 +1597,7 @@ export class InvoiceService {
             this.documentService.upsertDocument({
                 documentTypeCode: 'PURCHASE_RETURN',
                 sourceTable: null,
-                sourceId: `PURCHASE_RETURN-${invoice.id}`,
+                sourceId: reversalSourceId,
                 documentNumber: `RETURN-${invoice.invoice_number}`,
                 status: 'POSTED',
                 branchId: invoice.branch_id,
@@ -1370,7 +1612,7 @@ export class InvoiceService {
             });
             this.documentService.linkDocuments({
                 sourceDocumentType: 'PURCHASE_RETURN',
-                sourceDocumentId: `PURCHASE_RETURN-${invoice.id}`,
+                sourceDocumentId: reversalSourceId,
                 linkedDocumentType: 'PURCHASE_INVOICE',
                 linkedDocumentId: id,
                 linkType: 'REVERSAL_OF',
@@ -1387,6 +1629,10 @@ export class InvoiceService {
             if (invoice.status !== 'POSTED' || !invoice.journal_entry_id) {
                 throw new Error('Only posted sales invoices can be reversed');
             }
+            if (Number(invoice.paid_amount || 0) > 0.001) {
+                throw new Error('Paid sales invoices cannot be returned before reversing their receipts');
+            }
+            if (!String(reversalReason || '').trim()) throw new Error('Reversal reason is required');
             for (const line of invoice.lines || []) {
                 this.inventoryService.returnStock({
                     branchId: invoice.branch_id,
@@ -1400,7 +1646,12 @@ export class InvoiceService {
                     createdBy: userId ?? null
                 });
             }
-            const reversal = this.accountingService.reverseEntry(invoice.journal_entry_id, userId);
+            const reversalSourceId = `SALES_RETURN-${invoice.id}`;
+            const reversal = this.accountingService.reverseEntry(invoice.journal_entry_id, userId, {
+                sourceType: 'SALES_RETURN',
+                sourceId: reversalSourceId,
+                description: `Sales Return ${invoice.invoice_number} - ${reversalReason}`
+            });
             this.db.prepare(`
                 UPDATE sales_invoices
                 SET status = 'CANCELLED',
@@ -1418,7 +1669,7 @@ export class InvoiceService {
             this.documentService.upsertDocument({
                 documentTypeCode: 'SALES_RETURN',
                 sourceTable: 'returns',
-                sourceId: `SALES_RETURN-${invoice.id}`,
+                sourceId: reversalSourceId,
                 documentNumber: `RETURN-${invoice.invoice_number}`,
                 status: 'POSTED',
                 branchId: invoice.branch_id,
@@ -1433,7 +1684,7 @@ export class InvoiceService {
             });
             this.documentService.linkDocuments({
                 sourceDocumentType: 'SALES_RETURN',
-                sourceDocumentId: `SALES_RETURN-${invoice.id}`,
+                sourceDocumentId: reversalSourceId,
                 linkedDocumentType: 'SALES_INVOICE',
                 linkedDocumentId: id,
                 linkType: 'REVERSAL_OF',
@@ -1461,7 +1712,7 @@ export class InvoiceService {
     getSupplierStatement(supplierId: number, filters: { startDate?: string; endDate?: string } = {}) {
         const supplier = this.getSupplier(supplierId);
         if (!supplier?.payable_account_id) throw new Error('Supplier does not have a linked payable account');
-        return this.getPartyStatement({
+        const statement = this.getPartyStatement({
             accountId: supplier.payable_account_id,
             party: supplier,
             startDate: filters.startDate,
@@ -1471,6 +1722,47 @@ export class InvoiceService {
             paymentTypes: ['SUPPLIER_PAYMENT'],
             returnTypes: ['PURCHASE_RETURN']
         });
+        const invoiceIds = Array.from(new Set(
+            statement.items
+                .filter(item => item.source_type === 'PURCHASE_INVOICE' && item.source_id)
+                .map(item => String(item.source_id))
+        ));
+        if (!invoiceIds.length) return statement;
+
+        const placeholders = invoiceIds.map(() => '?').join(', ');
+        const invoiceLines = this.db.prepare(`
+            SELECT pil.invoice_id, pil.product_id, p.name as product_name, p.sku,
+                   pil.quantity, pil.unit_price, pil.total_price, pil.tax_amount
+            FROM purchase_invoice_lines pil
+            JOIN products p ON p.id = pil.product_id
+            WHERE pil.invoice_id IN (${placeholders})
+            ORDER BY pil.invoice_id, pil.id
+        `).all(...invoiceIds) as any[];
+        const linesByInvoice = new Map<string, any[]>();
+        for (const line of invoiceLines) {
+            const key = String(line.invoice_id);
+            const lines = linesByInvoice.get(key) || [];
+            lines.push({
+                product_id: Number(line.product_id),
+                product_name: line.product_name,
+                sku: line.sku,
+                quantity: Number(line.quantity || 0),
+                unit_price: Number(line.unit_price || 0),
+                total_price: Number(line.total_price || 0),
+                tax_amount: Number(line.tax_amount || 0)
+            });
+            linesByInvoice.set(key, lines);
+        }
+
+        return {
+            ...statement,
+            items: statement.items.map(item => ({
+                ...item,
+                invoice_items: item.source_type === 'PURCHASE_INVOICE' && item.source_id
+                    ? (linesByInvoice.get(String(item.source_id)) || [])
+                    : []
+            }))
+        };
     }
 
     private getPartyStatement(input: {
@@ -1489,7 +1781,7 @@ export class InvoiceService {
         const openingParams: any[] = [input.accountId];
         const openingClauses = ['jl.account_id = ?', 'je.posted = 1'];
         if (input.startDate) {
-            openingClauses.push('je.date < ?');
+            openingClauses.push('date(je.date) < date(?)');
             openingParams.push(input.startDate);
         }
         const opening = input.startDate
@@ -1504,18 +1796,36 @@ export class InvoiceService {
         const params: any[] = [input.accountId];
         const clauses = ['jl.account_id = ?', 'je.posted = 1'];
         if (input.startDate) {
-            clauses.push('je.date >= ?');
+            clauses.push('date(je.date) >= date(?)');
             params.push(input.startDate);
         }
         if (input.endDate) {
-            clauses.push('je.date <= ?');
+            clauses.push('date(je.date) <= date(?)');
             params.push(input.endDate);
         }
         const rows = this.db.prepare(`
             SELECT je.id as journal_entry_id, je.date, je.description, je.source_type, je.source_id,
-                   jl.debit, jl.credit, jl.description as line_description
+                   jl.debit, jl.credit, jl.description as line_description,
+                   COALESCE(pi.invoice_number, si.invoice_number, d.document_number) as document_number,
+                   d.document_number as internal_document_number,
+                   COALESCE(pi.status, si.status, d.status) as document_status,
+                   COALESCE(sp.reference_number, cr.reference_number) as reference_number,
+                   COALESCE(sp.payment_method, cr.payment_method) as payment_method,
+                   COALESCE(sp.notes, cr.notes) as notes,
+                   b.name as branch_name
             FROM journal_lines jl
             JOIN journal_entries je ON je.id = jl.entry_id
+            LEFT JOIN documents d
+                   ON d.document_type_code = je.source_type AND d.source_id = je.source_id
+            LEFT JOIN purchase_invoices pi
+                   ON je.source_type = 'PURCHASE_INVOICE' AND pi.id = je.source_id
+            LEFT JOIN sales_invoices si
+                   ON je.source_type = 'SALES_INVOICE' AND si.id = je.source_id
+            LEFT JOIN supplier_payments sp
+                   ON je.source_type = 'SUPPLIER_PAYMENT' AND sp.id = je.source_id
+            LEFT JOIN customer_receipts cr
+                   ON je.source_type = 'CUSTOMER_RECEIPT' AND cr.id = je.source_id
+            LEFT JOIN branches b ON b.id = je.branch_id
             WHERE ${clauses.join(' AND ')}
             ORDER BY je.date ASC, je.created_at ASC, jl.id ASC
         `).all(...params) as any[];
@@ -1530,7 +1840,9 @@ export class InvoiceService {
                     ? 'payment'
                     : input.returnTypes.includes(row.source_type)
                         ? 'return'
-                        : 'journal';
+                        : row.source_type === 'OPENING_BALANCE'
+                            ? 'opening'
+                            : 'journal';
             return { ...row, type, amount, running_balance: running };
         });
 
@@ -1544,6 +1856,11 @@ export class InvoiceService {
 
     private getAccountByCode(code: string) {
         return this.db.prepare('SELECT id FROM accounts WHERE code = ?').get(code) as { id: number } | undefined;
+    }
+
+    private getDefaultBranchId(): number | null {
+        const branch = this.db.prepare('SELECT id FROM branches ORDER BY id LIMIT 1').get() as { id: number } | undefined;
+        return branch ? Number(branch.id) : null;
     }
 
     private getAccountBySystemRole(role: string) {
@@ -1560,13 +1877,105 @@ export class InvoiceService {
         return this.db.prepare(`SELECT pi.*, s.name as supplier_name FROM purchase_invoices pi JOIN suppliers s ON s.id = pi.supplier_id ${where} ORDER BY pi.date DESC`).all(...params);
     }
 
-    listSalesInvoices(filters: { customerId?: number; branchId?: number; status?: string } = {}) {
+    private buildSalesInvoiceWhere(filters: SalesInvoiceListFilters = {}, forcePosted = false) {
         const clauses: string[] = [];
-        const params: any[] = [];
-        if (filters.customerId) { clauses.push('customer_id = ?'); params.push(filters.customerId); }
-        if (filters.branchId) { clauses.push('branch_id = ?'); params.push(filters.branchId); }
-        if (filters.status) { clauses.push('status = ?'); params.push(filters.status); }
-        const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-        return this.db.prepare(`SELECT si.*, c.name as customer_name FROM sales_invoices si JOIN customers c ON c.id = si.customer_id ${where} ORDER BY si.date DESC`).all(...params);
+        const params: Array<string | number> = [];
+        if (filters.customerId) { clauses.push('si.customer_id = ?'); params.push(Number(filters.customerId)); }
+        if (filters.branchId) { clauses.push('si.branch_id = ?'); params.push(Number(filters.branchId)); }
+        if (forcePosted) {
+            clauses.push("si.status = 'POSTED'");
+            if (filters.status && String(filters.status).toUpperCase() !== 'POSTED') clauses.push('1 = 0');
+        } else if (filters.status) {
+            clauses.push('si.status = ?');
+            params.push(String(filters.status).toUpperCase());
+        }
+        const search = String(filters.search || '').trim();
+        if (search) {
+            clauses.push('(si.invoice_number LIKE ? OR c.name LIKE ? OR b.name LIKE ?)');
+            const pattern = `%${search}%`;
+            params.push(pattern, pattern, pattern);
+        }
+        return {
+            sql: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '',
+            params
+        };
+    }
+
+    listSalesInvoices(filters: SalesInvoiceListFilters = {}) {
+        const where = this.buildSalesInvoiceWhere(filters);
+        return this.db.prepare(`
+            SELECT si.*, c.name AS customer_name, b.name AS branch_name,
+                   (si.total_amount + si.tax_amount) AS invoice_total,
+                   MAX(0, (si.total_amount + si.tax_amount) - COALESCE(si.paid_amount, 0)) AS due_amount
+            FROM sales_invoices si
+            JOIN customers c ON c.id = si.customer_id
+            JOIN branches b ON b.id = si.branch_id
+            ${where.sql}
+            ORDER BY si.date DESC, si.created_at DESC, si.id ASC
+        `).all(...where.params);
+    }
+
+    listSalesInvoicesPage(filters: SalesInvoiceListFilters = {}) {
+        const requestedPage = Number(filters.page || 1);
+        const requestedPageSize = Number(filters.pageSize || 25);
+        const page = Number.isFinite(requestedPage) ? Math.max(1, Math.trunc(requestedPage)) : 1;
+        const pageSize = Number.isFinite(requestedPageSize)
+            ? Math.min(200, Math.max(10, Math.trunc(requestedPageSize)))
+            : 25;
+        const offset = (page - 1) * pageSize;
+        const where = this.buildSalesInvoiceWhere(filters);
+        const sortColumns: Record<string, string> = {
+            invoice_number: 'si.invoice_number',
+            date: 'si.date',
+            customer_name: 'c.name',
+            branch_name: 'b.name',
+            invoice_total: '(si.total_amount + si.tax_amount)',
+            status: 'si.status',
+            payment_status: 'si.payment_status',
+            created_at: 'si.created_at'
+        };
+        const sortColumn = sortColumns[String(filters.sortBy || '')] || 'si.date';
+        const sortDirection = String(filters.sortDir || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+        const items = this.db.prepare(`
+            SELECT si.*, c.name AS customer_name, b.name AS branch_name,
+                   (si.total_amount + si.tax_amount) AS invoice_total,
+                   MAX(0, (si.total_amount + si.tax_amount) - COALESCE(si.paid_amount, 0)) AS due_amount
+            FROM sales_invoices si
+            JOIN customers c ON c.id = si.customer_id
+            JOIN branches b ON b.id = si.branch_id
+            ${where.sql}
+            ORDER BY ${sortColumn} ${sortDirection}, si.id ASC
+            LIMIT ? OFFSET ?
+        `).all(...where.params, pageSize, offset);
+        const count = this.db.prepare(`
+            SELECT COUNT(*) AS count
+            FROM sales_invoices si
+            JOIN customers c ON c.id = si.customer_id
+            JOIN branches b ON b.id = si.branch_id
+            ${where.sql}
+        `).get(...where.params) as { count: number };
+        const total = Number(count?.count || 0);
+        return {
+            items,
+            pagination: {
+                page,
+                pageSize,
+                total,
+                pageCount: Math.max(1, Math.ceil(total / pageSize))
+            }
+        };
+    }
+
+    getSalesInvoiceSummary(filters: SalesInvoiceListFilters = {}) {
+        const where = this.buildSalesInvoiceWhere(filters, true);
+        return this.db.prepare(`
+            SELECT COUNT(*) AS posted_count,
+                   COALESCE(SUM(si.total_amount + si.tax_amount), 0) AS total_sales,
+                   COALESCE(SUM(MAX(0, (si.total_amount + si.tax_amount) - COALESCE(si.paid_amount, 0))), 0) AS outstanding_amount
+            FROM sales_invoices si
+            JOIN customers c ON c.id = si.customer_id
+            JOIN branches b ON b.id = si.branch_id
+            ${where.sql}
+        `).get(...where.params) as { posted_count: number; total_sales: number; outstanding_amount: number };
     }
 }

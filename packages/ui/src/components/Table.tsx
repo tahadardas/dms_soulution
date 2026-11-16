@@ -14,27 +14,64 @@ export interface TableProps<T> {
     columns: Column<T>[];
     onRowClick?: (item: T) => void;
     isLoading?: boolean;
+    loadingMessage?: string;
+    emptyMessage?: string;
+    stickyHeader?: boolean;
+    stickyFirstColumn?: boolean;
+    footer?: React.ReactNode;
+    density?: 'compact' | 'comfortable';
 }
 
-export function Table<T extends { id?: string | number }>({ data, columns, onRowClick, isLoading }: TableProps<T>) {
+const STICKY_HEADER_ROW_THRESHOLD = 15;
+
+export function Table<T extends { id?: string | number }>({
+    data,
+    columns,
+    onRowClick,
+    isLoading,
+    loadingMessage = 'جاري التحميل...',
+    emptyMessage = 'لا توجد بيانات',
+    stickyHeader,
+    stickyFirstColumn = false,
+    footer,
+    density = 'comfortable'
+}: TableProps<T>) {
+    const headerSticks = stickyHeader ?? data.length > STICKY_HEADER_ROW_THRESHOLD;
+    const containerClassName = [
+        'dms-table-container',
+        headerSticks ? 'dms-table-container--sticky' : '',
+        stickyFirstColumn ? 'dms-table-container--sticky-first' : ''
+    ].filter(Boolean).join(' ');
+
+    const tableClassName = [
+        'dms-table',
+        density === 'compact' ? 'dms-table--compact' : ''
+    ].filter(Boolean).join(' ');
+
     return (
-        <div className="dms-table-container">
-            <table className="dms-table">
+        <div className={containerClassName}>
+            <table className={tableClassName}>
                 <thead>
                     <tr>
                         {columns.map((col, idx) => (
-                            <th key={idx} style={{ width: col.width }}>{col.header}</th>
+                            <th
+                                key={idx}
+                                style={{ width: col.width }}
+                                className={col.type === 'numeric' ? 'numeric' : ''}
+                            >
+                                {col.header}
+                            </th>
                         ))}
                     </tr>
                 </thead>
                 <tbody>
                     {isLoading ? (
                         <tr>
-                            <td colSpan={columns.length} className="dms-table-loading">Loading...</td>
+                            <td colSpan={columns.length} className="dms-table-loading">{loadingMessage}</td>
                         </tr>
                     ) : data.length === 0 ? (
                         <tr>
-                            <td colSpan={columns.length} className="dms-table-empty">No data found</td>
+                            <td colSpan={columns.length} className="dms-table-empty">{emptyMessage}</td>
                         </tr>
                     ) : (
                         data.map((row, rowIdx) => (
@@ -52,6 +89,11 @@ export function Table<T extends { id?: string | number }>({ data, columns, onRow
                         ))
                     )}
                 </tbody>
+                {footer && (
+                    <tfoot className="dms-table-footer">
+                        {footer}
+                    </tfoot>
+                )}
             </table>
         </div>
     );

@@ -13,7 +13,8 @@ import {
     PageHeader,
     Tabs,
     Switch,
-    useToast
+    useToast,
+    useConfirmDialog
 } from '@dms/ui';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../hooks/useApi';
@@ -33,6 +34,7 @@ const DeliveryCouriersPage: React.FC = () => {
     const api = useApi();
     const { formatCurrency } = useCurrencyFormatter();
     const toast = useToast();
+    const { confirm, confirmationDialog } = useConfirmDialog();
     
     const [couriers, setCouriers] = useState<Courier[]>([]);
     const [stats, setStats] = useState<any[]>([]);
@@ -108,7 +110,10 @@ const DeliveryCouriersPage: React.FC = () => {
     };
 
     const handleDelete = async (courier: Courier) => {
-        if (!window.confirm(t('delivery.deleteConfirm', 'هل أنت متأكد من حذف مندوب التوصيل؟'))) return;
+        if (!await confirm({
+            message: t('delivery.deleteConfirm', 'هل أنت متأكد من حذف مندوب التوصيل؟'),
+            confirmLabel: t('common.delete'), cancelLabel: t('common.cancel'), destructive: true
+        })) return;
         try {
             await api(`/delivery-couriers/${courier.id}`, {
                 method: 'DELETE'
@@ -121,7 +126,10 @@ const DeliveryCouriersPage: React.FC = () => {
     };
 
     const handlePayCommission = async (courierId: number) => {
-        if (!window.confirm(t('delivery.settleConfirm'))) return;
+        if (!await confirm({
+            message: t('delivery.settleConfirm'),
+            confirmLabel: t('common.confirm'), cancelLabel: t('common.cancel')
+        })) return;
         try {
             await api(`/delivery-couriers/${courierId}/pay-commission`, {
                 method: 'POST',
@@ -223,6 +231,7 @@ const DeliveryCouriersPage: React.FC = () => {
 
     return (
         <div className="delivery-couriers-page">
+            {confirmationDialog}
             <PageHeader 
                 title={t('delivery.title')} 
                 subtitle={t('delivery.subtitle')}

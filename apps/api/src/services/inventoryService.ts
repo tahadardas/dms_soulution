@@ -27,7 +27,7 @@ export interface ProductFilters {
 
 export interface ProductInput {
     name: string;
-    sku: string;
+    sku?: string;
     type: string;
     price: number;
     description?: string | null;
@@ -49,6 +49,24 @@ export interface RecipeLineInput {
     notes?: string | null;
 }
 
+export interface ProductNotePreset {
+    id: number;
+    product_id: number;
+    label: string;
+    is_active: number;
+    sort_order: number;
+    created_by?: number | null;
+    created_at?: string | null;
+    updated_by?: number | null;
+    updated_at?: string | null;
+}
+
+export interface ProductNotePresetInput {
+    label: string;
+    is_active?: number | boolean | null;
+    sort_order?: number | null;
+}
+
 export interface InventoryItemFilters {
     search?: string;
     categoryId?: number;
@@ -66,6 +84,8 @@ export interface MovementFilters {
     productId?: number;
     page?: number;
     pageSize?: number;
+    sortBy?: string;
+    sortDir?: string;
 }
 
 export interface TransferInput {
@@ -218,45 +238,113 @@ export class InventoryService {
         this.settingsService = new SettingsService(db);
     }
 
+    private buildAutomaticProductSku(productId: number): string {
+        let sequence = productId;
+        while (true) {
+            const candidate = `PRD-${String(sequence).padStart(6, '0')}`;
+            const existing = this.db.prepare('SELECT 1 FROM products WHERE sku = ?').get(candidate);
+            if (!existing) return candidate;
+            sequence += 1;
+        }
+    }
+
+    private normalizeProductInput(product: ProductInput): ProductInput {
+        const name = String(product.name || '').trim();
+        const type = String(product.type || '').toUpperCase();
+        const price = Number(product.price);
+        const minStockLevel = product.min_stock_level === null || product.min_stock_level === undefined
+            ? null
+            : Number(product.min_stock_level);
+
+        if (!name) throw new Error('Product name is required');
+        if (!['FINISHED_GOOD', 'RAW_MATERIAL', 'SERVICE'].includes(type)) {
+            throw new Error('Invalid product type');
+        }
+        if (!Number.isFinite(price) || price < 0) throw new Error('Product price must be zero or greater');
+        if (minStockLevel !== null && (!Number.isFinite(minStockLevel) || minStockLevel < 0)) {
+            throw new Error('Minimum stock level must be zero or greater');
+        }
+
+        return {
+            ...product,
+            name,
+            type,
+            price,
+            min_stock_level: minStockLevel
+        };
+    }
+
     createProduct(product: ProductInput, userId?: number) {
         const stmt = this.db.prepare(`
             INSERT INTO products (
                 name, sku, type, description, price, cost, stock_quantity, min_stock_level,
                 category_id, unit_id, base_unit_id, image_url, image_path, thumbnail_url,
-                is_active, created_by, updated_by, updated_at
+                is_active, pos_sort_order, created_by, updated_by, updated_at
             )
             VALUES (
                 @name, @sku, @type, @description, @price, 0, 0, @min_stock_level,
                 @category_id, @unit_id, @base_unit_id, @image_url, @image_path, @thumbnail_url,
-                @is_active, @created_by, @updated_by, datetime('now')
+                @is_active, (SELECT COALESCE(MAX(pos_sort_order), 0) + 10 FROM products),
+                @created_by, @updated_by, datetime('now')
             )
         `);
-        const payload = {
-            ...product,
-            description: product.description ?? null,
-            image_url: product.image_url ?? null,
-            image_path: product.image_path ?? null,
-            thumbnail_url: product.thumbnail_url ?? null,
-            min_stock_level: product.min_stock_level ?? null,
-            category_id: product.category_id ?? null,
-            unit_id: product.unit_id ?? null,
-            base_unit_id: product.base_unit_id ?? product.unit_id ?? null,
-            is_active: typeof product.is_active === 'boolean' ? (product.is_active ? 1 : 0) : (product.is_active ?? 1),
-            created_by: userId ?? null,
-            updated_by: userId ?? null
-        };
-        const info = stmt.run(payload);
-        return { ...payload, id: info.lastInsertRowid, stock_quantity: 0, cost: 0 };
+        return this.db.transaction(() => {
+            const normalizedProduct = this.normalizeProductInput(product);
+            const payload = {
+                ...normalizedProduct,
+                sku: `__AUTO__${crypto.randomUUID()}`,
+                description: normalizedProduct.description ?? null,
+                image_url: normalizedProduct.image_url ?? null,
+                image_path: normalizedProduct.image_path ?? null,
+                thumbnail_url: normalizedProduct.thumbnail_url ?? null,
+                min_stock_level: normalizedProduct.min_stock_level ?? null,
+                category_id: normalizedProduct.category_id ?? null,
+                unit_id: normalizedProduct.unit_id ?? null,
+                base_unit_id: normalizedProduct.base_unit_id ?? normalizedProduct.unit_id ?? null,
+                is_active: typeof normalizedProduct.is_active === 'boolean'
+                    ? (normalizedProduct.is_active ? 1 : 0)
+                    : (normalizedProduct.is_active ?? 1),
+                created_by: userId ?? null,
+                updated_by: userId ?? null
+            };
+            const info = stmt.run(payload);
+            const id = Number(info.lastInsertRowid);
+            const sku = this.buildAutomaticProductSku(id);
+            this.db.prepare('UPDATE products SET sku = ? WHERE id = ?').run(sku, id);
+            return this.getProductById(id);
+        })();
+    }
+
+    private ensureCategoryExists(categoryId: number | null | undefined): void {
+        if (categoryId === null || categoryId === undefined) return;
+        const row = this.db.prepare('SELECT id FROM categories WHERE id = ?').get(categoryId) as { id: number } | undefined;
+        if (!row) throw new Error(`التصنيف ${categoryId} غير موجود`);
+    }
+
+    private ensureUnitExists(unitId: number | null | undefined, fieldName = 'unit'): void {
+        if (unitId === null || unitId === undefined) return;
+        const row = this.db.prepare('SELECT id FROM units WHERE id = ?').get(unitId) as { id: number } | undefined;
+        if (!row) {
+            const label = fieldName === 'Base unit' ? 'وحدة القياس الأساسية' : fieldName === 'Recipe unit' ? 'وحدة مكون الوصفة' : 'وحدة القياس';
+            throw new Error(`${label} ${unitId} غير موجودة`);
+        }
     }
 
     updateProduct(id: number, updates: Partial<ProductInput>, userId?: number) {
-        const current = this.getProductById(id);
+        const current = this.getProductById(id) as (ProductInput & { id: number; sku: string }) | undefined;
         if (!current) throw new Error('Product not found');
-        const next = {
+        const next = this.normalizeProductInput({
             ...current,
-            ...updates
-        };
-        this.db.prepare(`
+            ...updates,
+            sku: current.sku
+        });
+        // Validate foreign keys before update to provide clear errors instead of raw FK constraint
+        this.ensureCategoryExists(next.category_id);
+        this.ensureUnitExists(next.unit_id, 'Unit');
+        const effectiveBaseUnitId = next.base_unit_id ?? next.unit_id ?? null;
+        this.ensureUnitExists(effectiveBaseUnitId, 'Base unit');
+        try {
+            this.db.prepare(`
             UPDATE products
             SET name = @name,
                 sku = @sku,
@@ -275,22 +363,29 @@ export class InventoryService {
                 updated_at = datetime('now')
             WHERE id = @id
         `).run({
-            id,
-            name: next.name,
-            sku: next.sku,
-            type: next.type,
-            description: next.description ?? null,
-            image_url: next.image_url ?? null,
-            image_path: next.image_path ?? null,
-            thumbnail_url: next.thumbnail_url ?? null,
-            price: next.price,
-            min_stock_level: next.min_stock_level ?? null,
-            category_id: next.category_id ?? null,
-            unit_id: next.unit_id ?? null,
-            base_unit_id: next.base_unit_id ?? next.unit_id ?? null,
-            is_active: typeof next.is_active === 'boolean' ? (next.is_active ? 1 : 0) : (next.is_active ?? 1),
-            updated_by: userId ?? null
-        });
+                id,
+                name: next.name,
+                sku: next.sku,
+                type: next.type,
+                description: next.description ?? null,
+                image_url: next.image_url ?? null,
+                image_path: next.image_path ?? null,
+                thumbnail_url: next.thumbnail_url ?? null,
+                price: next.price,
+                min_stock_level: next.min_stock_level ?? null,
+                category_id: next.category_id ?? null,
+                unit_id: next.unit_id ?? null,
+                base_unit_id: effectiveBaseUnitId,
+                is_active: typeof next.is_active === 'boolean' ? (next.is_active ? 1 : 0) : (next.is_active ?? 1),
+                updated_by: userId ?? null
+            });
+        } catch (error: unknown) {
+            const msg = error instanceof Error ? error.message : String(error);
+            if (msg.includes('FOREIGN KEY constraint failed')) {
+                throw new Error('بيانات التصنيف أو وحدة القياس غير صحيحة');
+            }
+            throw error;
+        }
         return this.getProductById(id);
     }
 
@@ -378,7 +473,7 @@ export class InventoryService {
 
     getPOSProducts(search: string, page: number, pageSize: number, categoryId?: number) {
         const offset = (page - 1) * pageSize;
-        const clauses: string[] = ['p.is_active = 1'];
+        const clauses: string[] = ['p.is_active = 1', "p.type <> 'RAW_MATERIAL'"];
         const params: any[] = [];
         const q = (search || '').trim();
 
@@ -417,51 +512,159 @@ export class InventoryService {
     }
 
     listCategories(includeInactive = true) {
-        const clause = includeInactive ? '' : 'WHERE is_active = 1';
+        const clause = includeInactive ? '' : 'WHERE c.is_active = 1';
         return this.db.prepare(`
-            SELECT * FROM categories ${clause} ORDER BY name
+            SELECT c.*, ks.name AS kitchen_station_name,
+                   (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.is_active = 1) AS product_count
+            FROM categories c
+            LEFT JOIN kitchen_stations ks ON ks.id = c.kitchen_station_id
+            ${clause}
+            ORDER BY c.name COLLATE NOCASE, c.id
         `).all();
     }
 
-    createCategory(data: { name: string; description?: string | null; color?: string | null }, userId?: number) {
+    getCategoryById(id: number) {
+        return this.db.prepare(`
+            SELECT c.*, ks.name AS kitchen_station_name,
+                   (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.is_active = 1) AS product_count
+            FROM categories c
+            LEFT JOIN kitchen_stations ks ON ks.id = c.kitchen_station_id
+            WHERE c.id = ?
+        `).get(id);
+    }
+
+    private ensureKitchenStationExists(stationId?: number | null): void {
+        if (stationId === null || stationId === undefined) return;
+        const row = this.db.prepare(
+            'SELECT id, is_active FROM kitchen_stations WHERE id = ?'
+        ).get(stationId) as { id: number; is_active: number } | undefined;
+        if (!row) throw new Error('محطة التحضير المحددة غير موجودة.');
+        if (Number(row.is_active) !== 1) throw new Error('محطة التحضير المحددة غير نشطة.');
+    }
+
+    private normalizeCategoryName(name: unknown, current?: string): string {
+        const normalized = name === undefined ? (current ?? '') : String(name).trim();
+        if (!normalized) throw new Error('اسم القسم مطلوب.');
+        return normalized;
+    }
+
+    private assertCategoryNameAvailable(name: string, excludeId?: number): void {
+        const duplicate = this.db.prepare(
+            'SELECT id FROM categories WHERE lower(name) = lower(?) AND (? IS NULL OR id <> ?) LIMIT 1'
+        ).get(name, excludeId ?? null, excludeId ?? null) as { id: number } | undefined;
+        if (duplicate) throw new Error('اسم القسم مستخدم بالفعل.');
+    }
+
+    createCategory(data: {
+        name: string;
+        description?: string | null;
+        color?: string | null;
+        kitchen_station_id?: number | null;
+    }, userId?: number) {
+        const name = this.normalizeCategoryName(data.name);
+        this.assertCategoryNameAvailable(name);
+        const stationId = data.kitchen_station_id ?? null;
+        this.ensureKitchenStationExists(stationId);
         const info = this.db.prepare(`
-            INSERT INTO categories (name, description, color, is_active, created_by, updated_by, updated_at)
-            VALUES (@name, @description, @color, 1, @created_by, @updated_by, datetime('now'))
+            INSERT INTO categories (name, description, color, kitchen_station_id, is_active, created_by, updated_by, updated_at)
+            VALUES (@name, @description, @color, @kitchen_station_id, 1, @created_by, @updated_by, datetime('now'))
         `).run({
-            name: data.name,
+            name,
             description: data.description ?? null,
             color: data.color ?? null,
+            kitchen_station_id: stationId,
             created_by: userId ?? null,
             updated_by: userId ?? null
         });
-        return { id: info.lastInsertRowid, name: data.name, description: data.description ?? null, color: data.color ?? null, is_active: 1 };
+        return this.getCategoryById(Number(info.lastInsertRowid));
     }
 
-    updateCategory(id: number, data: { name: string; description?: string | null; color?: string | null; is_active?: number | boolean }, userId?: number) {
+    updateCategory(id: number, data: {
+        name?: string;
+        description?: string | null;
+        color?: string | null;
+        kitchen_station_id?: number | null;
+        is_active?: number | boolean;
+    }, userId?: number) {
+        const current = this.db.prepare('SELECT * FROM categories WHERE id = ?').get(id) as {
+            id: number;
+            name: string;
+            description?: string | null;
+            color?: string | null;
+            kitchen_station_id?: number | null;
+            is_active?: number | boolean;
+        } | undefined;
+        if (!current) throw new Error('القسم غير موجود.');
+
+        const name = this.normalizeCategoryName(data.name, current.name);
+        this.assertCategoryNameAvailable(name, id);
+        const stationId = data.kitchen_station_id !== undefined
+            ? data.kitchen_station_id
+            : (current.kitchen_station_id ?? null);
+        this.ensureKitchenStationExists(stationId);
         this.db.prepare(`
             UPDATE categories
             SET name = @name,
                 description = @description,
                 color = @color,
+                kitchen_station_id = @kitchen_station_id,
                 is_active = @is_active,
                 updated_by = @updated_by,
                 updated_at = datetime('now')
             WHERE id = @id
         `).run({
             id,
-            name: data.name,
-            description: data.description ?? null,
-            color: data.color ?? null,
-            is_active: typeof data.is_active === 'boolean' ? (data.is_active ? 1 : 0) : (data.is_active ?? 1),
+            name,
+            description: data.description !== undefined ? (data.description ?? null) : (current.description ?? null),
+            color: data.color !== undefined ? (data.color ?? null) : (current.color ?? null),
+            kitchen_station_id: stationId,
+            is_active: data.is_active === undefined
+                ? Number(current.is_active ?? 1)
+                : (typeof data.is_active === 'boolean' ? (data.is_active ? 1 : 0) : data.is_active),
             updated_by: userId ?? null
         });
-        return this.db.prepare('SELECT * FROM categories WHERE id = ?').get(id);
+        return this.getCategoryById(id);
+    }
+
+    assignProductsToCategory(categoryId: number, productIds: number[], userId?: number) {
+        const category = this.db.prepare('SELECT id FROM categories WHERE id = ?').get(categoryId);
+        if (!category) throw new Error('القسم غير موجود.');
+        const ids = Array.from(new Set(
+            (Array.isArray(productIds) ? productIds : [])
+                .map(value => Number(value))
+                .filter(value => Number.isInteger(value) && value > 0)
+        ));
+
+        const run = this.db.transaction(() => {
+            const placeholders = ids.map(() => '?').join(', ');
+            const clearClause = ids.length > 0 ? `AND id NOT IN (${placeholders})` : '';
+            const cleared = this.db.prepare(`
+                UPDATE products
+                SET category_id = NULL, updated_by = ?, updated_at = datetime('now')
+                WHERE category_id = ? AND is_active = 1 ${clearClause}
+            `).run(userId ?? null, categoryId, ...ids).changes;
+            const assigned = ids.length > 0
+                ? this.db.prepare(`
+                    UPDATE products
+                    SET category_id = ?, updated_by = ?, updated_at = datetime('now')
+                    WHERE id IN (${placeholders})
+                `).run(categoryId, userId ?? null, ...ids).changes
+                : 0;
+            return { assigned, cleared };
+        });
+
+        return { success: true, ...run() };
     }
 
     archiveCategory(id: number, userId?: number) {
         this.db.prepare(`
             UPDATE categories SET is_active = 0, updated_by = ?, updated_at = datetime('now') WHERE id = ?
         `).run(userId ?? null, id);
+        // A deactivated department must stop receiving kitchen tickets.
+        this.db.prepare(`
+            DELETE FROM printer_routes
+            WHERE job_type = 'KOT' AND scope_type = 'CATEGORY' AND scope_value = ?
+        `).run(String(id));
         return { success: true };
     }
 
@@ -555,29 +758,147 @@ export class InventoryService {
     }
 
     replaceRecipe(productId: number, items: RecipeLineInput[], userId?: number) {
+        // Validate product exists
+        const product = this.getProductById(productId) as { id: number } | undefined;
+        if (!product) throw new Error('Product not found');
+        // Sanitize and validate items before transaction
+        const sanitized: RecipeLineInput[] = [];
+        for (const raw of items) {
+            const ingredientId = Number(raw.ingredient_id);
+            if (!Number.isInteger(ingredientId) || ingredientId <= 0) {
+                throw new Error('يجب اختيار مكون صحيح لكل سطر في الوصفة');
+            }
+            const ingredient = this.db.prepare('SELECT id FROM products WHERE id = ?').get(ingredientId) as { id: number } | undefined;
+            if (!ingredient) throw new Error(`المكون ${ingredientId} غير موجود`);
+            if (ingredientId === productId) throw new Error('لا يمكن أن يكون المنتج مكوناً لنفسه');
+            const quantity = Number(raw.quantity);
+            if (!Number.isFinite(quantity) || quantity <= 0) {
+                throw new Error('يجب أن تكون الكمية لكل سطر أكبر من الصفر');
+            }
+            let unitId: number | null = null;
+            if (raw.unit_id !== null && raw.unit_id !== undefined && String(raw.unit_id).trim() !== '') {
+                const parsed = Number(raw.unit_id);
+                if (!Number.isInteger(parsed) || parsed <= 0) {
+                    throw new Error('وحدة القياس في الوصفة غير صحيحة');
+                }
+                this.ensureUnitExists(parsed, 'Recipe unit');
+                unitId = parsed;
+            }
+            let wastePercent: number | null = null;
+            if (raw.waste_percent !== null && raw.waste_percent !== undefined && String(raw.waste_percent).trim() !== '') {
+                wastePercent = Number(raw.waste_percent);
+                if (!Number.isFinite(wastePercent) || wastePercent < 0 || wastePercent > 100) {
+                    throw new Error('نسبة الهدر يجب أن تكون بين 0 و 100');
+                }
+            }
+            sanitized.push({
+                ingredient_id: ingredientId,
+                quantity,
+                unit_id: unitId,
+                waste_percent: wastePercent,
+                notes: raw.notes ?? null
+            });
+        }
+
         const txn = this.db.transaction(() => {
             this.db.prepare('DELETE FROM recipes WHERE product_id = ?').run(productId);
             const insert = this.db.prepare(`
                 INSERT INTO recipes (product_id, ingredient_id, quantity, unit_id, waste_percent, notes, created_by, updated_by, updated_at)
                 VALUES (@product_id, @ingredient_id, @quantity, @unit_id, @waste_percent, @notes, @created_by, @updated_by, datetime('now'))
             `);
-            for (const item of items) {
-                insert.run({
-                    product_id: productId,
-                    ingredient_id: item.ingredient_id,
-                    quantity: item.quantity,
-                    unit_id: item.unit_id ?? null,
-                    waste_percent: item.waste_percent ?? null,
-                    notes: item.notes ?? null,
-                    created_by: userId ?? null,
-                    updated_by: userId ?? null
-                });
+            for (const item of sanitized) {
+                try {
+                    insert.run({
+                        product_id: productId,
+                        ingredient_id: item.ingredient_id,
+                        quantity: item.quantity,
+                        unit_id: item.unit_id ?? null,
+                        waste_percent: item.waste_percent ?? null,
+                        notes: item.notes ?? null,
+                        created_by: userId ?? null,
+                        updated_by: userId ?? null
+                    });
+                } catch (error: unknown) {
+                    const msg = error instanceof Error ? error.message : String(error);
+                    if (msg.includes('FOREIGN KEY constraint failed')) {
+                        throw new Error('مكون أو وحدة القياس في الوصفة غير صحيحة');
+                    }
+                    throw error;
+                }
             }
             this.db.prepare('UPDATE products SET updated_by = ?, updated_at = datetime(\'now\') WHERE id = ?')
                 .run(userId ?? null, productId);
         });
-        txn();
+        try {
+            txn();
+        } catch (error: unknown) {
+            const msg = error instanceof Error ? error.message : String(error);
+            if (msg.includes('FOREIGN KEY constraint failed')) {
+                throw new Error('مكون أو وحدة القياس في الوصفة غير صحيحة');
+            }
+            throw error;
+        }
         return this.getRecipe(productId);
+    }
+
+    getProductNotePresets(productId: number): ProductNotePreset[] {
+        const product = this.getProductById(productId) as { id: number } | undefined;
+        if (!product) throw new Error('Product not found');
+        return this.db.prepare(`
+            SELECT * FROM product_note_presets
+            WHERE product_id = ? AND is_active = 1
+            ORDER BY sort_order ASC, id ASC
+        `).all(productId) as ProductNotePreset[];
+    }
+
+    listProductNotePresets(productId: number, includeInactive = false): ProductNotePreset[] {
+        const product = this.getProductById(productId) as { id: number } | undefined;
+        if (!product) throw new Error('Product not found');
+        const clause = includeInactive ? '' : 'WHERE product_id = ? AND is_active = 1';
+        const params = includeInactive ? [] : [productId];
+        const sqlAll = includeInactive
+            ? `SELECT * FROM product_note_presets WHERE product_id = ? ORDER BY sort_order ASC, id ASC`
+            : `SELECT * FROM product_note_presets WHERE product_id = ? AND is_active = 1 ORDER BY sort_order ASC, id ASC`;
+        return this.db.prepare(sqlAll).all(productId) as ProductNotePreset[];
+    }
+
+    replaceProductNotePresets(productId: number, items: ProductNotePresetInput[], userId?: number): ProductNotePreset[] {
+        const product = this.getProductById(productId) as { id: number } | undefined;
+        if (!product) throw new Error('Product not found');
+        // Validate and sanitize
+        const sanitized: { label: string; sort_order: number }[] = [];
+        const seen = new Set<string>();
+        for (let idx = 0; idx < items.length; idx++) {
+            const raw = items[idx];
+            const label = String(raw.label || '').trim();
+            if (!label) throw new Error('نص الملاحظة مطلوب');
+            if (label.length > 80) throw new Error('نص الملاحظة طويل جداً (الحد 80 حرف)');
+            const normalized = label.toLowerCase();
+            if (seen.has(normalized)) throw new Error(`ملاحظة مكررة: ${label}`);
+            seen.add(normalized);
+            sanitized.push({ label, sort_order: idx });
+        }
+        if (sanitized.length > 20) throw new Error('الحد الأقصى 20 ملاحظة لكل منتج');
+
+        const txn = this.db.transaction(() => {
+            this.db.prepare('DELETE FROM product_note_presets WHERE product_id = ?').run(productId);
+            const insert = this.db.prepare(`
+                INSERT INTO product_note_presets (product_id, label, is_active, sort_order, created_by, updated_by, updated_at)
+                VALUES (@product_id, @label, 1, @sort_order, @created_by, @updated_by, datetime('now'))
+            `);
+            for (const item of sanitized) {
+                insert.run({
+                    product_id: productId,
+                    label: item.label,
+                    sort_order: item.sort_order,
+                    created_by: userId ?? null,
+                    updated_by: userId ?? null
+                });
+            }
+            this.db.prepare('UPDATE products SET updated_by = ?, updated_at = datetime(\'now\') WHERE id = ?').run(userId ?? null, productId);
+        });
+        txn();
+        return this.getProductNotePresets(productId);
     }
 
     private getInventorySettings() {
@@ -630,7 +951,7 @@ export class InventoryService {
             return existing.id;
         }
 
-        const created = this.db.prepare('INSERT INTO branches (name, settings) VALUES (?, ?)').run('Main Branch', '{}');
+        const created = this.db.prepare('INSERT INTO branches (name, settings) VALUES (?, ?)').run('الفرع الرئيسي', '{}');
         return Number(created.lastInsertRowid);
     }
 
@@ -1061,8 +1382,12 @@ export class InventoryService {
     }
 
     listMovements(filters: MovementFilters = {}) {
-        const page = filters.page || 1;
-        const pageSize = filters.pageSize || 50;
+        const requestedPage = Number(filters.page || 1);
+        const requestedPageSize = Number(filters.pageSize || 50);
+        const page = Number.isFinite(requestedPage) ? Math.max(1, Math.trunc(requestedPage)) : 1;
+        const pageSize = Number.isFinite(requestedPageSize)
+            ? Math.min(200, Math.max(10, Math.trunc(requestedPageSize)))
+            : 50;
         const offset = (page - 1) * pageSize;
         const clauses: string[] = [];
         const params: any[] = [];
@@ -1089,6 +1414,15 @@ export class InventoryService {
         }
 
         const whereClause = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+        const sortColumns: Record<string, string> = {
+            date: 'm.date',
+            product_name: 'p.name',
+            type: 'm.type',
+            quantity: 'm.quantity',
+            branch_name: 'b.name'
+        };
+        const sortColumn = sortColumns[String(filters.sortBy || '')] || 'm.date';
+        const sortDirection = String(filters.sortDir || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
 
         const countRow = this.db.prepare(`
             SELECT COUNT(*) as count
@@ -1103,11 +1437,32 @@ export class InventoryService {
             LEFT JOIN branches b ON b.id = m.branch_id
             LEFT JOIN users u ON u.id = m.created_by
             ${whereClause}
-            ORDER BY m.date DESC
+            ORDER BY ${sortColumn} ${sortDirection}, m.id ASC
             LIMIT ? OFFSET ?
         `).all(...params, pageSize, offset);
 
-        return { items, total: countRow.count || 0, page, pageSize };
+        const summary = this.db.prepare(`
+            SELECT COUNT(*) AS total_movements,
+                   COALESCE(SUM(CASE WHEN m.type IN ('IN', 'RETURN', 'TRANSFER_IN') THEN ABS(m.quantity) ELSE 0 END), 0) AS inbound_quantity,
+                   COALESCE(SUM(CASE WHEN m.type IN ('OUT', 'SALE', 'TRANSFER_OUT', 'RECIPE_CONSUMPTION') THEN ABS(m.quantity) ELSE 0 END), 0) AS outbound_quantity
+            FROM inventory_movements m
+            JOIN products p ON p.id = m.product_id
+            LEFT JOIN branches b ON b.id = m.branch_id
+            ${whereClause}
+        `).get(...params) as { total_movements: number; inbound_quantity: number; outbound_quantity: number };
+
+        return {
+            items,
+            total: countRow.count || 0,
+            page,
+            pageSize,
+            pageCount: Math.max(1, Math.ceil((countRow.count || 0) / pageSize)),
+            summary: {
+                total: Number(summary.total_movements || 0),
+                inbound: Number(summary.inbound_quantity || 0),
+                outbound: Number(summary.outbound_quantity || 0)
+            }
+        };
     }
 
     listInventoryItems(filters: InventoryItemFilters = {}) {
@@ -1209,6 +1564,58 @@ export class InventoryService {
             referenceId: orderId,
             createdBy: userId ?? null,
             allowNegativeStock
+        });
+    }
+
+    settleStock(input: {
+        productId: number;
+        branchId?: string | number | null;
+        actualQuantity: number;
+        reason: string;
+        date?: string;
+        createdBy?: number | null;
+    }) {
+        return this.runAtomic(() => {
+            const branchId = this.resolveBranchId(input.branchId);
+            const productId = this.normalizeId(input.productId, 'productId');
+            this.requireProduct(productId);
+            const actual = Number(input.actualQuantity);
+            if (!Number.isFinite(actual) || actual < 0) {
+                throw new Error('actualQuantity must be zero or greater');
+            }
+            const reason = String(input.reason || '').trim();
+            if (!reason) {
+                throw new Error('Settlement reason is required');
+            }
+            const current = getStockRow(this.db, branchId, productId);
+            const previousQuantity = current?.quantity_on_hand ?? 0;
+            const difference = actual - previousQuantity;
+            if (difference === 0) {
+                return {
+                    previousQuantity,
+                    actualQuantity: actual,
+                    difference: 0,
+                    movementId: null,
+                    newQuantity: previousQuantity
+                };
+            }
+            const result = this.adjustStock({
+                branchId,
+                productId,
+                quantityDelta: difference,
+                reason: `Settle: ${reason}`,
+                referenceId: `SETTLE-${crypto.randomUUID()}`,
+                sourceType: 'SETTLEMENT',
+                date: input.date,
+                createdBy: input.createdBy ?? null
+            });
+            return {
+                previousQuantity,
+                actualQuantity: actual,
+                difference,
+                movementId: result.movementId,
+                newQuantity: actual
+            };
         });
     }
 

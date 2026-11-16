@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { parseServerDate } from '../lib/serverDate';
 import { 
     Button, Card, CardContent, CardHeader,
     Input, PageHeader, StatusBadge, 
@@ -7,7 +8,7 @@ import {
 import { useApi } from '../hooks/useApi';
 import { useTranslation } from 'react-i18next';
 import { BackButton } from '../components/BackButton';
-import { formatDateTime, normalizeLocale } from '../utils/format';
+import { formatDateTime, normalizeLocale, toLocalDateInputValue } from '../utils/format';
 
 interface AuditLog {
     id: number;
@@ -24,8 +25,8 @@ const getInitialRange = () => {
     const now = new Date();
     const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7);
     return {
-        startDate: start.toISOString().slice(0, 10),
-        endDate: now.toISOString().slice(0, 10)
+        startDate: toLocalDateInputValue(start),
+        endDate: toLocalDateInputValue(now)
     };
 };
 
@@ -100,7 +101,7 @@ const AuditLogsPage: React.FC = () => {
         ];
         
         const rows = filteredLogs.map(log => [
-            new Date(log.created_at).toLocaleString(),
+            parseServerDate(log.created_at).toLocaleString(),
             log.username || 'System',
             log.action,
             log.branch_name || '-',
@@ -111,7 +112,7 @@ const AuditLogsPage: React.FC = () => {
             .map(line => line.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
             .join('\n');
             
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const blob = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
@@ -187,7 +188,7 @@ const AuditLogsPage: React.FC = () => {
                         whiteSpace: 'nowrap',
                         cursor: 'pointer',
                         color: 'var(--primary-600)'
-                    }} onClick={() => setSelectedLog(row)}>
+                    }} title={displayDetails} onClick={() => setSelectedLog(row)}>
                         {displayDetails}
                     </div>
                 );
@@ -283,7 +284,7 @@ const AuditLogsPage: React.FC = () => {
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
                             <div>
                                 <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>{t('audit.fields.timestamp')}</label>
-                                <div>{new Date(selectedLog.created_at).toLocaleString()}</div>
+                                <div>{parseServerDate(selectedLog.created_at).toLocaleString()}</div>
                             </div>
                             <div>
                                 <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>{t('audit.fields.user')}</label>

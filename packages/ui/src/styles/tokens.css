@@ -22,12 +22,18 @@
   --color-info: #3B82F6;
   --color-info-bg: #EFF6FF;
   --color-info-foreground: #FFFFFF;
+  --color-info-border: #BFDBFE;
+  --color-info-text: #1D4ED8;
+  --color-error: var(--color-danger);
+  --status-error: var(--color-danger);
 
   /* Backgrounds & Surfaces */
   --bg-canvas: #F8FAFC;
   --bg-surface: #FFFFFF;
   --bg-surface-hover: #F1F5F9;
   --bg-secondary: #F1F5F9;
+  --bg-subtle: #F8FAFC;
+  --surface-muted: var(--bg-secondary);
   --bg-glass: rgba(255, 255, 255, 0.8);
   --glass-blur: 12px;
 
@@ -35,11 +41,14 @@
   --text-main: #0F172A;
   --text-secondary: #475569;
   --text-muted: #94A3B8;
+  --text-subtle: var(--text-muted);
   --text-inverse: #FFFFFF;
 
   /* Borders */
   --border-default: #E2E8F0;
+  --border-subtle: #EDF1F5;
   --border-strong: #CBD5E1;
+  --color-border: var(--border-default);
   --border-focus: var(--color-primary);
 
   /* Gradients */
@@ -52,6 +61,7 @@
   --space-2: 0.5rem;
   --space-3: 0.75rem;
   --space-4: 1rem;
+  --space-5: 1.25rem;
   --space-6: 1.5rem;
   --space-8: 2rem;
   --space-12: 3rem;
@@ -59,6 +69,22 @@
   /* --- Typography --- */
   --font-sans: 'Outfit', 'Inter', system-ui, -apple-system, sans-serif;
   --font-sans-ar: 'Cairo', 'Tajawal', system-ui, -apple-system, sans-serif;
+  --font-mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+
+  /* Backwards-compatible semantic aliases used by feature styles. */
+  --bg-main: var(--bg-canvas);
+  --bg-card: var(--bg-surface);
+  --bg-hover: var(--bg-surface-hover);
+  --border-color: var(--border-default);
+  --text-primary: var(--text-main);
+  --primary-color: var(--color-primary);
+  --pos-bg-card: var(--bg-surface);
+  --success-bg: var(--color-success-bg);
+  --success-border: #A7F3D0;
+  --success-text: #047857;
+  --danger-bg: var(--color-danger-bg);
+  --danger-border: #FECACA;
+  --danger-text: #B91C1C;
 
   --text-xs: 0.75rem;
   --text-sm: 0.875rem;
@@ -129,4 +155,5 @@
   --color-danger-bg: rgba(239, 68, 110, 0.15);
   --color-warning-bg: rgba(245, 158, 11, 0.15);
   --color-info-bg: rgba(59, 130, 246, 0.15);
+  --color-info-text: #93C5FD;
 }

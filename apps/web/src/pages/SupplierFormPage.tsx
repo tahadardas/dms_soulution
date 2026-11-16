@@ -28,27 +28,21 @@ export const SupplierFormPage: React.FC = () => {
     const loadSupplier = useCallback(async () => {
         if (!id || id === 'new') return;
         try {
-            // Since we don't have a GET /suppliers/:id yet, we filter from list or we should add one.
-            // Let's assume we use the list for now or I should add the endpoint.
-            // Actually, I'll add the endpoint to the backend too for completeness.
-            const data = await api<{ items: Supplier[] }>('/suppliers');
-            const supplier = data.items.find(s => String(s.id) === id);
-            if (supplier) {
-                setFormData({
-                    name: supplier.name,
-                    phone: supplier.phone || '',
-                    email: supplier.email || '',
-                    address: supplier.address || '',
-                    tax_number: supplier.tax_number || '',
-                    currency_code: supplier.currency_code || 'SYP',
-                    opening_balance: supplier.opening_balance || 0,
-                    is_active: supplier.is_active ?? 1
-                });
-            }
+            const supplier = await api<Supplier>(`/suppliers/${id}`);
+            setFormData({
+                name: supplier.name,
+                phone: supplier.phone || '',
+                email: supplier.email || '',
+                address: supplier.address || '',
+                tax_number: supplier.tax_number || '',
+                currency_code: supplier.currency_code || 'SYP',
+                opening_balance: supplier.opening_balance || 0,
+                is_active: supplier.is_active ?? 1
+            });
         } catch (err: any) {
-            showError(err?.message || 'Failed to load supplier');
+            showError(err?.message || t('suppliers.errors.loadOne'));
         }
-    }, [api, id, showError]);
+    }, [api, id, showError, t]);
 
     useEffect(() => {
         loadSupplier();
@@ -63,17 +57,17 @@ export const SupplierFormPage: React.FC = () => {
                     method: 'PUT',
                     body: JSON.stringify(formData)
                 });
-                success('Supplier updated');
+                success(t('suppliers.messages.updated'));
             } else {
                 await api('/suppliers', {
                     method: 'POST',
                     body: JSON.stringify(formData)
                 });
-                success('Supplier created');
+                success(t('suppliers.messages.created'));
             }
             navigate('/suppliers');
         } catch (err: any) {
-            showError(err?.message || 'Failed to save supplier');
+            showError(err?.message || t('suppliers.errors.save'));
         } finally {
             setIsSaving(false);
         }
@@ -145,7 +139,7 @@ export const SupplierFormPage: React.FC = () => {
                                 value={formData.opening_balance}
                                 onChange={(e) => setFormData({ ...formData, opening_balance: Number(e.target.value) })}
                                 disabled={id !== 'new' && !!id} // Only set opening balance on creation
-                                hint={id !== 'new' && !!id ? "Cannot change opening balance after creation" : undefined}
+                                hint={id !== 'new' && !!id ? t('suppliers.hints.openingBalanceLocked') : undefined}
                             />
                             <Select
                                 label={t('common.status')}

@@ -1,32 +1,157 @@
-.pos-start {
-    min-height: 100vh;
+.pos-session-start {
+    grid-area: session-start;
+    min-height: 0;
+    padding: clamp(24px, 6vw, 72px) 20px;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    overflow: auto;
+    background:
+        radial-gradient(circle at 80% 12%, rgba(37, 99, 235, 0.09), transparent 30%),
+        radial-gradient(circle at 18% 88%, rgba(22, 163, 74, 0.07), transparent 28%),
+        var(--pos-bg);
+}
+
+.pos-session-start__card {
+    width: min(100%, 460px);
+    padding: clamp(24px, 4vw, 36px);
     display: flex;
     flex-direction: column;
-    align-items: center;
-    justify-content: flex-start;
-    gap: var(--space-8);
-    padding: var(--space-12);
-    background: radial-gradient(circle at top right, rgba(99, 102, 241, 0.05), transparent),
-                radial-gradient(circle at bottom left, rgba(168, 85, 247, 0.05), transparent),
-                var(--bg-canvas);
+    gap: 20px;
+    background: var(--pos-surface);
+    border: 1px solid var(--pos-border);
+    border-radius: var(--pos-radius-xl);
+    box-shadow: 0 20px 55px rgba(15, 23, 42, 0.1);
+}
+
+.pos-session-start__icon {
+    width: 54px;
+    height: 54px;
+    display: grid;
+    place-items: center;
+    border-radius: 16px;
+    background: var(--pos-accent-light);
+    color: var(--pos-accent);
+}
+
+.pos-session-start__icon svg {
+    width: 26px;
+    height: 26px;
+}
+
+.pos-session-start__heading {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.pos-session-start__heading h1 {
+    margin: 0;
+    color: var(--pos-text-primary);
+    font-size: 24px;
+    line-height: 1.35;
+}
+
+.pos-session-start__heading p {
+    margin: 0;
+    color: var(--pos-text-secondary);
+    font-size: 13px;
+    line-height: 1.7;
+}
+
+.pos-session-start__input {
     position: relative;
-    overflow: hidden;
 }
 
-.pos-start::before {
-    content: '';
+.pos-session-start__input > svg {
     position: absolute;
-    width: 600px;
-    height: 600px;
-    background: var(--brand-gradient);
-    filter: blur(150px);
-    opacity: 0.05;
-    top: -200px;
-    inset-inline-end: -200px;
-    animation: pulse-gentle 10s infinite alternate;
+    top: 50%;
+    inset-inline-start: 13px;
+    width: 18px;
+    height: 18px;
+    color: var(--pos-text-tertiary);
+    pointer-events: none;
+    transform: translateY(-50%);
 }
 
-@keyframes pulse-gentle {
-    from { opacity: 0.03; transform: scale(1); }
-    to { opacity: 0.07; transform: scale(1.1); }
+.pos-session-start__input .pos-operation-input {
+    padding-inline-start: 42px;
+    font-size: 18px;
+    font-weight: 750;
+    font-variant-numeric: tabular-nums;
+}
+
+.pos-session-start__submit {
+    width: 100%;
+}
+
+.pos-session-start__safety {
+    padding-top: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    border-top: 1px solid var(--pos-border-light);
+    color: var(--pos-text-tertiary);
+    font-size: 11px;
+}
+
+.pos-session-start__safety svg {
+    width: 15px;
+    height: 15px;
+    color: var(--pos-success);
+}
+
+@media (max-width: 600px) {
+    .pos-session-start {
+        padding: 16px 10px;
+    }
+
+    .pos-session-start__card {
+        padding: 22px 18px;
+        border-radius: var(--pos-radius-lg);
+    }
+}
+
+.pos-print-confirm__body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    color: var(--pos-text-primary);
+    line-height: 1.7;
+}
+
+.pos-print-confirm__body strong {
+    font-size: 16px;
+}
+
+.pos-print-confirm__body p {
+    margin: 0;
+    color: var(--pos-text-secondary);
+    font-size: 13px;
+}
+
+.pos-print-confirm__body .pos-print-confirm__warning {
+    padding: 10px 12px;
+    border: 1px solid rgba(239, 68, 68, 0.3);
+    border-radius: 10px;
+    background: rgba(239, 68, 68, 0.08);
+    color: var(--pos-danger);
+}
+
+.pos-print-confirm__actions {
+    width: 100%;
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+}
+
+@media (max-width: 480px) {
+    .pos-print-confirm__actions {
+        flex-direction: column-reverse;
+    }
+
+    .pos-print-confirm__actions .dms-btn {
+        width: 100%;
+    }
 }

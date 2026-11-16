@@ -3,6 +3,7 @@ import { Button, Card, CardContent, CardHeader, CardTitle, PageHeader, Input, Se
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useApi } from '../hooks/useApi';
 import { useTranslation } from 'react-i18next';
+import { toLocalDateInputValue } from '../utils/format';
 import { BackButton } from '../components/BackButton';
 import { Customer } from './CustomersPage';
 import { Account } from '../types/accounting';
@@ -28,7 +29,7 @@ export const CustomerReceiptPage: React.FC = () => {
         branch_id: '',
         account_id: '', // Destination account (Cash/Bank)
         amount: 0,
-        date: new Date().toISOString().slice(0, 10),
+        date: toLocalDateInputValue(),
         payment_method: 'CASH',
         reference_number: '',
         notes: ''

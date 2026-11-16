@@ -20,6 +20,7 @@ export class ApiError extends Error {
     method: string;
     details?: unknown;
     data?: unknown;
+    requestId?: string;
 
     constructor(input: {
         status: number;
@@ -29,6 +30,7 @@ export class ApiError extends Error {
         method: string;
         details?: unknown;
         data?: unknown;
+        requestId?: string;
     }) {
         super(input.message);
         this.name = 'ApiError';
@@ -38,6 +40,7 @@ export class ApiError extends Error {
         this.method = input.method;
         this.details = input.details;
         this.data = input.data;
+        this.requestId = input.requestId;
     }
 }
 
@@ -123,6 +126,24 @@ export const buildApiUrl = (baseUrl: string, path: string) => {
     }
 };
 
+export const buildAssetUrl = (baseUrl: string, assetPath?: string | null): string | null => {
+    const value = String(assetPath || '').trim();
+    if (!value) return null;
+    if (/^(?:https?:|data:|blob:)/i.test(value)) return value;
+
+    const normalizedPath = `/${value.replace(/^\/+/, '')}`;
+    const normalizedBase = String(baseUrl || '').trim();
+    if (!/^https?:\/\//i.test(normalizedBase)) {
+        return normalizedPath;
+    }
+
+    try {
+        return new URL(normalizedPath, normalizedBase).toString();
+    } catch {
+        return normalizedPath;
+    }
+};
+
 const parseResponseBody = async (response: Response): Promise<unknown> => {
     const text = await response.text();
     if (!text) return {};
@@ -143,19 +164,17 @@ const parseResponseBody = async (response: Response): Promise<unknown> => {
     }
 };
 
-const resolveErrorMessage = (body: unknown, fallback: string): string => {
-    if (body && typeof body === 'object') {
-        const record = body as Record<string, unknown>;
-        const message = record.message || record.error;
-        if (typeof message === 'string' && message.trim()) return message;
-    }
-    if (typeof body === 'string' && body.trim()) return body;
-    return fallback;
-};
-
 const resolveErrorDetails = (body: unknown): unknown => {
     if (body && typeof body === 'object') {
         return (body as Record<string, unknown>).details;
+    }
+    return undefined;
+};
+
+const resolveRequestId = (body: unknown): string | undefined => {
+    if (body && typeof body === 'object') {
+        const value = (body as Record<string, unknown>).requestId;
+        if (typeof value === 'string' && value.trim()) return value;
     }
     return undefined;
 };
@@ -215,6 +234,9 @@ const sendRequest = async <T>(
     token?: string | null
 ): Promise<T> => {
     const controller = new AbortController();
+    const forwardAbort = () => controller.abort();
+    if (options.signal?.aborted) controller.abort();
+    else options.signal?.addEventListener('abort', forwardAbort, { once: true });
     const timeout = globalThis.setTimeout(() => controller.abort(), options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     const url = buildApiUrl(baseUrl, path);
 
@@ -226,11 +248,12 @@ const sendRequest = async <T>(
             throw new ApiError({
                 status: response.status,
                 code: resolveErrorCode(body, response.status),
-                message: resolveErrorMessage(body, response.statusText || 'Request failed'),
+                message: resolveErrorCode(body, response.status),
                 path,
                 method,
                 details: resolveErrorDetails(body),
-                data: body
+                data: body,
+                requestId: resolveRequestId(body)
             });
         }
 
@@ -242,15 +265,14 @@ const sendRequest = async <T>(
 
         const isTimeout = error instanceof DOMException && error.name === 'AbortError';
         throw new NetworkError({
-            message: isTimeout
-                ? 'انتهت مهلة الاتصال بالخادم. يرجى المحاولة مجدداً.'
-                : 'تعذر الاتصال بالخادم. تحقق من الشبكة أو عنوان API.',
+            message: isTimeout ? 'TIMEOUT' : 'NETWORK_ERROR',
             path,
             method,
             isTimeout
         });
     } finally {
         globalThis.clearTimeout(timeout);
+        options.signal?.removeEventListener('abort', forwardAbort);
     }
 };
 

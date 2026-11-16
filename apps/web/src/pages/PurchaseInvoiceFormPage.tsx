@@ -1,8 +1,8 @@
 import React from 'react';
-import InvoiceEditor from '../components/InvoiceEditor';
+import PurchaseInvoiceEditor from '../components/PurchaseInvoiceEditor';
 
 const PurchaseInvoiceFormPage: React.FC = () => {
-    return <InvoiceEditor type="purchase" />;
+    return <PurchaseInvoiceEditor />;
 };
 
 export default PurchaseInvoiceFormPage;

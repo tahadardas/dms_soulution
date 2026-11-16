@@ -50,7 +50,7 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({ lines, ingredients, 
             cell: (line: RecipeLine) => (
                 <Select
                     value={String(line.ingredient_id || '')}
-                    onChange={(event) => updateLine(line, { ingredient_id: Number(event.target.value) })}
+                    onChange={(event) => updateLine(line, { ingredient_id: event.target.value ? Number(event.target.value) : 0 })}
                     disabled={disabled}
                 >
                     <option value="">{t('products.recipe.selectIngredient')}</option>
@@ -78,7 +78,7 @@ export const RecipeEditor: React.FC<RecipeEditorProps> = ({ lines, ingredients, 
             cell: (line: RecipeLine) => (
                 <Select
                     value={String(line.unit_id || '')}
-                    onChange={(event) => updateLine(line, { unit_id: Number(event.target.value) })}
+                    onChange={(event) => updateLine(line, { unit_id: event.target.value ? Number(event.target.value) : null })}
                     disabled={disabled}
                 >
                     <option value="">{t('products.recipe.defaultUnit')}</option>

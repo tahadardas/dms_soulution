@@ -93,7 +93,7 @@ export type OrderStatus = z.infer<typeof OrderStatusEnum>;
 export const PaymentMethodEnum = z.enum(['CASH', 'CARD', 'TRANSFER', 'CREDIT']);
 export type PaymentMethod = z.infer<typeof PaymentMethodEnum>;
 
-export const POSOrderTypeEnum = z.enum(['DINE_IN', 'TAKEAWAY', 'DELIVERY'], {
+export const POSOrderTypeEnum = z.enum(['DINE_IN', 'TAKEAWAY', 'DELIVERY', 'PHONE_PICKUP'], {
     required_error: 'نوع الطلب مطلوب.',
     invalid_type_error: 'نوع الطلب غير صحيح.'
 });
@@ -119,10 +119,23 @@ export type POSDiscountType = z.infer<typeof POSDiscountTypeEnum>;
 export const POSDeliveryCommissionTypeEnum = z.enum(['NONE', 'FIXED_PER_ORDER', 'PERCENT_OF_ORDER', 'MANUAL']);
 export type POSDeliveryCommissionType = z.infer<typeof POSDeliveryCommissionTypeEnum>;
 
+// Independent print decision per paper type. RECEIPT policy resolves from
+// RECEIPT NONE/ASK/AUTO; KOT policy resolves from KITCHEN NONE/AUTO.
+// DEFAULT defers to policy (and to the legacy printNow/printTypes contract).
+export const PrintIntentEnum = z.enum(['NONE', 'PRINT', 'DEFAULT']);
+export type PrintIntent = z.infer<typeof PrintIntentEnum>;
+
 export const CreatePOSOrderItemSchema = z.object({
     productId: requiredPositiveInt,
     quantity: requiredPositiveNumber,
-    note: optionalText(500)
+    note: optionalText(500),
+    addons: z.array(z.object({
+        addonId: requiredPositiveInt,
+        quantity: z.preprocess(
+            emptyToUndefined,
+            z.coerce.number().positive(positiveNumberMessage).max(100, 'كمية الإضافة كبيرة جداً.').default(1)
+        )
+    }).strict()).max(50, 'عدد الإضافات على الصنف كبير جداً.').optional()
 }).strict();
 export type CreatePOSOrderItem = z.infer<typeof CreatePOSOrderItemSchema>;
 
@@ -144,8 +157,11 @@ export const CreatePOSOrderSchema = z.object({
     paymentMode: POSPaymentModeEnum,
     paymentMethod: POSPaymentMethodEnum,
     customerId: optionalPositiveInt,
+    customerName: optionalText(120),
+    customerPhone: optionalText(40),
     discountAmount: optionalNonNegativeNumber,
     discountType: POSDiscountTypeEnum.default('PERCENTAGE'),
+    discountRuleId: optionalPositiveInt,
     serviceCharge: optionalNonNegativeNumber,
     tipsAmount: optionalNonNegativeNumber,
     deliveryPersonName: optionalText(120),
@@ -164,7 +180,11 @@ export const CreatePOSOrderSchema = z.object({
     discountReason: optionalText(500),
     couponCode: optionalText(80),
     clientOrderUuid: z.string().uuid('معرف الطلب الموحد غير صحيح.').optional(),
-    clientSubmittedAt: z.string().optional()
+    clientSubmittedAt: z.string().optional(),
+    printNow: z.boolean().optional(),
+    printTypes: z.array(z.enum(['RECEIPT', 'KOT'])).min(1).max(2).optional(),
+    receiptIntent: PrintIntentEnum.optional(),
+    kitchenIntent: PrintIntentEnum.optional()
 }).strict().superRefine((data, ctx) => {
     if (data.paymentMethod === 'CREDIT' && !data.customerId) {
         ctx.addIssue({
@@ -194,6 +214,30 @@ export const CreatePOSOrderSchema = z.object({
                 code: z.ZodIssueCode.custom,
                 path: ['deliveryPersonName'],
                 message: 'اسم مندوب التوصيل أو اختياره من القائمة مطلوب.'
+            });
+        }
+    }
+
+    if (data.orderType === 'PHONE_PICKUP') {
+        if (!data.customerName) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['customerName'],
+                message: 'اسم الزبون مطلوب للطلب الهاتفي.'
+            });
+        }
+        if (!data.customerPhone) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['customerPhone'],
+                message: 'رقم هاتف الزبون مطلوب للطلب الهاتفي.'
+            });
+        }
+        if (data.paymentMode !== 'PAY_LATER') {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['paymentMode'],
+                message: 'الطلب الهاتفي يحفظ معلقاً ويُحصّل عند الاستلام.'
             });
         }
     }
@@ -239,6 +283,7 @@ export const POSProductSchema = z.object({
     min_stock_level: z.number().optional().nullable(),
     stock_status: z.enum(['IN_STOCK', 'LOW_STOCK', 'OUT_OF_STOCK']).optional(),
     min_stock_warning: z.boolean().optional(),
+    has_recipe: z.boolean().optional(),
     type: z.string().optional().nullable()
 });
 export type POSProduct = z.infer<typeof POSProductSchema>;
@@ -271,3 +316,80 @@ export const CreateReturnSchema = z.object({
     reason: z.string().optional().nullable()
 });
 export type CreateReturn = z.infer<typeof CreateReturnSchema>;
+
+export const SplitPOSOrderLineSchema = z.object({
+    orderLineId: z.coerce.number().int().positive('سطر الطلب غير صحيح.'),
+    quantity: z.coerce.number().positive('كمية التقسيم يجب أن تكون أكبر من صفر.')
+}).strict();
+
+export const SplitPOSOrderBodySchema = z.object({
+    lines: z.array(SplitPOSOrderLineSchema).min(1, 'اختر صنفاً واحداً على الأقل للتقسيم.'),
+    reason: optionalText(500)
+}).strict();
+export type SplitPOSOrderBody = z.infer<typeof SplitPOSOrderBodySchema>;
+
+export const MergePOSOrdersBodySchema = z.object({
+    targetOrderId: z.string().trim().min(1, 'الفاتورة الرئيسية مطلوبة.'),
+    sourceOrderIds: z.array(z.string().trim().min(1)).min(1, 'اختر فاتورة واحدة على الأقل للدمج.'),
+    reason: optionalText(500)
+}).strict().superRefine((data, ctx) => {
+    if (data.sourceOrderIds.includes(data.targetOrderId)) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['sourceOrderIds'],
+            message: 'لا يمكن دمج الفاتورة الرئيسية مع نفسها.'
+        });
+    }
+    if (new Set(data.sourceOrderIds).size !== data.sourceOrderIds.length) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['sourceOrderIds'],
+            message: 'قائمة الفواتير المراد دمجها تحتوي على تكرار.'
+        });
+    }
+});
+export type MergePOSOrdersBody = z.infer<typeof MergePOSOrdersBodySchema>;
+
+export type POSOrderLineDetails = {
+    id: number;
+    product_id: number;
+    product_name: string;
+    quantity: number;
+    unit_price: number;
+    total: number;
+    notes?: string | null;
+};
+
+export type POSOrderDetails = {
+    id: string;
+    order_number: string;
+    status: string;
+    payment_status: string;
+    total_amount: number;
+    total_before_discount?: number | null;
+    discount_amount?: number | null;
+    service_charge?: number | null;
+    tips_amount?: number | null;
+    lines: POSOrderLineDetails[];
+};
+
+export type POSOrderOperationTotals = {
+    subtotal: number;
+    discount: number;
+    serviceCharge: number;
+    tips: number;
+    total: number;
+};
+
+export type SplitPOSOrderResult = {
+    orderId: string;
+    orderNumber: string;
+    original: POSOrderOperationTotals;
+    created: POSOrderOperationTotals;
+};
+
+export type MergePOSOrdersResult = {
+    orderId: string;
+    mergedOrderIds: string[];
+    totals: POSOrderOperationTotals;
+};

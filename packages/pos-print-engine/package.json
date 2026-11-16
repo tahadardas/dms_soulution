@@ -1,0 +1,19 @@
+{
+  "name": "@dms/pos-print-engine",
+  "version": "1.0.0",
+  "description": "High performance ESC/POS thermal printing engine supporting TYSSO PRP-250C (USB RAW) and Xprinter XP-Q838L (LAN TCP) with Arabic RTL rendering and idempotency safeguards",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.3"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/qrcode": "^1.5.5",
+    "typescript": "^5.3.3"
+  }
+}

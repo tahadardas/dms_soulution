@@ -7,11 +7,11 @@ const { initDB } = require('../src/database');
 const { InventoryService } = require('../src/services/inventoryService');
 const { SettingsService } = require('../src/services/settingsService');
 
-test('FIFO setting is rejected instead of silently using weighted average', () => {
+test('legacy FIFO setting is normalized to the supported WAC valuation', () => {
     const db = initDB();
     const settings = new SettingsService(db);
 
-    assert.throws(() => settings.updateSettings('inventory', {
+    settings.updateSettings('inventory', {
         valuationMethod: 'FIFO',
         defaultUnit: 'Unit',
         lowStockThresholdGlobal: 10,
@@ -19,7 +19,10 @@ test('FIFO setting is rejected instead of silently using weighted average', () =
         allowNegativeStock: false,
         quantityPrecision: 2,
         unitConversionPolicy: 'STRICT'
-    }, 1), /FIFO valuation is not implemented/i);
+    }, 1);
+
+    const saved = settings.getSettings('inventory');
+    assert.equal(saved.valuationMethod, 'WAC');
 
     db.close();
 });
@@ -80,5 +83,36 @@ test('missing unit conversion is blocked', () => {
         enteredUnitId: box.id,
         enteredQuantity: 1
     }), /Missing unit conversion/i);
+    db.close();
+});
+
+test('inventory movement paging returns all-filtered summary and stable sorting', () => {
+    const db = initDB();
+    const service = new InventoryService(db);
+    const product = service.createProduct({
+        name: 'مادة حركة مخزون',
+        sku: 'MOVE-SUMMARY-1',
+        type: 'RAW_MATERIAL',
+        price: 0
+    }, 1);
+    const productId = Number(product.id);
+
+    service.stockIn({ branchId: 1, productId, quantity: 12, unitCost: 5, referenceId: 'MOVE-IN' });
+    service.stockOut({ branchId: 1, productId, quantity: 3, referenceId: 'MOVE-OUT' });
+    service.stockIn({ branchId: 1, productId, quantity: 2, unitCost: 5, referenceId: 'MOVE-RETURN', type: 'RETURN' });
+
+    const page = service.listMovements({
+        branchId: 1,
+        productId,
+        page: 1,
+        pageSize: 10,
+        sortBy: 'quantity',
+        sortDir: 'asc'
+    });
+
+    assert.equal(page.total, 3);
+    assert.equal(page.pageCount, 1);
+    assert.deepEqual(page.summary, { total: 3, inbound: 14, outbound: 3 });
+    assert.deepEqual(page.items.map((item) => item.quantity), [-3, 2, 12]);
     db.close();
 });

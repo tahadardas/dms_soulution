@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { parseServerDate } from '../lib/serverDate';
 import { 
     Button, Card, CardContent, CardHeader, CardTitle, 
-    Input, PageHeader, Table, useToast, Column 
+    Input, PageHeader, Table, useToast, useConfirmDialog, Column
 } from '@dms/ui';
 import { useApi } from '../hooks/useApi';
 import { useTranslation } from 'react-i18next';
@@ -18,6 +19,7 @@ const BackupManagementPage: React.FC = () => {
     const { t } = useTranslation();
     const api = useApi();
     const toast = useToast();
+    const { confirm, confirmationDialog } = useConfirmDialog();
     const [backups, setBackups] = useState<BackupInfo[]>([]);
     const [loading, setLoading] = useState(true);
     const [isCreating, setIsCreating] = useState(false);
@@ -68,7 +70,13 @@ const BackupManagementPage: React.FC = () => {
     };
 
     const handleRestore = async (filename: string) => {
-        if (!window.confirm(t('common.confirmRestore', 'Are you sure? This will replace the current database and require a restart.'))) {
+        if (!await confirm({
+            title: t('common.restore', 'Restore'),
+            message: t('common.confirmRestore', 'Are you sure? This will replace the current database and require a restart.'),
+            confirmLabel: t('common.restore', 'Restore'),
+            cancelLabel: t('common.cancel'),
+            destructive: true
+        })) {
             return;
         }
 
@@ -77,14 +85,25 @@ const BackupManagementPage: React.FC = () => {
                 method: 'POST',
                 body: JSON.stringify({ filename })
             });
-            toast.success(t('toast.backups.restored', 'Backup restored. Please restart the application.'));
+            if (window.electronAPI?.restartApp) {
+                toast.success(t('toast.backups.restoredRestarting', 'Backup restored. The application is restarting now.'));
+                await window.electronAPI.restartApp();
+            } else {
+                toast.success(t('toast.backups.restored', 'Backup restored. Please restart the application.'));
+            }
         } catch (err: any) {
             toast.error(err.message || t('errors.backups.restoreFailed', 'Failed to restore backup'));
         }
     };
 
     const handleDelete = async (filename: string) => {
-        if (!window.confirm(t('common.confirmDelete', 'Are you sure you want to delete this backup?'))) {
+        if (!await confirm({
+            title: t('common.delete', 'Delete'),
+            message: t('common.confirmDelete', 'Are you sure you want to delete this backup?'),
+            confirmLabel: t('common.delete', 'Delete'),
+            cancelLabel: t('common.cancel'),
+            destructive: true
+        })) {
             return;
         }
 
@@ -126,7 +145,7 @@ const BackupManagementPage: React.FC = () => {
         {
             header: t('settings.backups.date', 'Date'),
             accessorKey: 'createdAt',
-            cell: (row) => new Date(row.createdAt).toLocaleString(),
+            cell: (row) => parseServerDate(row.createdAt).toLocaleString(),
         },
         {
             header: t('settings.backups.size', 'Size'),
@@ -150,6 +169,7 @@ const BackupManagementPage: React.FC = () => {
 
     return (
         <div style={{ padding: '24px', maxWidth: '1200px', margin: '0 auto' }}>
+            {confirmationDialog}
             <PageHeader
                 title={t('settings.backups.title', 'Backup Management')}
                 subtitle={t('settings.backups.subtitle', 'Create and manage database backups')}

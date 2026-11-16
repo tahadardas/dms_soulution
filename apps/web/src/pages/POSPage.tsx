@@ -1,18 +1,20 @@
-import React, { useEffect, useMemo, useState, useCallback } from 'react';
-import { Card, Modal, useToast } from '@dms/ui';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
+import { Button, Modal, useConfirmDialog, useToast } from '@dms/ui';
 import { useTranslation } from 'react-i18next';
 import { useCurrencyFormatter } from '../hooks/useCurrencyFormatter';
 import { useNavigate } from 'react-router-dom';
-import { usePOS, CartItem } from '../context/POSContext';
+import { usePOS, CartItem, type POSSubmitOptions, type Product, type ProductAddon, type CartAddon } from '../context/POSContext';
 import { useApi } from '../hooks/useApi';
 import { useAuth } from '../context/AuthContext';
-import { getFallbackPathForRole } from '../routes';
-import PermissionGate from '../components/PermissionGate';
+import { getFallbackPathForAccess } from '../routes';
 import { PERMISSIONS } from '../lib/permissions';
 import { useCan } from '../hooks/useCan';
-import { useKey } from 'react-use';
+import { ManagerApprovalModal } from '../components/ManagerApprovalModal';
+import { useDMSHotkey } from '../shortcuts/DMSShortcutProvider';
+import { normalizeShortcut } from '../shortcuts/shortcutRegistry';
 
 import { POSTopBar } from './pos-components/POSTopBar';
+import { POSSessionDrawerReportModal } from './pos-components/POSSessionDrawerReportModal';
 import { POSQuickActions } from './pos-components/POSQuickActions';
 import { CartPanel } from './pos-components/CartPanel';
 import { SalesDrawer } from './pos-components/SalesDrawer';
@@ -21,55 +23,197 @@ import { PendingDeliveryDrawer } from './pos-components/PendingDeliveryDrawer';
 import { POSStatusBar } from './pos-components/POSStatusBar';
 import { OrderPad } from './pos-components/OrderPad';
 import { LineNoteModal } from './pos-components/LineNoteModal';
+import {
+    POSCashMovementDialog,
+    POSCloseSessionDialog,
+    POSSessionStart,
+    type CloseSessionPhase,
+    type CloseSessionResult
+} from './pos-components/POSSessionPanels';
+import { POSLayoutRenderer } from '../components/pos-layout/POSLayoutRenderer';
+import { usePOSLayout } from '../hooks/usePOSLayout';
+import { PrinterService } from '../services/printer.service';
+import { POSAddonManagementModal, ProductAddonPickerModal } from './pos-components/POSAddonModals';
 
 import '../styles/POSPage.css';
 import '../styles/pos/index.css';
+import '../components/pos-layout/POSLayoutBuilder.css';
 
 export const POSPage: React.FC = () => {
-    const { 
-        session, addToCart, submitOrder, openSession, closeSession, 
-        lastOrder, updateItemNote 
+    const {
+        session, cart, addToCart, submitOrder, openSession, closeSession,
+        lastOrder, updateItemNote, setTable, setOrderType
     } = usePOS();
     const { formatCurrency } = useCurrencyFormatter();
-    const { user, logout } = useAuth();
+    const { user, logout, permissions } = useAuth();
     const api = useApi();
     const toast = useToast();
+    const { confirm, confirmationDialog } = useConfirmDialog();
     const navigate = useNavigate();
     const { t } = useTranslation();
     
-    const canReturns = useCan(undefined, [PERMISSIONS.POS_RETURN_CREATE, PERMISSIONS.POS_RETURNS]);
     const canCloseSession = useCan(PERMISSIONS.POS_CLOSE_SESSION);
     const canPrintOrder = useCan(PERMISSIONS.POS_ORDER_PRINT);
+    const canReorderProducts = useCan(PERMISSIONS.PRD_EDIT);
 
     const [openingCash, setOpeningCash] = useState('0');
     const [closingCash, setClosingCash] = useState('0');
     const [closingNotes, setClosingNotes] = useState('');
     const [closingReason, setClosingReason] = useState('');
-    const [closingManagerUsername, setClosingManagerUsername] = useState('');
-    const [closingManagerPassword, setClosingManagerPassword] = useState('');
-    const [showReturns, setShowReturns] = useState(false);
+    const [_closingManagerUsername, _setClosingManagerUsername] = useState('');
+    const [_closingManagerPassword, _setClosingManagerPassword] = useState('');
     const [showCloseSession, setShowCloseSession] = useState(false);
+    const [drawerReportOpen, setDrawerReportOpen] = useState(false);
     const [isOpening, setIsOpening] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [isClosing, setIsClosing] = useState(false);
-    const [returnQuery, setReturnQuery] = useState('');
-    const [returnOrder, setReturnOrder] = useState<any>(null);
-    const [returnReason, setReturnReason] = useState('');
-    const [returnItems, setReturnItems] = useState<Record<number, number>>({});
-    const [returnLoading, setReturnLoading] = useState(false);
     const [lineNoteModalOpen, setLineNoteModalOpen] = useState(false);
     const [lineNoteItem, setLineNoteItem] = useState<CartItem | null>(null);
     const [showSalesDrawer, setShowSalesDrawer] = useState(false);
     const [showReturnsDrawer, setShowReturnsDrawer] = useState(false);
+    const [returnRequest, setReturnRequest] = useState<{ orderNumber: string; requestKey: number } | null>(null);
     const [showPendingDrawer, setShowPendingDrawer] = useState(false);
+    const [showAddonManager, setShowAddonManager] = useState(false);
+    const [addonProduct, setAddonProduct] = useState<Product | null>(null);
+    const [availableAddons, setAvailableAddons] = useState<ProductAddon[]>([]);
     const [cashMovementType, setCashMovementType] = useState<'CASH_IN' | 'CASH_OUT' | null>(null);
     const [cashMovementAmount, setCashMovementAmount] = useState('');
     const [cashMovementReason, setCashMovementReason] = useState('');
     const [isSavingCashMovement, setIsSavingCashMovement] = useState(false);
-    const [sessionStats, setSessionStats] = useState({ 
-        totalSales: 0, totalReturns: 0, totalDiscounts: 0, netAmount: 0, 
-        expectedCash: 0, cashIn: 0, cashOut: 0 
+    const [inventoryRevision, setInventoryRevision] = useState(0);
+    const [showPrintDecision, setShowPrintDecision] = useState(false);
+    const [receiptAfterSale, setReceiptAfterSale] = useState<'NONE' | 'ASK' | 'AUTO'>('ASK');
+    const [kitchenPrintMode, setKitchenPrintMode] = useState<'NONE' | 'AUTO'>('AUTO');
+    const [posShortcuts, setPosShortcuts] = useState({
+        saveOrder: 'F8',
+        printReceipt: 'F9',
+        printKOT: 'F10'
     });
+    // KOT decision captured alongside the receipt question so the kitchen keeps
+    // its own configured policy while the cashier only answers for the receipt.
+    const [printDecisionKitchen, setPrintDecisionKitchen] = useState<'PRINT' | 'NONE'>('NONE');
+    const [printFailure, setPrintFailure] = useState<{
+        orderId: string;
+        orderNumber: string;
+        errors: Array<{ type: 'RECEIPT' | 'KOT'; message: string }>;
+    } | null>(null);
+    // Idempotency guard: order+type pairs already queued (prevents duplicates on
+    // accidental double-press of manual print actions).
+    const queuedPrintRef = useRef<Map<string, number>>(new Map());
+    const [sessionStats, setSessionStats] = useState({
+        totalSales: 0, totalReturns: 0, totalDiscounts: 0, netAmount: 0,
+        expectedCash: 0, cashIn: 0, cashOut: 0
+    });
+    const [closePhase, setClosePhase] = useState<CloseSessionPhase>('input');
+    const [closeResult, setCloseResult] = useState<CloseSessionResult | null>(null);
+    const [closeError, setCloseError] = useState('');
+    const [workstationKey, setWorkstationKey] = useState<string | undefined>();
+    const [approvalConfig, setApprovalConfig] = useState<{
+        isOpen: boolean;
+        title: string;
+        description: string;
+        requireReason: boolean;
+        onApprove: (creds: {managerUsername: string; managerPassword: string; reason?: string}) => Promise<void> | void;
+        loading: boolean;
+        error: string;
+    } | null>(null);
+
+    const { layout: posLayout, source: posLayoutSource } = usePOSLayout();
+    // Keep the proven POS workspace as the safe default. The grid renderer is
+    // used only for a station that has an explicit layout assignment.
+    const useLayoutRenderer = Boolean(posLayout && session && posLayoutSource !== 'builtin_default');
+
+    useEffect(() => {
+        let mounted = true;
+        PrinterService.getDeviceInfo()
+            .then(info => {
+                if (mounted && info?.deviceKey) setWorkstationKey(info.deviceKey);
+            })
+            .catch(() => undefined);
+        return () => {
+            mounted = false;
+        };
+    }, []);
+
+    // Opened from the table board ("فتح الحساب"): preselect the table in
+    // dine-in mode exactly once per navigation.
+    useEffect(() => {
+        const hash = window.location.hash || '';
+        const queryIndex = hash.indexOf('?');
+        if (queryIndex < 0) return;
+        const params = new URLSearchParams(hash.slice(queryIndex + 1));
+        const tableIdParam = params.get('tableId');
+        const tableNumberParam = params.get('table');
+        const tableId = tableIdParam ? Number(tableIdParam) : NaN;
+        if (!Number.isInteger(tableId) || tableId <= 0) return;
+        setOrderType('DINE_IN');
+        setTable(tableNumberParam || `T${tableId}`, tableId);
+        window.history.replaceState(null, '', window.location.pathname + '#/pos');
+    }, [setOrderType, setTable]);
+
+    const refreshPrintSetting = async () => {
+        try {
+            const settings = await api<{
+                receiptAfterSale?: 'NONE' | 'ASK' | 'AUTO';
+                autoPrintReceipt?: boolean;
+                kitchenPrintMode?: 'NONE' | 'AUTO';
+                autoPrintKOT?: boolean;
+            }>('/settings/printing');
+            const receipt = settings?.receiptAfterSale || (settings?.autoPrintReceipt ? 'AUTO' : 'ASK');
+            const kitchen = settings?.kitchenPrintMode || (settings?.autoPrintKOT ? 'AUTO' : 'NONE');
+            setReceiptAfterSale(receipt);
+            setKitchenPrintMode(kitchen);
+            return { receipt, kitchen };
+        } catch {
+            return { receipt: receiptAfterSale, kitchen: kitchenPrintMode };
+        }
+    };
+
+    useEffect(() => {
+        let mounted = true;
+        api<{
+            receiptAfterSale?: 'NONE' | 'ASK' | 'AUTO';
+            autoPrintReceipt?: boolean;
+            kitchenPrintMode?: 'NONE' | 'AUTO';
+            autoPrintKOT?: boolean;
+        }>('/settings/printing')
+            .then(settings => {
+                if (!mounted) return;
+                setReceiptAfterSale(settings?.receiptAfterSale || (settings?.autoPrintReceipt ? 'AUTO' : 'ASK'));
+                setKitchenPrintMode(settings?.kitchenPrintMode || (settings?.autoPrintKOT ? 'AUTO' : 'NONE'));
+            })
+            .catch(() => undefined);
+        const handleVisibility = () => {
+            if (!document.hidden) void refreshPrintSetting();
+        };
+        const handleSettingsUpdated = () => void refreshPrintSetting();
+        document.addEventListener('visibilitychange', handleVisibility);
+        window.addEventListener('focus', handleVisibility);
+        window.addEventListener('dms:settings-updated', handleSettingsUpdated as EventListener);
+        return () => {
+            mounted = false;
+            document.removeEventListener('visibilitychange', handleVisibility);
+            window.removeEventListener('focus', handleVisibility);
+            window.removeEventListener('dms:settings-updated', handleSettingsUpdated as EventListener);
+        };
+    }, [api]);
+
+    useEffect(() => {
+        let mounted = true;
+        const loadShortcuts = () => api<{ shortcuts?: Partial<typeof posShortcuts> }>('/settings/pos')
+            .then(settings => {
+                if (!mounted || !settings?.shortcuts) return;
+                setPosShortcuts(current => ({ ...current, ...settings.shortcuts }));
+            })
+            .catch(() => undefined);
+        void loadShortcuts();
+        const handleSettingsUpdated = () => void loadShortcuts();
+        window.addEventListener('dms:settings-updated', handleSettingsUpdated as EventListener);
+        return () => {
+            mounted = false;
+            window.removeEventListener('dms:settings-updated', handleSettingsUpdated as EventListener);
+        };
+    }, [api]);
 
     const loadStats = useCallback(async () => {
         if (!session?.id) return;
@@ -80,6 +224,15 @@ export const POSPage: React.FC = () => {
             console.error('Failed to load session stats:', err);
         }
     }, [api, session?.id]);
+
+    const refreshInventory = useCallback(() => {
+        setInventoryRevision(current => current + 1);
+    }, []);
+
+    const handleInventoryOperationCompleted = useCallback(() => {
+        void loadStats();
+        refreshInventory();
+    }, [loadStats, refreshInventory]);
 
     useEffect(() => {
         loadStats();
@@ -94,7 +247,7 @@ export const POSPage: React.FC = () => {
 
     const handleSaveItemNote = (note: string) => {
         if (lineNoteItem) {
-            updateItemNote(lineNoteItem.id, note);
+            updateItemNote(lineNoteItem.lineKey, note);
         }
     };
 
@@ -110,70 +263,206 @@ export const POSPage: React.FC = () => {
         }
     };
 
-    const handleSubmitOrder = async () => {
+    const recordQueuedPrintJobs = (orderId: string | undefined, jobs: Array<{ id: string; type: string }> | undefined) => {
+        if (!orderId || !Array.isArray(jobs)) return;
+        const now = Date.now();
+        for (const job of jobs) {
+            queuedPrintRef.current.set(`${orderId}:${job.type}`, now);
+        }
+    };
+
+    const printErrorMessage = (type: 'RECEIPT' | 'KOT', message: string) => type === 'KOT'
+        ? t('toast.pos.kitchenPrintFailedWithReason', `تم حفظ الطلب لكن طباعة المطبخ لم تنجح: ${message}`)
+        : t('toast.pos.receiptPrintFailedWithReason', `تم حفظ الطلب لكن طباعة الإيصال لم تنجح: ${message}`);
+
+    const handleSubmitOrder = async (
+        approval?: { managerUsername: string; managerPassword: string; discountReason?: string },
+        options?: POSSubmitOptions
+    ) => {
         setIsSubmitting(true);
         try {
-            const result = await submitOrder();
-            if (result?.orderNumber) {
+            const result = await submitOrder(approval, options);
+            const requestedPrint = Boolean(
+                options?.receiptIntent === 'PRINT' || options?.kitchenIntent === 'PRINT'
+                || (options?.printNow === true && Boolean(options.printTypes?.length))
+            );
+            if (requestedPrint && result?.offline) {
+                toast.warning(t('toast.pos.orderSavedOfflinePrintPending', 'تم حفظ الطلب دون اتصال وستتم مزامنته عند عودة الاتصال.'));
+            } else if (requestedPrint && Array.isArray(result?.printJobs) && result.printJobs.length > 0) {
+                recordQueuedPrintJobs(result.orderId, result.printJobs);
+                toast.success(t('toast.pos.orderSavedAndPrintQueued', { orderNumber: result.orderNumber }));
+            } else if (requestedPrint && result?.orderId) {
+                toast.warning(t('toast.pos.orderSavedPrintNotQueued', { orderNumber: result.orderNumber }));
+            } else if (result?.orderNumber) {
                 toast.success(t('toast.pos.orderSubmitted', { orderNumber: result.orderNumber }));
             } else {
                 toast.success(t('toast.pos.orderSubmittedGeneric'));
             }
-            loadStats();
+            // Per-type print failures never cancel the committed sale: surface each
+            // failed paper with its own reason and keep a retry entry point.
+            if (Array.isArray(result?.printErrors) && result.printErrors.length > 0 && result?.orderId) {
+                for (const printError of result.printErrors) {
+                    toast.error(printErrorMessage(printError.type, printError.message));
+                }
+                setPrintFailure({
+                    orderId: String(result.orderId),
+                    orderNumber: String(result.orderNumber || result.orderId),
+                    errors: result.printErrors
+                });
+            }
+            handleInventoryOperationCompleted();
+            return result;
         } catch (err: any) {
-            toast.error(err?.message || t('errors.pos.submitFailed'));
+            const msg = err?.message || '';
+            const isManagerRequired = err?.code === 'MANAGER_APPROVAL_REQUIRED'
+                || err?.data?.code === 'MANAGER_APPROVAL_REQUIRED'
+                || err?.code === 'DISCOUNT_LIMIT_EXCEEDED'
+                || err?.code === 'CASH_DIFFERENCE_MANAGER_REQUIRED'
+                || err?.code === 'PENDING_DELIVERY_MANAGER_REQUIRED'
+                || msg.includes('تتطلب موافقة مدير')
+                || msg.includes('يتطلب موافقة مدير')
+                || msg.includes('موافقة مدير')
+                || msg.includes('manager approval')
+                || msg.includes('Manager approval');
+            if (isManagerRequired) {
+                setApprovalConfig({
+                    isOpen: true,
+                    title: t('pos.discountApproval', 'Discount Approval'),
+                    description: msg,
+                    requireReason: true,
+                    onApprove: (creds) => handleSubmitOrder({
+                        managerUsername: creds.managerUsername,
+                        managerPassword: creds.managerPassword,
+                        discountReason: creds.reason || ''
+                    }, options),
+                    loading: false,
+                    error: ''
+                });
+            } else {
+                toast.error(msg || t('errors.pos.submitFailed'));
+            }
         } finally {
             setIsSubmitting(false);
         }
     };
 
-    const handlePrintLast = async () => {
-        if (!canPrintOrder) {
-            toast.error(t('errors.pos.noPrintPermission'));
+    const handleSaveOrder = async () => {
+        if (isSubmitting || cart.length === 0) return;
+        const fresh = await refreshPrintSetting();
+        // The receipt question only ever covers the receipt. KOT keeps its own
+        // configured policy and is never asked about here.
+        const kitchenIntent = fresh.kitchen === 'AUTO' ? 'PRINT' : 'NONE';
+        if (fresh.receipt === 'ASK') {
+            setPrintDecisionKitchen(kitchenIntent);
+            setShowPrintDecision(true);
             return;
         }
-        if (!session || !lastOrder) {
+
+        await handleSubmitOrder(undefined, {
+            receiptIntent: fresh.receipt === 'AUTO' ? 'PRINT' : 'NONE',
+            kitchenIntent
+        });
+    };
+
+    const handlePrintDecision = async (shouldPrintReceipt: boolean) => {
+        setShowPrintDecision(false);
+        await handleSubmitOrder(undefined, {
+            receiptIntent: shouldPrintReceipt ? 'PRINT' : 'NONE',
+            kitchenIntent: printDecisionKitchen
+        });
+    };
+
+    const queueOrderPrint = async (
+        orderId: string,
+        types: Array<'RECEIPT' | 'KOT'>,
+        successMessage: string,
+        failureMessage: string
+    ): Promise<boolean> => {
+        if (!canPrintOrder) {
+            toast.error(t('errors.pos.noPrintPermission'));
+            return false;
+        }
+        if (!session || orderId.startsWith('offline-')) {
             toast.error(t('errors.pos.noLastOrderToPrint'));
-            return;
+            return false;
+        }
+        // Idempotency: skip re-queueing the same order+types queued moments ago
+        // (accidental double-press), while still allowing deliberate reprints later.
+        const now = Date.now();
+        const alreadyQueued = types.every(type => {
+            const queuedAt = queuedPrintRef.current.get(`${orderId}:${type}`);
+            return queuedAt !== undefined && now - queuedAt < 10000;
+        });
+        if (alreadyQueued) {
+            toast.info(t('toast.pos.printAlreadyQueued', 'تم إرسال مهمة الطباعة مسبقاً لهذا الطلب.'));
+            return true;
         }
         setIsSubmitting(true);
         try {
-            await api(`/pos/orders/${lastOrder.orderId}/print`, {
+            const queued = await api<{ jobs?: Array<{ id: string; type: string }> }>(`/pos/orders/${orderId}/print`, {
                 method: 'POST',
-                body: JSON.stringify({ types: ['RECEIPT'], processNow: true })
+                body: JSON.stringify({
+                    types,
+                    processNow: !PrinterService.isAvailable(),
+                    workstationKey
+                })
             });
-            toast.success(t('toast.pos.printJobQueued'));
+            recordQueuedPrintJobs(orderId, queued?.jobs);
+            toast.success(successMessage);
+            return true;
         } catch (err: any) {
-            toast.error(err?.message || t('errors.pos.printFailed'));
+            toast.error(err?.message || failureMessage);
+            return false;
         } finally {
             setIsSubmitting(false);
         }
     };
 
-    const handleSendKitchen = async () => {
+    const queueLastOrderPrint = async (
+        types: Array<'RECEIPT' | 'KOT'>,
+        successMessage: string,
+        failureMessage: string
+    ) => {
+        if (!lastOrder) {
+            toast.error(t('errors.pos.noLastOrderToPrint'));
+            return false;
+        }
+        return queueOrderPrint(lastOrder.orderId, types, successMessage, failureMessage);
+    };
+
+    const handlePrintLast = () => {
         if (!canPrintOrder) {
             toast.error(t('errors.pos.noPrintPermission'));
-            return;
+            return Promise.resolve(false);
         }
-        if (!session || !lastOrder) {
-            toast.error(t('errors.pos.noLastOrderToPrint'));
-            return;
+        if (cart.length > 0) {
+            // Explicit receipt-only intent: never drags KOT along, never auto-prints.
+            return handleSubmitOrder(undefined, { receiptIntent: 'PRINT', kitchenIntent: 'NONE' });
         }
-        setIsSubmitting(true);
-        try {
-            await api(`/pos/orders/${lastOrder.orderId}/print`, {
-                method: 'POST',
-                body: JSON.stringify({ types: ['KOT'], processNow: true })
-            });
-            toast.success(t('toast.pos.kitchenJobQueued'));
-        } catch (err: any) {
-            toast.error(err?.message || t('errors.pos.kitchenPrintFailed'));
-        } finally {
-            setIsSubmitting(false);
-        }
+        return queueLastOrderPrint(
+            ['RECEIPT'],
+            t('toast.pos.printJobQueued'),
+            t('errors.pos.printFailed')
+        );
     };
 
-    const handleCloseSession = async () => {
+    const handleSendKitchen = () => {
+        if (!canPrintOrder) {
+            toast.error(t('errors.pos.noPrintPermission'));
+            return Promise.resolve(false);
+        }
+        if (cart.length > 0) {
+            // Explicit kitchen-only intent: never drags the receipt along.
+            return handleSubmitOrder(undefined, { receiptIntent: 'NONE', kitchenIntent: 'PRINT' });
+        }
+        return queueLastOrderPrint(
+            ['KOT'],
+            t('toast.pos.kitchenJobQueued'),
+            t('errors.pos.kitchenPrintFailed')
+        );
+    };
+
+    const handleCloseSession = async (managerCreds?: { managerUsername: string; managerPassword: string }): Promise<void> => {
         if (!canCloseSession) {
             toast.error(t('errors.pos.noClosePermission'));
             return;
@@ -183,51 +472,125 @@ export const POSPage: React.FC = () => {
             toast.error(t('errors.pos.invalidCash'));
             return;
         }
-        const expected = sessionStats.expectedCash || 0;
-        const difference = enteredCash - expected;
-        if (Math.abs(difference) > 0.001 && !closingReason.trim()) {
-            toast.error(t('errors.pos.cashDifferenceReasonRequired'));
-            return;
-        }
         setIsClosing(true);
+        setCloseError('');
         try {
-            await closeSession(enteredCash, {
+            const result = await closeSession(enteredCash, {
                 notes: closingNotes,
                 reason: closingReason,
-                managerUsername: closingManagerUsername || undefined,
-                managerPassword: closingManagerPassword || undefined
+                managerUsername: managerCreds?.managerUsername,
+                managerPassword: managerCreds?.managerPassword
+            }) as any;
+            setCloseResult({
+                totalSales: sessionStats.totalSales,
+                expectedCash: (result as any)?.expectedCash,
+                actualCash: enteredCash,
+                cashDifference: (result as any)?.cashDifference
             });
+            setClosePhase('summary');
             toast.success(t('toast.pos.sessionClosed'));
-            setShowCloseSession(false);
-            setClosingReason('');
-            setClosingManagerUsername('');
-            setClosingManagerPassword('');
         } catch (err: any) {
-            toast.error(err?.message || t('errors.pos.closeFailed'));
+            const msg = err?.message || '';
+            const isManagerRequired = err?.code === 'MANAGER_APPROVAL_REQUIRED'
+                || err?.data?.code === 'MANAGER_APPROVAL_REQUIRED'
+                || err?.code === 'CASH_DIFFERENCE_MANAGER_REQUIRED'
+                || err?.code === 'PENDING_DELIVERY_MANAGER_REQUIRED'
+                || msg.includes('يتطلب موافقة مدير')
+                || msg.includes('تتطلب موافقة مدير')
+                || msg.includes('موافقة مدير')
+                || msg.includes('manager approval')
+                || msg.includes('Manager approval');
+            if (isManagerRequired) {
+                setApprovalConfig({
+                    isOpen: true,
+                    title: t('pos.closeSessionTitle'),
+                    description: msg,
+                    requireReason: !closingReason.trim(),
+                    onApprove: (creds) => handleCloseSession({
+                        managerUsername: creds.managerUsername,
+                        managerPassword: creds.managerPassword
+                    }),
+                    loading: false,
+                    error: ''
+                });
+            } else if (msg.includes('سبب') || msg.includes('reason') || msg.includes('فرق')) {
+                setCloseError(msg);
+                setClosePhase('reason');
+            } else {
+                toast.error(msg || t('errors.pos.closeFailed'));
+            }
         } finally {
             setIsClosing(false);
         }
     };
 
-    useKey('F8', (e) => { e.preventDefault(); if (!isSubmitting) handleSubmitOrder(); }, {}, [isSubmitting]);
-    useKey('F9', (e) => { e.preventDefault(); handlePrintLast(); }, {}, [lastOrder]);
-    useKey('F10', (e) => { e.preventDefault(); handleSendKitchen(); }, {}, [lastOrder]);
-    useKey('Escape', () => {
-        setShowSalesDrawer(false);
-        setShowReturnsDrawer(false);
-        setShowPendingDrawer(false);
-        setShowReturns(false);
-        setShowCloseSession(false);
-        setCashMovementType(null);
-    });
+    const requestCloseSession = async () => {
+        if (!canCloseSession) {
+            toast.error(t('errors.pos.noClosePermission'));
+            return;
+        }
+        const enteredCash = Number(closingCash);
+        if (!Number.isFinite(enteredCash) || enteredCash < 0) {
+            toast.error(t('errors.pos.invalidCash'));
+            return;
+        }
+        const difference = enteredCash - Number(sessionStats.expectedCash || 0);
+        const accepted = await confirm({
+            title: t('pos.closeSessionConfirmTitle', 'تأكيد إغلاق الوردية'),
+            message: t('pos.closeSessionConfirmMessage', 'راجع ملخص الوردية. سيؤدي التأكيد إلى إغلاقها ومنع مزيد من العمليات عليها.'),
+            confirmLabel: t('pos.closeSession'),
+            cancelLabel: t('common.cancel'),
+            destructive: true,
+            critical: true,
+            details: [
+                { label: t('pos.sessionSales', 'مبيعات الوردية'), value: formatCurrency(sessionStats.totalSales) },
+                { label: t('pos.expectedTotal'), value: formatCurrency(sessionStats.expectedCash) },
+                { label: t('pos.closingCash'), value: formatCurrency(enteredCash) },
+                { label: t('pos.cashDifference'), value: formatCurrency(difference), tone: Math.abs(difference) > 0.001 ? 'danger' : 'success' }
+            ]
+        });
+        if (accepted) await handleCloseSession();
+    };
 
-    const openCashMovement = (type: 'CASH_IN' | 'CASH_OUT') => {
+    useDMSHotkey('pos.saveOrder', () => { if (!isSubmitting) void handleSaveOrder(); }, {
+        enabled: !isSubmitting,
+        overrideKeys: normalizeShortcut(posShortcuts.saveOrder, 'f8')
+    }, [cart.length, isSubmitting, receiptAfterSale, kitchenPrintMode, posShortcuts.saveOrder]);
+    useDMSHotkey('pos.printReceipt', () => { if (!isSubmitting) void handlePrintLast(); }, {
+        enabled: !isSubmitting,
+        overrideKeys: normalizeShortcut(posShortcuts.printReceipt, 'f9')
+    }, [cart.length, isSubmitting, lastOrder, posShortcuts.printReceipt]);
+    useDMSHotkey('pos.printKitchen', () => { if (!isSubmitting) void handleSendKitchen(); }, {
+        enabled: !isSubmitting,
+        overrideKeys: normalizeShortcut(posShortcuts.printKOT, 'f10')
+    }, [cart.length, isSubmitting, lastOrder, posShortcuts.printKOT]);
+
+    const openCashMovement = useCallback((type: 'CASH_IN' | 'CASH_OUT') => {
         setCashMovementType(type);
         setCashMovementAmount('');
         setCashMovementReason('');
-    };
+    }, []);
 
-    const handleSaveCashMovement = async () => {
+    const openReturns = useCallback(() => {
+        setReturnRequest(null);
+        setShowReturnsDrawer(true);
+    }, []);
+
+    const initiateReturn = useCallback((orderNumber: string) => {
+        setShowSalesDrawer(false);
+        setReturnRequest({ orderNumber, requestKey: Date.now() });
+        setShowReturnsDrawer(true);
+    }, []);
+
+    const resetCloseSession = useCallback(() => {
+        setShowCloseSession(false);
+        setClosePhase('input');
+        setCloseResult(null);
+        setCloseError('');
+        setClosingReason('');
+    }, []);
+
+    const handleSaveCashMovement = async (managerCreds?: { managerUsername: string; managerPassword: string }) => {
         if (!session || !cashMovementType) return;
         const amount = Number(cashMovementAmount);
         if (!Number.isFinite(amount) || amount <= 0) {
@@ -242,127 +605,136 @@ export const POSPage: React.FC = () => {
         try {
             await api(cashMovementType === 'CASH_IN' ? '/pos/cash-in' : '/pos/cash-out', {
                 method: 'POST',
-                body: JSON.stringify({ sessionId: session.id, amount, reason: cashMovementReason.trim(), method: 'CASH' })
+                body: JSON.stringify({
+                    sessionId: session.id,
+                    amount,
+                    reason: cashMovementReason.trim(),
+                    method: 'CASH',
+                    managerUsername: managerCreds?.managerUsername,
+                    managerPassword: managerCreds?.managerPassword
+                })
             });
             toast.success(cashMovementType === 'CASH_IN' ? t('toast.pos.cashInSaved') : t('toast.pos.cashOutSaved'));
             setCashMovementType(null);
+            setCashMovementAmount('');
+            setCashMovementReason('');
             loadStats();
         } catch (err: any) {
-            toast.error(err?.message || t('errors.pos.cashMovementFailed'));
+            const msg = err?.message || '';
+            const isManagerRequired = err?.code === 'MANAGER_APPROVAL_REQUIRED'
+                || err?.data?.code === 'MANAGER_APPROVAL_REQUIRED'
+                || msg.includes('يتطلب موافقة مدير')
+                || msg.includes('تتطلب موافقة مدير')
+                || msg.includes('موافقة مدير')
+                || msg.includes('manager approval')
+                || msg.includes('Manager approval');
+            if (cashMovementType === 'CASH_OUT' && isManagerRequired) {
+                setApprovalConfig({
+                    isOpen: true,
+                    title: t('pos.cashOutTitle'),
+                    description: msg,
+                    requireReason: false,
+                    onApprove: (creds) => handleSaveCashMovement({
+                        managerUsername: creds.managerUsername,
+                        managerPassword: creds.managerPassword
+                    }),
+                    loading: false,
+                    error: ''
+                });
+            } else {
+                toast.error(msg || t('errors.pos.cashMovementFailed'));
+            }
         } finally {
             setIsSavingCashMovement(false);
         }
     };
 
-    const handleLoadReturnOrder = async (directOrderNumber?: string) => {
-        if (!canReturns) {
-            toast.error(t('errors.pos.noReturnPermission'));
-            return;
-        }
-        const query = directOrderNumber || returnQuery.trim();
-        if (!query) return;
-        setReturnLoading(true);
+    const fallbackPath = getFallbackPathForAccess(permissions, user?.role);
+    const showExit = fallbackPath !== '/pos';
+
+    const productOnAdd = useCallback(async (product: Product) => {
         try {
-            const data = await api<{ items: any[] }>(`/pos/orders?orderNumber=${encodeURIComponent(query)}`);
-            if (!data?.items?.length) {
-                toast.error(t('errors.pos.orderNotFound'));
+            const result = await api<{ items: ProductAddon[] }>(`/pos/products/${product.id}/addons`);
+            if (result.items?.length) {
+                setAddonProduct(product);
+                setAvailableAddons(result.items);
                 return;
             }
-            const fullOrder = await api<any>(`/pos/orders/${data.items[0].id}`);
-            setReturnOrder(fullOrder);
-            setReturnItems({});
-            setReturnReason('');
-        } catch (err: any) {
-            toast.error(err?.message || t('errors.pos.loadOrderFailed'));
-        } finally {
-            setReturnLoading(false);
-        }
-    };
-
-    const handleSubmitReturn = async () => {
-        if (!returnOrder || !session) return;
-        const selected = Object.entries(returnItems)
-            .filter(([_, qty]) => qty > 0)
-            .map(([lineId, qty]) => ({ orderLineId: Number(lineId), quantity: qty }));
-        if (selected.length === 0) {
-            toast.error(t('errors.pos.noItemsSelected'));
+        } catch (error: any) {
+            toast.error(error?.message || 'تعذر تحميل إضافات المنتج.');
             return;
         }
-        if (!returnReason.trim()) {
-            toast.error(t('errors.pos.returnReasonRequired'));
-            return;
-        }
-        setReturnLoading(true);
-        try {
-            await api('/pos/returns', {
-                method: 'POST',
-                body: JSON.stringify({ orderId: returnOrder.id, reason: returnReason.trim(), items: selected, sessionId: session.id })
-            });
-            toast.success(t('toast.pos.returnProcessed'));
-            loadStats();
-            setShowReturns(false);
-        } catch (err: any) {
-            toast.error(err?.message || t('errors.pos.returnFailed'));
-        } finally {
-            setReturnLoading(false);
-        }
+        addToCart(product);
+    }, [addToCart, api, toast]);
+
+    const confirmProductAddons = useCallback((addons: CartAddon[]) => {
+        if (!addonProduct) return;
+        addToCart(addonProduct, addons);
+        setAddonProduct(null);
+        setAvailableAddons([]);
+    }, [addToCart, addonProduct]);
+
+    const widgetCtx = {
+        onSaveOrder: handleSaveOrder,
+        onOpenSales: () => setShowSalesDrawer(true),
+        onOpenReturns: openReturns,
+        onOpenPending: () => setShowPendingDrawer(true),
+        onOpenAddons: () => setShowAddonManager(true),
+        onPrintLast: handlePrintLast,
+        onSendKitchen: handleSendKitchen,
+        onCashIn: () => openCashMovement('CASH_IN'),
+        onCashOut: () => openCashMovement('CASH_OUT'),
+        onEditItemNote: handleEditItemNote,
+        onAddProduct: productOnAdd,
+        onCloseSession: () => setShowCloseSession(true),
+        canCloseSession,
+        isSubmitting,
+        lastOrder,
+        hasPendingCart: cart.length > 0,
+        showExit,
+        onLogout: logout,
+        onExit: () => navigate(fallbackPath),
+        session,
+        formatCurrency,
+        sessionStats,
+        cartProductIds: new Set(cart.map(item => item.id)),
+        inventoryRevision,
+        canReorderProducts
     };
-
-    const returnTotal = useMemo(() => {
-        if (!returnOrder) return 0;
-        return (returnOrder.lines || []).reduce((sum: number, line: any) => {
-            const qty = returnItems[line.id] || 0;
-            return sum + qty * line.unit_price;
-        }, 0);
-    }, [returnItems, returnOrder]);
-
-    const fallbackPath = getFallbackPathForRole(user?.role);
-    const showExit = fallbackPath !== '/pos';
 
     if (!session) {
         return (
-            <div className="pos-workspace" style={{ height: '100dvh', gridTemplateAreas: '"topbar topbar" "status status"', gridTemplateRows: 'var(--pos-topbar-height) 1fr' }}>
-                <POSTopBar
-                    session={null}
-                    onLogout={logout}
-                    onExit={() => navigate(fallbackPath)}
-                    showExit={showExit}
-                    onCloseSession={() => {}}
-                />
-                <div style={{ gridArea: 'status', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--pos-bg)' }}>
-                    <Card padding="lg" style={{ maxWidth: 400, width: '90%' }}>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                            <div style={{ textAlign: 'center' }}>
-                                <h2 style={{ margin: 0, fontSize: 20, fontWeight: 700, color: 'var(--pos-text-primary)' }}>{t('pos.title')}</h2>
-                                <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--pos-text-secondary)' }}>{t('pos.noSession')}</p>
-                            </div>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                                <input
-                                    className="pos-cart__notes-input"
-                                    type="number"
-                                    value={openingCash}
-                                    onChange={(e) => setOpeningCash(e.target.value)}
-                                    placeholder={t('pos.openingCash')}
-                                />
-                                <PermissionGate perm={PERMISSIONS.POS_SALE} tooltip={t('errors.pos.noOpenPermission')}>
-                                    <button
-                                        className="pos-cart__submit"
-                                        onClick={handleOpenSession}
-                                        disabled={isOpening}
-                                    >
-                                        {isOpening ? t('common.loading', 'Opening...') : t('pos.startSession')}
-                                    </button>
-                                </PermissionGate>
-                            </div>
-                        </div>
-                    </Card>
+            <div className="pos-workspace pos-workspace--session-start">
+                <div className="pos-workspace__topbar">
+                    <POSTopBar
+                        session={null}
+                        onLogout={logout}
+                        onExit={() => navigate(fallbackPath)}
+                        showExit={showExit}
+                        onCloseSession={() => undefined}
+                        onOpenDrawerReport={() => setDrawerReportOpen(true)}
+                        canCloseSession={false}
+                    />
                 </div>
+                <POSSessionStart
+                    openingCash={openingCash}
+                    onOpeningCashChange={setOpeningCash}
+                    onOpen={handleOpenSession}
+                    isOpening={isOpening}
+                />
             </div>
         );
     }
 
     return (
         <div className="pos-workspace">
+            {useLayoutRenderer ? (
+                <POSLayoutRenderer
+                    layout={posLayout!}
+                    widgetCtx={widgetCtx}
+                />
+            ) : (
+                <>
             <div className="pos-workspace__topbar">
                 <POSTopBar
                     session={session}
@@ -370,86 +742,242 @@ export const POSPage: React.FC = () => {
                     onExit={() => navigate(fallbackPath)}
                     showExit={showExit}
                     onCloseSession={() => setShowCloseSession(true)}
+                    onOpenDrawerReport={() => setDrawerReportOpen(true)}
+                    canCloseSession={canCloseSession}
                 />
             </div>
 
+            {printFailure && (
+                <div className="pos-print-failure" role="alert" style={{
+                    margin: '8px 12px 0', padding: '10px 12px', borderRadius: 8,
+                    border: '1px solid var(--color-danger, #dc2626)',
+                    background: 'var(--color-danger-bg, #fef2f2)',
+                    display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', fontSize: 13
+                }}>
+                    <strong>
+                        {t('pos.printFailure.title', `تعذر إكمال طباعة الطلب ${printFailure.orderNumber}:`)}
+                    </strong>
+                    {printFailure.errors.map(error => (
+                        <span key={error.type}>
+                            {error.type === 'KOT'
+                                ? t('pos.printFailure.kitchen', `المطبخ: ${error.message}`)
+                                : t('pos.printFailure.receipt', `الإيصال: ${error.message}`)}
+                        </span>
+                    ))}
+                    <span style={{ marginInlineStart: 'auto', display: 'flex', gap: 8 }}>
+                        <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={isSubmitting}
+                            onClick={() => void (async () => {
+                                const retried = await queueOrderPrint(
+                                    printFailure.orderId,
+                                    printFailure.errors.map(error => error.type),
+                                    t('toast.pos.printJobQueued'),
+                                    t('errors.pos.printFailed')
+                                );
+                                if (retried) setPrintFailure(null);
+                            })()}
+                        >
+                            {t('pos.printFailure.retry', 'إعادة المحاولة')}
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => navigate('/printers/jobs')}
+                        >
+                            {t('pos.printFailure.openJobs', 'مهام الطباعة')}
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setPrintFailure(null)}
+                        >
+                            {t('common.dismiss', 'إغلاق')}
+                        </Button>
+                    </span>
+                </div>
+            )}
+
             <div className="pos-workspace__actions">
                 <POSQuickActions 
-                    onSaveOrder={handleSubmitOrder}
                     onOpenSales={() => setShowSalesDrawer(true)}
-                    onOpenReturns={() => setShowReturnsDrawer(true)}
+                    onOpenReturns={openReturns}
                     onOpenPending={() => setShowPendingDrawer(true)}
+                    onOpenAddons={() => setShowAddonManager(true)}
                     onPrintLast={handlePrintLast}
                     onSendKitchen={handleSendKitchen}
                     onCashIn={() => openCashMovement('CASH_IN')}
                     onCashOut={() => openCashMovement('CASH_OUT')}
                     isSubmitting={isSubmitting}
                     lastOrder={lastOrder}
+                    hasPendingCart={cart.length > 0}
+                    printReceiptShortcut={posShortcuts.printReceipt}
+                    printKitchenShortcut={posShortcuts.printKOT}
                 />
             </div>
 
             <div className="pos-workspace__products">
-                <OrderPad onAdd={addToCart} formatCurrency={formatCurrency} />
+                <OrderPad
+                    onAdd={productOnAdd}
+                    formatCurrency={formatCurrency}
+                    cartProductIds={new Set(cart.map(i => i.id))}
+                    inventoryRevision={inventoryRevision}
+                    canReorderProducts={canReorderProducts}
+                />
             </div>
 
             <div className="pos-workspace__cart">
-                <CartPanel onEditItemNote={handleEditItemNote} isSubmitting={isSubmitting} onSubmit={handleSubmitOrder} />
+                <CartPanel
+                    onEditItemNote={handleEditItemNote}
+                    isSubmitting={isSubmitting}
+                    onSubmit={handleSaveOrder}
+                    saveShortcut={posShortcuts.saveOrder}
+                />
             </div>
 
             <div className="pos-workspace__status">
-                <POSStatusBar />
+                <POSStatusBar stats={sessionStats} />
             </div>
+            </>)}
 
-            <LineNoteModal isOpen={lineNoteModalOpen} onClose={() => setLineNoteModalOpen(false)} item={lineNoteItem} onSave={handleSaveItemNote} />
-            <SalesDrawer isOpen={showSalesDrawer} onClose={() => setShowSalesDrawer(false)} onInitiateReturn={(num) => { setShowSalesDrawer(false); setReturnQuery(num); setShowReturns(true); handleLoadReturnOrder(num); }} sessionId={session.id} />
-            <ReturnsDrawer isOpen={showReturnsDrawer} onClose={() => setShowReturnsDrawer(false)} onCreateReturn={() => { setShowReturnsDrawer(false); setShowReturns(true); }} />
-            <PendingDeliveryDrawer isOpen={showPendingDrawer} onClose={() => setShowPendingDrawer(false)} />
-
-            <Modal isOpen={cashMovementType !== null} onClose={() => setCashMovementType(null)} title={cashMovementType === 'CASH_IN' ? t('pos.cashInTitle') : t('pos.cashOutTitle')}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    <input className="pos-cart__notes-input" placeholder={t('pos.cashMovementAmount')} type="number" value={cashMovementAmount} onChange={(e) => setCashMovementAmount(e.target.value)} />
-                    <input className="pos-cart__notes-input" placeholder={t('pos.cashMovementReason')} value={cashMovementReason} onChange={(e) => setCashMovementReason(e.target.value)} />
-                    <button className="pos-cart__submit" onClick={handleSaveCashMovement} disabled={isSavingCashMovement}>
-                        {isSavingCashMovement ? t('common.loading', 'Saving...') : t('common.save')}
-                    </button>
-                </div>
-            </Modal>
-
-            <Modal isOpen={showCloseSession} onClose={() => setShowCloseSession(false)} title={t('pos.closeSessionTitle')}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 12px', background: 'var(--pos-bg)', borderRadius: 8 }}>
-                        <span style={{ fontSize: 13, color: 'var(--pos-text-secondary)' }}>{t('pos.expectedTotal')}</span>
-                        <span style={{ fontSize: 13, fontWeight: 700 }}>{formatCurrency(sessionStats.expectedCash)}</span>
+            <LineNoteModal
+                isOpen={lineNoteModalOpen}
+                onClose={() => setLineNoteModalOpen(false)}
+                item={lineNoteItem}
+                onSave={handleSaveItemNote}
+            />
+            <SalesDrawer
+                isOpen={showSalesDrawer}
+                onClose={() => setShowSalesDrawer(false)}
+                onInitiateReturn={initiateReturn}
+                sessionId={session.id}
+            />
+            <ReturnsDrawer
+                isOpen={showReturnsDrawer}
+                onClose={() => setShowReturnsDrawer(false)}
+                initialRequest={returnRequest}
+                onCompleted={handleInventoryOperationCompleted}
+            />
+            <PendingDeliveryDrawer
+                isOpen={showPendingDrawer}
+                onClose={() => setShowPendingDrawer(false)}
+                onCompleted={handleInventoryOperationCompleted}
+            />
+            <ProductAddonPickerModal
+                isOpen={Boolean(addonProduct)}
+                product={addonProduct}
+                addons={availableAddons}
+                onClose={() => {
+                    setAddonProduct(null);
+                    setAvailableAddons([]);
+                }}
+                onConfirm={confirmProductAddons}
+            />
+            <POSAddonManagementModal
+                isOpen={showAddonManager}
+                onClose={() => setShowAddonManager(false)}
+            />
+            <Modal
+                isOpen={showPrintDecision}
+                onClose={() => setShowPrintDecision(false)}
+                title={t('pos.printPrompt.title')}
+                size="sm"
+                closeOnOverlayClick={false}
+                closeOnEscape={false}
+                closeLabel={t('pos.printPrompt.no')}
+                className="pos-print-confirm"
+                footer={(
+                    <div className="pos-print-confirm__actions">
+                        <Button
+                            type="button"
+                            variant="secondary"
+                            disabled={isSubmitting}
+                            onClick={() => void handlePrintDecision(false)}
+                        >
+                            {t('pos.printPrompt.no')}
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="primary"
+                            isLoading={isSubmitting}
+                            disabled={!canPrintOrder}
+                            onClick={() => void handlePrintDecision(true)}
+                        >
+                            {t('pos.printPrompt.yes')}
+                        </Button>
                     </div>
-                    <input className="pos-cart__notes-input" placeholder={t('pos.closingCash')} type="number" value={closingCash} onChange={(e) => setClosingCash(e.target.value)} />
-                    <input className="pos-cart__notes-input" placeholder={t('pos.closingNotes')} value={closingNotes} onChange={(e) => setClosingNotes(e.target.value)} />
-                    <button className="pos-cart__submit" style={{ background: 'var(--pos-danger)' }} onClick={handleCloseSession} disabled={isClosing}>
-                        {isClosing ? t('common.loading', 'Closing...') : t('pos.closeSession')}
-                    </button>
+                )}
+            >
+                <div className="pos-print-confirm__body">
+                    <strong>{t('pos.printPrompt.question')}</strong>
+                    <p>{t('pos.printPrompt.routingHint')}</p>
+                    <p className="pos-print-confirm__kitchen-note">
+                        {printDecisionKitchen === 'PRINT'
+                            ? t('pos.printPrompt.kitchenAutoNote', 'ستُرسل ورقة المطبخ تلقائياً حسب إعداد المطبخ، وهذا السؤال يخص الإيصال فقط.')
+                            : t('pos.printPrompt.kitchenOffNote', 'لن تُرسل ورقة مطبخ لهذا الطلب (إعداد المطبخ: عدم الطباعة).')}
+                    </p>
+                    {!canPrintOrder && <p className="pos-print-confirm__warning">{t('errors.pos.noPrintPermission')}</p>}
                 </div>
             </Modal>
-
-            <Modal isOpen={showReturns} onClose={() => setShowReturns(false)} title={t('pos.processReturn')}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    <input className="pos-cart__notes-input" placeholder={t('pos.orderNumber')} value={returnQuery} onChange={(e) => setReturnQuery(e.target.value)} />
-                    <button className="pos-cart__submit" style={{ background: 'var(--pos-accent)' }} onClick={() => handleLoadReturnOrder()} disabled={returnLoading}>
-                        {returnLoading ? t('common.loading', 'Loading...') : t('pos.loadOrder')}
-                    </button>
-                    {returnOrder && (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                            {returnOrder.lines.map((line: any) => (
-                                <div key={line.id} style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '8px 12px', background: 'var(--pos-bg)', borderRadius: 8 }}>
-                                    <span style={{ flex: 1, fontSize: 13 }}>{line.product_name}</span>
-                                    <input className="pos-cart__notes-input" type="number" style={{ width: 80 }} value={String(returnItems[line.id] || '')} onChange={(e) => setReturnItems(prev => ({ ...prev, [line.id]: Number(e.target.value) }))} />
-                                </div>
-                            ))}
-                            <button className="pos-cart__submit" style={{ background: 'var(--pos-danger)' }} onClick={handleSubmitReturn} disabled={returnLoading}>
-                                {t('pos.issueRefund')} ({formatCurrency(returnTotal)})
-                            </button>
-                        </div>
-                    )}
-                </div>
-            </Modal>
+            <POSCashMovementDialog
+                type={cashMovementType}
+                amount={cashMovementAmount}
+                reason={cashMovementReason}
+                isSaving={isSavingCashMovement}
+                onAmountChange={setCashMovementAmount}
+                onReasonChange={setCashMovementReason}
+                onClose={() => setCashMovementType(null)}
+                onSave={() => void handleSaveCashMovement()}
+            />
+            <POSCloseSessionDialog
+                isOpen={showCloseSession}
+                phase={closePhase}
+                result={closeResult}
+                closingCash={closingCash}
+                notes={closingNotes}
+                reason={closingReason}
+                error={closeError}
+                isClosing={isClosing}
+                totalSales={sessionStats.totalSales}
+                formatCurrency={formatCurrency}
+                onClosingCashChange={setClosingCash}
+                onNotesChange={setClosingNotes}
+                onReasonChange={setClosingReason}
+                onClose={resetCloseSession}
+                onSubmit={() => void requestCloseSession()}
+            />
+            <ManagerApprovalModal
+                isOpen={approvalConfig?.isOpen || false}
+                onClose={() => {
+                    setApprovalConfig(null);
+                }}
+                onApprove={async (creds) => {
+                    if (approvalConfig) {
+                        setApprovalConfig({ ...approvalConfig, loading: true, error: '' });
+                        try {
+                            await approvalConfig.onApprove(creds);
+                            setApprovalConfig(null);
+                        } catch (err: any) {
+                            setApprovalConfig(prev => prev ? { ...prev, loading: false, error: err?.message || '' } : null);
+                        }
+                    }
+                }}
+                title={approvalConfig?.title}
+                description={approvalConfig?.description}
+                requireReason={approvalConfig?.requireReason}
+                loading={approvalConfig?.loading}
+                error={approvalConfig?.error}
+            />
+            <POSSessionDrawerReportModal
+                isOpen={drawerReportOpen}
+                onClose={() => setDrawerReportOpen(false)}
+                sessionId={session?.id || null}
+            />
+            {confirmationDialog}
         </div>
     );
 };

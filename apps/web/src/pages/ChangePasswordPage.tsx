@@ -3,10 +3,13 @@ import { Button, Card, CardContent, CardHeader, CardTitle, Input, PageHeader, us
 import { useAuth } from '../context/AuthContext';
 import { useTranslation } from 'react-i18next';
 import { ShieldAlert } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { getFallbackPathForAccess } from '../routes';
 import '../styles/LoginPage.css';
 
 const ChangePasswordPage: React.FC = () => {
-    const { changePassword, logout, isLoading } = useAuth();
+    const { changePassword, logout, isLoading, user, permissions } = useAuth();
+    const navigate = useNavigate();
     const toast = useToast();
     const { t } = useTranslation();
 
@@ -45,6 +48,7 @@ const ChangePasswordPage: React.FC = () => {
         try {
             await changePassword(currentPassword, newPassword);
             toast.success(t('toast.auth.passwordChangedSuccess', 'تم تغيير كلمة المرور بنجاح!'));
+            navigate(getFallbackPathForAccess(permissions, user?.role), { replace: true });
         } catch (err: any) {
             const msg = err?.message || t('errors.auth.passwordChangeFailed', 'فشل تغيير كلمة المرور. يرجى التحقق من المدخلات.');
             setError(msg);

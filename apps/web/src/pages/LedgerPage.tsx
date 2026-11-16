@@ -8,7 +8,7 @@ import { Account } from '../types/accounting';
 import { LedgerReport, LedgerLine } from '../types/accountingReports';
 import { Branch } from '../types/inventory';
 import { useCurrency } from '../hooks/useCurrency';
-import { formatDate, formatMoney, normalizeLocale } from '../utils/format';
+import { formatDate, formatMoney, normalizeLocale, toLocalDateInputValue } from '../utils/format';
 import '../styles/LedgerPage.css';
 
 const toRangeIso = (value: string, end: boolean) => {
@@ -26,8 +26,8 @@ const getDefaultRange = () => {
     const now = new Date();
     const start = new Date(now.getFullYear(), now.getMonth(), 1);
     return {
-        startDate: start.toISOString().slice(0, 10),
-        endDate: now.toISOString().slice(0, 10)
+        startDate: toLocalDateInputValue(start),
+        endDate: toLocalDateInputValue(now)
     };
 };
 
@@ -181,7 +181,7 @@ export const LedgerPage: React.FC = () => {
             {
                 header: t('reports.ledger.table.entry'),
                 accessorKey: 'entry_id',
-                cell: (row: LedgerLine) => formatEntryId(row.entry_id)
+                cell: (row: LedgerLine) => <span className="font-financial">{formatEntryId(row.entry_id)}</span>
             },
             {
                 header: t('reports.ledger.table.description'),
@@ -202,21 +202,56 @@ export const LedgerPage: React.FC = () => {
             {
                 header: t('reports.ledger.table.debit'),
                 accessorKey: 'debit',
-                cell: (row: LedgerLine) => formatMoneyValue(row.debit)
+                type: 'numeric',
+                cell: (row: LedgerLine) => (
+                    <span className="financial-amount financial-debit">
+                        {formatMoneyValue(row.debit)}
+                    </span>
+                )
             },
             {
                 header: t('reports.ledger.table.credit'),
                 accessorKey: 'credit',
-                cell: (row: LedgerLine) => formatMoneyValue(row.credit)
+                type: 'numeric',
+                cell: (row: LedgerLine) => (
+                    <span className="financial-amount financial-credit">
+                        {formatMoneyValue(row.credit)}
+                    </span>
+                )
             },
             {
                 header: t('reports.ledger.table.balance'),
                 accessorKey: 'running_balance',
-                cell: (row: LedgerLine) => formatMoneyValue(row.running_balance)
+                type: 'numeric',
+                cell: (row: LedgerLine) => (
+                    <span className={`financial-amount ${row.running_balance < 0 ? 'financial-negative' : ''}`}>
+                        {formatMoneyValue(row.running_balance)}
+                    </span>
+                )
             }
         ],
         [formatDateValue, formatEntryId, formatMoneyValue, t]
     );
+
+    const ledgerFooter = useMemo(() => {
+        if (!report || !report.items.length) return null;
+        return (
+            <tr>
+                <td colSpan={3}>
+                    <span>{t('common.total', 'المجموع العام')} (الرصيد الختامي: {formatMoneyValue(summary.closing)})</span>
+                </td>
+                <td className="numeric font-financial">
+                    {formatMoneyValue(summary.debit)}
+                </td>
+                <td className="numeric font-financial">
+                    {formatMoneyValue(summary.credit)}
+                </td>
+                <td className="numeric font-financial">
+                    {formatMoneyValue(summary.closing)}
+                </td>
+            </tr>
+        );
+    }, [formatMoneyValue, report, summary.closing, summary.credit, summary.debit, t]);
 
     const handleExport = () => {
         if (!report) return;
@@ -241,7 +276,7 @@ export const LedgerPage: React.FC = () => {
             formatMoneyValue(row.running_balance)
         ]);
         const csv = [header, ...rows].map((line) => line.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\n');
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const blob = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
@@ -353,6 +388,8 @@ export const LedgerPage: React.FC = () => {
                                 data={(report?.items || []).map(item => ({ ...item, id: item.entry_id }))}
                                 columns={columns}
                                 isLoading={isLoading}
+                                footer={ledgerFooter}
+                                density="compact"
                                 onRowClick={(row) => navigate(`/journals/${row.entry_id}`)}
                             />
                             {!isLoading && !error && report?.items?.length === 0 && (

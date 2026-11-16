@@ -5,11 +5,14 @@ import crypto from 'crypto';
 import os from 'os';
 import { spawn, ChildProcess } from 'child_process';
 import fs from 'fs';
+import { PrintEngine, profileRegistry, FilePrintJobStore, ElectronReceiptRenderer } from './pos-print-engine';
 
 const store = new Store();
 let printPollingTimer: NodeJS.Timeout | null = null;
 let printPollingBusy = false;
 let apiProcess: ChildProcess | null = null;
+const posPrintEngine = new PrintEngine(new FilePrintJobStore());
+posPrintEngine.recoverPendingJobs().catch(() => {});
 
 type PrintPollingOptions = {
     apiUrl?: string;
@@ -147,7 +150,10 @@ const startApiProcess = (): Promise<void> => {
             env: {
                 ...process.env,
                 DMS_PORT: String(apiPort),
+                DMS_HOST: '127.0.0.1',
                 DMS_DB_PATH: paths.db,
+                DMS_UPLOADS_DIR: path.join(paths.data, 'uploads'),
+                DMS_BACKUP_DIR: paths.backups,
                 NODE_ENV: 'production',
                 NODE_PATH: [
                     path.join(process.resourcesPath, 'app.asar.unpacked', 'node_modules'),
@@ -343,8 +349,8 @@ const printText = async (text: string, deviceName: string, paperWidth = 80) => {
             <meta charset="utf-8" />
             <style>
                 @page { size: ${widthMm}mm auto; margin: 0; }
-                body { margin: 0; padding: 8px; font-family: "Courier New", monospace; font-size: 12px; }
-                pre { margin: 0; white-space: pre-wrap; direction: rtl; text-align: right; }
+                body { margin: 0; padding: 3mm; color: #000; font-family: Tahoma, Arial, sans-serif; font-size: ${widthMm === 58 ? 10 : 11}pt; }
+                pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; direction: rtl; unicode-bidi: plaintext; text-align: right; line-height: 1.45; }
             </style>
         </head>
         <body><pre>${escapeHtml(text)}</pre></body>
@@ -359,13 +365,7 @@ const printJobOnWindowsPrinter = async (job: PendingPrintJob) => {
         throw new Error('Windows printer name is missing');
     }
 
-    const content = job.content || '';
-    const looksLikeHtml = /<\/?[a-z][\s\S]*>/i.test(content);
-    if (looksLikeHtml) {
-        await loadPrintHtml(content, printerName);
-        return;
-    }
-    await printText(content, printerName, job.paper_width || 80);
+    await printText(job.content || '', printerName, job.paper_width || 80);
 };
 
 const registerAndHeartbeat = async (options: Required<Pick<PrintPollingOptions, 'apiUrl'>> & PrintPollingOptions) => {
@@ -388,49 +388,61 @@ const registerAndHeartbeat = async (options: Required<Pick<PrintPollingOptions, 
 };
 
 const pollPrintJobs = async (options: Required<Pick<PrintPollingOptions, 'apiUrl'>> & PrintPollingOptions) => {
-    if (printPollingBusy) return;
-    printPollingBusy = true;
-    const deviceKey = getDeviceKey();
+        if (printPollingBusy) return;
+        printPollingBusy = true;
+        const deviceKey = getDeviceKey();
 
-    try {
-        await apiFetch(options.apiUrl, `/printing/workstations/${encodeURIComponent(deviceKey)}/heartbeat`, {
-            method: 'POST',
-            accessToken: options.accessToken
-        });
-        const response = await apiFetch<{ items: PendingPrintJob[] }>(
-            options.apiUrl,
-            `/printing/jobs/pending-local?deviceKey=${encodeURIComponent(deviceKey)}`,
-            { accessToken: options.accessToken }
-        );
+        try {
+            await apiFetch(options.apiUrl, `/printing/workstations/${encodeURIComponent(deviceKey)}/heartbeat`, {
+                method: 'POST',
+                accessToken: options.accessToken
+            });
+            const response = await apiFetch<{ items: PendingPrintJob[] }>(
+                options.apiUrl,
+                `/printing/jobs/pending-local?deviceKey=${encodeURIComponent(deviceKey)}`,
+                { accessToken: options.accessToken }
+            );
 
-        for (const job of response.items || []) {
-            try {
-                const lockedJob = await apiFetch<PendingPrintJob>(options.apiUrl, `/printing/jobs/${job.id}/lock`, {
-                    method: 'POST',
-                    accessToken: options.accessToken,
-                    body: { deviceKey }
-                });
-                await printJobOnWindowsPrinter({ ...job, ...lockedJob });
-                await apiFetch(options.apiUrl, `/printing/jobs/${job.id}/complete`, {
-                    method: 'POST',
-                    accessToken: options.accessToken,
-                    body: { deviceKey }
-                });
-            } catch (error: any) {
-                await apiFetch(options.apiUrl, `/printing/jobs/${job.id}/fail`, {
-                    method: 'POST',
-                    accessToken: options.accessToken,
-                    body: {
-                        deviceKey,
-                        errorMessage: String(error?.message || error)
-                    }
-                }).catch(() => undefined);
+            for (const job of response.items || []) {
+                try {
+                    const lockedJob = await apiFetch<PendingPrintJob>(options.apiUrl, `/printing/jobs/${job.id}/lock`, {
+                        method: 'POST',
+                        accessToken: options.accessToken,
+                        body: { deviceKey }
+                    });
+                    const mergedJob = { ...job, ...lockedJob };
+                    await printJobOnWindowsPrinter(mergedJob);
+                    await apiFetch(options.apiUrl, `/printing/jobs/${job.id}/complete`, {
+                        method: 'POST',
+                        accessToken: options.accessToken,
+                        body: { deviceKey }
+                    });
+                } catch (error: any) {
+                    await apiFetch(options.apiUrl, `/printing/jobs/${job.id}/fail`, {
+                        method: 'POST',
+                        accessToken: options.accessToken,
+                        body: {
+                            deviceKey,
+                            errorMessage: String(error?.message || error)
+                        }
+                    }).catch(() => undefined);
+                }
             }
+
+            // Recover stale locks periodically
+            try {
+                await apiFetch(options.apiUrl, '/printing/jobs/recover-stale', {
+                    method: 'POST',
+                    accessToken: options.accessToken,
+                    body: { staleMinutes: 90 }
+                });
+            } catch {
+                // ignore recovery errors
+            }
+        } finally {
+            printPollingBusy = false;
         }
-    } finally {
-        printPollingBusy = false;
-    }
-};
+    };
 
 const applyKioskMode = (win: BrowserWindow, enabled: boolean) => {
     win.setKiosk(enabled);
@@ -537,6 +549,14 @@ ipcMain.handle('device:getInfo', () => getDeviceInfo());
 
 ipcMain.handle('device:setKey', (_event, deviceKey: string) => {
     return { deviceKey: setDeviceKey(deviceKey) };
+});
+
+ipcMain.handle('app:restart', () => {
+    setTimeout(() => {
+        app.relaunch();
+        app.exit(0);
+    }, 250);
+    return { success: true };
 });
 
 ipcMain.handle('get-language', () => {
@@ -653,6 +673,46 @@ ipcMain.handle('save-printer-config', (_event, config) => {
     return { success: true };
 });
 
+// ESC/POS Direct Print Engine Handlers (TYSSO USB & Xprinter LAN)
+ipcMain.handle('printers:escpos:submit', async (_event, params: any = {}) => {
+    try {
+        const { idempotencyKey, printerId, payload, options } = params;
+        if (!idempotencyKey || !printerId || !payload) {
+            return { success: false, error: 'Missing required parameters (idempotencyKey, printerId, payload)' };
+        }
+        const job = await posPrintEngine.print(idempotencyKey, printerId, payload, options);
+        return { success: true, job };
+    } catch (err: any) {
+        return { success: false, error: err.message };
+    }
+});
+
+ipcMain.handle('printers:escpos:reprint', async (_event, params: any = {}) => {
+    try {
+        const { originalJobId, actorId, actorName, reason } = params;
+        if (!originalJobId || !reason || !actorName) {
+            return { success: false, error: 'Reprint requires originalJobId, actorName, and reason.' };
+        }
+        const job = await posPrintEngine.reprint(originalJobId, actorId, actorName, reason);
+        return { success: true, job };
+    } catch (err: any) {
+        return { success: false, error: err.message };
+    }
+});
+
+ipcMain.handle('printers:escpos:profiles', async () => {
+    return profileRegistry.getAll();
+});
+
+ipcMain.handle('printers:escpos:updateProfile', async (_event, params: any = {}) => {
+    try {
+        const updated = profileRegistry.update(params.id, params.updates);
+        return { success: true, profile: updated };
+    } catch (err: any) {
+        return { success: false, error: err.message };
+    }
+});
+
 app.whenReady().then(async () => {
     try {
         await startApiProcess();
@@ -677,6 +737,9 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+    try {
+        ElectronReceiptRenderer.destroyWorker();
+    } catch {}
     if (printPollingTimer) {
         clearInterval(printPollingTimer);
         printPollingTimer = null;

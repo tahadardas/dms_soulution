@@ -3,6 +3,7 @@ import { Button, Card, CardContent, CardHeader, CardTitle, PageHeader, Input, Se
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useApi } from '../hooks/useApi';
 import { useTranslation } from 'react-i18next';
+import { toLocalDateInputValue } from '../utils/format';
 import { BackButton } from '../components/BackButton';
 import { Supplier } from '../types/invoices';
 import { Account } from '../types/accounting';
@@ -12,6 +13,8 @@ export const SupplierPaymentPage: React.FC = () => {
     const { id } = useParams<{ id: string }>();
     const [searchParams] = useSearchParams();
     const supplierIdFromQuery = searchParams.get('supplierId');
+    const requestedReturnTo = searchParams.get('returnTo');
+    const returnTo = requestedReturnTo?.startsWith('/') ? requestedReturnTo : '';
     const api = useApi();
     const navigate = useNavigate();
     const { t } = useTranslation();
@@ -27,7 +30,7 @@ export const SupplierPaymentPage: React.FC = () => {
         branch_id: '',
         account_id: '', // Source account (Cash/Bank)
         amount: 0,
-        date: new Date().toISOString().slice(0, 10),
+        date: toLocalDateInputValue(),
         payment_method: 'CASH',
         reference_number: '',
         notes: ''
@@ -37,13 +40,12 @@ export const SupplierPaymentPage: React.FC = () => {
         try {
             const [supData, accData, branchData] = await Promise.all([
                 api<{ items: Supplier[] }>('/suppliers'),
-                api<{ items: Account[] }>('/accounting/accounts'),
+                api<{ items: Account[] }>('/suppliers/payment-accounts'),
                 api<{ items: Branch[] }>('/branches')
             ]);
             
             setSuppliers(supData.items);
-            // Filter accounts to show only Assets (Cash/Bank usually)
-            setAccounts(accData.items.filter(a => a.type === 'ASSET' && !a.is_control));
+            setAccounts(accData.items);
             setBranches(branchData.items);
             
             if (branchData.items.length > 0 && !formData.branch_id) {
@@ -58,9 +60,9 @@ export const SupplierPaymentPage: React.FC = () => {
                 }
             }
         } catch (err: any) {
-            showError(err?.message || 'Failed to load data');
+            showError(err?.message || t('suppliers.payment.errors.load'));
         }
-    }, [api, showError]);
+    }, [api, showError, t]);
 
     useEffect(() => {
         loadData();
@@ -69,7 +71,7 @@ export const SupplierPaymentPage: React.FC = () => {
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!formData.supplier_id || !formData.account_id || !formData.amount || !formData.branch_id) {
-            showError('Please fill all required fields');
+            showError(t('suppliers.payment.errors.required'));
             return;
         }
 
@@ -85,10 +87,10 @@ export const SupplierPaymentPage: React.FC = () => {
                     amount: Number(formData.amount)
                 })
             });
-            success('Payment recorded successfully');
-            navigate('/suppliers');
+            success(t('suppliers.payment.messages.recorded'));
+            navigate(returnTo || `/suppliers/${formData.supplier_id}/statement`);
         } catch (err: any) {
-            showError(err?.message || 'Failed to record payment');
+            showError(err?.message || t('suppliers.payment.errors.save'));
         } finally {
             setIsSaving(false);
         }
@@ -173,7 +175,16 @@ export const SupplierPaymentPage: React.FC = () => {
                             <Select
                                 label={t('suppliers.fields.paymentMethod')}
                                 value={formData.payment_method}
-                                onChange={(e) => setFormData({ ...formData, payment_method: e.target.value })}
+                                onChange={(e) => {
+                                    const paymentMethod = e.target.value;
+                                    const preferredCode = paymentMethod === 'CASH' ? '1010' : '1020';
+                                    const preferredAccount = accounts.find(account => account.code === preferredCode);
+                                    setFormData({
+                                        ...formData,
+                                        payment_method: paymentMethod,
+                                        account_id: preferredAccount ? String(preferredAccount.id) : formData.account_id
+                                    });
+                                }}
                             >
                                 <option value="CASH">{t('suppliers.paymentMethods.cash')}</option>
                                 <option value="BANK">{t('suppliers.paymentMethods.bank')}</option>
@@ -184,7 +195,7 @@ export const SupplierPaymentPage: React.FC = () => {
                                 label={t('suppliers.fields.referenceNumber')}
                                 value={formData.reference_number}
                                 onChange={(e) => setFormData({ ...formData, reference_number: e.target.value })}
-                                placeholder="Ref #, Check #"
+                                placeholder={t('suppliers.payment.referencePlaceholder')}
                             />
 
                             <Input
@@ -197,7 +208,7 @@ export const SupplierPaymentPage: React.FC = () => {
                 </div>
 
                 <div className="flex justify-end gap-3 mt-6">
-                    <Button variant="ghost" onClick={() => navigate('/suppliers')} disabled={isSaving}>
+                    <Button variant="ghost" onClick={() => navigate(returnTo || '/suppliers')} disabled={isSaving}>
                         {t('common.cancel')}
                     </Button>
                     <Button variant="primary" type="submit" isLoading={isSaving}>

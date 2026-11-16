@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { usePOS, CartItem } from '../../context/POSContext';
+import { usePOS, CartItem, getCartItemUnitPrice } from '../../context/POSContext';
 import { useCurrencyFormatter } from '../../hooks/useCurrencyFormatter';
 import PermissionGate from '../../components/PermissionGate';
 import { PERMISSIONS } from '../../lib/permissions';
@@ -13,24 +13,28 @@ interface CartPanelProps {
     onEditItemNote: (item: CartItem) => void;
     isSubmitting: boolean;
     onSubmit?: () => void;
+    saveShortcut?: string;
 }
 
 export const CartPanel: React.FC<CartPanelProps> = ({
-    onEditItemNote: _onEditItemNote,
+    onEditItemNote,
     isSubmitting,
-    onSubmit
+    onSubmit,
+    saveShortcut = 'F8'
 }) => {
     const { t } = useTranslation();
     const { 
         cart, notes, removeFromCart, updateQuantity, addNote, removeNote, 
         orderType, submitOrder,
         discount, setDiscount, serviceCharge, setServiceCharge, tipsAmount, setTipsAmount,
-        paymentMethod, setPaymentMethod, customerId, couponCode, setCouponCode
+        paymentMethod, setPaymentMethod, customerId, couponCode, setCouponCode,
+        applicableDiscounts, bestDiscount, clearCustomerDiscount, selectCustomerDiscount
     } = usePOS();
     const { formatCurrency } = useCurrencyFormatter();
     const [noteInput, setNoteInput] = useState('');
     const [pricingExpanded, setPricingExpanded] = useState(false);
     const [posSettings, setPosSettings] = useState<any>({});
+    const [quickPresets, setQuickPresets] = useState<string[]>([]);
     const api = useApi();
 
     React.useEffect(() => {
@@ -41,7 +45,46 @@ export const CartPanel: React.FC<CartPanelProps> = ({
         return () => { mounted = false; };
     }, [api]);
 
-    const totalItems = cart.reduce((sum: number, item: CartItem) => sum + item.quantity * item.price, 0);
+    React.useEffect(() => {
+        if (cart.length === 0) {
+            setQuickPresets([]);
+            return;
+        }
+        let cancelled = false;
+        const uniqueIds = Array.from(new Set(cart.map((c: CartItem) => c.id)));
+        Promise.all(
+            uniqueIds.map((id) =>
+                api<any>(`/inventory/products/${id}/note-presets`)
+                    .then((data: any) => {
+                        const arr = Array.isArray(data) ? data : data?.items || [];
+                        return arr.map((p: any) => String(p.label || '').trim()).filter(Boolean);
+                    })
+                    .catch(() => [] as string[])
+            )
+        )
+            .then((results) => {
+                if (cancelled) return;
+                const merged: string[] = [];
+                const seen = new Set<string>();
+                for (const labels of results) {
+                    for (const label of labels) {
+                        const key = label.toLowerCase();
+                        if (seen.has(key)) continue;
+                        seen.add(key);
+                        merged.push(label);
+                    }
+                }
+                setQuickPresets(merged);
+            })
+            .catch(() => {
+                if (!cancelled) setQuickPresets([]);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [api, cart]);
+
+    const totalItems = cart.reduce((sum: number, item: CartItem) => sum + item.quantity * getCartItemUnitPrice(item), 0);
     
     let actualDiscount = 0;
     if (discount.amount) {
@@ -88,7 +131,12 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                 </div>
             </div>
 
-            <div className="pos-cart__body">
+            <div
+                className="pos-cart__body"
+                data-tour="pos-cart-items"
+                role={cart.length > 0 ? 'list' : undefined}
+                aria-label={cart.length > 0 ? t('pos.currentOrder') : undefined}
+            >
                 {cart.length === 0 ? (
                     <div className="pos-cart__empty">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
@@ -97,32 +145,55 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                     </div>
                 ) : (
                     cart.map((item: CartItem) => (
-                        <div key={item.id} className="pos-cart-item">
+                        <div key={item.lineKey} className="pos-cart-item" role="listitem">
                             <div className="pos-cart-item__info">
-                                <span className="pos-cart-item__name">{item.name}</span>
-                                {item.note && <span className="pos-cart-item__notes">ملاحظة: {item.note}</span>}
-                                <span className="pos-cart-item__unit-price">{formatCurrency(item.price)}</span>
+                                <span className="pos-cart-item__name" dir="auto" title={item.name}>
+                                    {item.name}
+                                </span>
+                                {item.addons.length > 0 && (
+                                    <span className="pos-cart-item__addons">
+                                        {item.addons.map(addon => (
+                                            <small key={addon.id} dir="auto">+ {addon.quantity} × {addon.name} ({formatCurrency(addon.price)})</small>
+                                        ))}
+                                    </span>
+                                )}
+                                {item.note && (
+                                    <span className="pos-cart-item__notes">
+                                        <strong>{t('pos.lineNote')}:</strong>{' '}
+                                        <span dir="auto">{item.note}</span>
+                                    </span>
+                                )}
+                                <span className="pos-cart-item__unit-price">{formatCurrency(getCartItemUnitPrice(item))}</span>
                             </div>
                             <div className="pos-cart-item__actions">
                                 <button
                                     className="pos-cart-item__qty-btn pos-cart-item__qty-btn--danger"
-                                    onClick={() => updateQuantity(item.id, -1)}
+                                    onClick={() => updateQuantity(item.lineKey, -1)}
                                 >
                                     −
                                 </button>
                                 <span className="pos-cart-item__qty-value">{item.quantity}</span>
                                 <button
                                     className="pos-cart-item__qty-btn"
-                                    onClick={() => updateQuantity(item.id, 1)}
+                                    onClick={() => updateQuantity(item.lineKey, 1)}
                                 >
                                     +
                                 </button>
+                                <button
+                                    className="pos-cart-item__note-btn"
+                                    onClick={() => onEditItemNote(item)}
+                                    title={item.note ? t('pos.editItemNote', 'تعديل ملاحظة الصنف') : t('pos.addItemNote', 'إضافة ملاحظة للصنف')}
+                                    aria-label={item.note ? t('pos.editItemNote', 'تعديل ملاحظة الصنف') : t('pos.addItemNote', 'إضافة ملاحظة للصنف')}
+                                >
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="16" height="16"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                                    <span>{t('pos.noteShort', 'ملاحظة')}</span>
+                                </button>
                                 <div className="pos-cart-item__line-total">
-                                    {formatCurrency(item.quantity * item.price)}
+                                    {formatCurrency(item.quantity * getCartItemUnitPrice(item))}
                                 </div>
                                 <button
                                     className="pos-cart-item__qty-btn pos-cart-item__qty-btn--danger"
-                                    onClick={() => removeFromCart(item.id)}
+                                    onClick={() => removeFromCart(item.lineKey)}
                                 >
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="16" height="16"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                                 </button>
@@ -147,9 +218,12 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                         <div className="pos-cart__section">
                             <div className="pos-cart__section-header">
                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-                                {t('pos.orderNotes')}
+                                {t('pos.orderNotes', 'ملاحظات الطلب بالكامل')}
                             </div>
                             <div className="pos-cart__section-body">
+                                <p className="pos-cart__notes-help">
+                                    {t('pos.orderNotesHelp', 'هذه الملاحظة تخص الطلب كله. لإضافة مثل «بدون ثوم» لصنف محدد استخدم زر ملاحظة الصنف بجانبه.')}
+                                </p>
                                 <div className="pos-cart__notes-wrap">
                                     <input
                                         className="pos-cart__notes-input"
@@ -162,6 +236,21 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                                         {t('pos.addNote')}
                                     </button>
                                 </div>
+                                {quickPresets.length > 0 && (
+                                    <div className="pos-cart__chips-wrap pos-cart__chips-wrap--presets">
+                                        {quickPresets.map((preset) => (
+                                            <button
+                                                key={preset}
+                                                type="button"
+                                                className="pos-chip pos-chip--preset"
+                                                onClick={() => addNote(preset)}
+                                                title={preset}
+                                            >
+                                                {preset}
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
                                 {notes.length > 0 && (
                                     <div className="pos-cart__chips-wrap">
                                         {notes.map((note: string, index: number) => (
@@ -174,6 +263,51 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                                 )}
                             </div>
                         </div>
+
+                        {customerId && applicableDiscounts && (applicableDiscounts.rules.length > 0 || applicableDiscounts.coupons.length > 0) && (
+                            <div className="pos-cart__section">
+                                <div className="pos-cart__section-header">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="8" r="6"/><path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"/><path d="M9 8a3 3 0 0 0 6 0"/></svg>
+                                    خصومات الزبون المتاحة
+                                    {bestDiscount && <span style={{ marginInlineStart: 'auto', background: 'var(--pos-accent)', color: '#fff', padding: '2px 6px', borderRadius: 10, fontSize: 10 }}>تم التطبيق تلقائياً ✓</span>}
+                                </div>
+                                <div className="pos-cart__section-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                                    {bestDiscount && (
+                                        <div style={{ fontSize: 11, color: 'var(--pos-accent)', background: 'var(--pos-accent-light)', padding: '6px 8px', borderRadius: 6, border: '1px solid var(--pos-accent)' }}>
+                                            ✓ تم تطبيق: {bestDiscount.type === 'COUPON' ? `${bestDiscount.code} - ${bestDiscount.name}` : bestDiscount.name} ({bestDiscount.ruleType === 'PERCENTAGE' ? `${bestDiscount.ruleValue}%` : formatCurrency(bestDiscount.amount)}) للزبون الحالي
+                                            <button onClick={() => clearCustomerDiscount()} style={{ marginInlineStart: 8, fontSize: 11, color: 'var(--pos-danger)', background: 'none', border: 'none', cursor: 'pointer', textDecoration: 'underline' }}>إلغاء</button>
+                                        </div>
+                                    )}
+                                    <div className="pos-cart__chips-wrap">
+                                        {applicableDiscounts.rules.map((r: any) => (
+                                            <button
+                                                key={`rule-${r.id}`}
+                                                type="button"
+                                                className={`pos-chip ${bestDiscount?.type === 'RULE' && bestDiscount?.id === r.id ? 'pos-chip--active' : ''}`}
+                                                onClick={() => selectCustomerDiscount(r, 'RULE')}
+                                                title={`${r.name} - ${r.type === 'PERCENTAGE' ? r.value + '%' : formatCurrency(r.value)}`}
+                                                style={bestDiscount?.type === 'RULE' && bestDiscount?.id === r.id ? { background: 'var(--pos-accent)', color: '#fff', borderColor: 'var(--pos-accent)' } : {}}
+                                            >
+                                                {r.name} {r.type === 'PERCENTAGE' ? `${r.value}%` : ''} {r.customer_name ? `(${r.customer_name})` : ''}
+                                            </button>
+                                        ))}
+                                        {applicableDiscounts.coupons.map((c: any) => (
+                                            <button
+                                                key={`coupon-${c.id}`}
+                                                type="button"
+                                                className={`pos-chip ${bestDiscount?.type === 'COUPON' && bestDiscount?.id === c.id ? 'pos-chip--active' : ''}`}
+                                                onClick={() => selectCustomerDiscount(c, 'COUPON')}
+                                                title={`${c.code} - ${c.rule_name}`}
+                                                style={bestDiscount?.type === 'COUPON' && bestDiscount?.id === c.id ? { background: 'var(--pos-accent)', color: '#fff', borderColor: 'var(--pos-accent)' } : {}}
+                                            >
+                                                {c.code} {c.rule_type === 'PERCENTAGE' ? `${c.rule_value}%` : ''} {c.customer_name ? `(${c.customer_name})` : ''}
+                                            </button>
+                                        ))}
+                                    </div>
+                                    <div style={{ fontSize: 10, color: 'var(--pos-text-tertiary)' }}>اختر خصماً لتطبيقه، أو سيتم تطبيق أفضل خصم تلقائياً عند اختيار الزبون.</div>
+                                </div>
+                            </div>
+                        )}
 
                         {allowDiscount && (
                             <div className="pos-cart__section">
@@ -276,7 +410,7 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                     ))}
                 </div>
 
-                <div className="pos-cart__summary">
+                <div className="pos-cart__summary" data-tour="pos-cart-summary">
                     <div className="pos-cart__summary-row">
                         <span>{t('pos.subtotal')}</span>
                         <span>{formatCurrency(totalItems)}</span>
@@ -312,8 +446,9 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                 >
                     <button
                         className={`pos-cart__submit ${cart.length === 0 ? 'pos-cart__submit--disabled' : ''}`}
+                        data-tour="pos-submit"
                         disabled={cart.length === 0 || isSubmitting}
-                        onClick={onSubmit || submitOrder}
+                        onClick={() => onSubmit ? onSubmit() : submitOrder()}
                     >
                         {isSubmitting ? (
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="pos-cart__submit-spinner">
@@ -326,8 +461,10 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                             ? t('pos.submitCreditOrder')
                             : orderType === 'DELIVERY'
                                 ? t('pos.toolbar.saveDelivery')
+                                : orderType === 'PHONE_PICKUP'
+                                    ? t('pos.toolbar.savePhonePickup', 'حفظ الطلب الهاتفي كمعلق')
                                 : t('pos.submitOrder')}
-                        <span className="pos-cart__submit-shortcut">F8</span>
+                        <span className="pos-cart__submit-shortcut">{saveShortcut}</span>
                     </button>
                 </PermissionGate>
             </div>

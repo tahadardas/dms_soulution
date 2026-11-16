@@ -8,8 +8,17 @@ export * from './schemas/settings';
 export * from './schemas/cost-accounting';
 export * from './schemas/printing';
 export * from './permissions';
+export {
+    PERMISSIONS,
+    ROLE_PRESETS,
+    ARABIC_PERMISSION_LABELS,
+    ARABIC_ROLE_LABELS,
+    ARABIC_ROLE_DESCRIPTIONS,
+    type PermissionCode
+} from './permissions';
 export * from './schemas/invoice';
 export * from './schemas/pos';
+export * from './schemas/posAddons';
 export {
     CreatePOSOrderSchema,
     CreatePOSOrderItemSchema,
@@ -41,3 +50,7 @@ export type {
     CreateReturn
 } from './schemas/pos';
 export * from './schemas/product';
+export * from './schemas/posLayout';
+export * from './schemas/runtimeConfig';
+export * from './schemas/insights';
+export * from './money';

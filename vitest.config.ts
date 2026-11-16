@@ -4,7 +4,8 @@ export default defineConfig({
     test: {
         include: [
             'packages/**/*.test.ts',
-            'apps/web/src/**/*.test.ts'
+            'apps/web/src/**/*.test.ts',
+            'apps/desktop/src/**/*.test.ts'
         ],
         exclude: [
             '**/node_modules/**',

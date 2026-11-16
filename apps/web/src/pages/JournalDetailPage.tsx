@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Modal, PageHeader, StatusBadge, useToast } from '@dms/ui';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { BackButton } from '../components/BackButton';
 import JournalLinesEditor from '../components/journals/JournalLinesEditor';
 import PermissionGate from '../components/PermissionGate';
@@ -32,17 +32,20 @@ export const JournalDetailPage: React.FC = () => {
     const api = useApi();
     const toast = useToast();
     const navigate = useNavigate();
+    const [searchParams] = useSearchParams();
     const { t, i18n } = useTranslation();
     const [entry, setEntry] = useState<JournalEntry | null>(null);
     const [accounts, setAccounts] = useState<Account[]>([]);
     const [lines, setLines] = useState<JournalLine[]>([]);
     const [date, setDate] = useState('');
     const [description, setDescription] = useState('');
+    const [unbalancedReason, setUnbalancedReason] = useState('');
     const [isLoading, setIsLoading] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
     const [error, setError] = useState('');
     const [showPostConfirm, setShowPostConfirm] = useState(false);
     const [showReverseConfirm, setShowReverseConfirm] = useState(false);
+    const [showSourceDocument, setShowSourceDocument] = useState(false);
 
     const loadAccounts = useCallback(async () => {
         const data = await api<{ items: Account[] }>('/accounting/accounts');
@@ -59,6 +62,7 @@ export const JournalDetailPage: React.FC = () => {
             setLines(data.lines || []);
             setDate(data.date ? data.date.slice(0, 10) : '');
             setDescription(data.description || '');
+            setUnbalancedReason((data as any).unbalanced_reason || '');
         } catch (err: any) {
             setError(err?.message || t('errors.journals.loadFailed'));
         } finally {
@@ -71,11 +75,46 @@ export const JournalDetailPage: React.FC = () => {
         loadEntry();
     }, [loadAccounts, loadEntry]);
 
+    useEffect(() => {
+        if (entry?.source_document && searchParams.get('source') === '1') {
+            setShowSourceDocument(true);
+        }
+    }, [entry, searchParams]);
+
     const totals = useMemo(() => {
         const debit = lines.reduce((sum, line) => sum + (Number(line.debit) || 0), 0);
         const credit = lines.reduce((sum, line) => sum + (Number(line.credit) || 0), 0);
-        return { debit, credit, balanced: Math.abs(debit - credit) < 0.001 };
+        const difference = Math.round((debit - credit) * 100) / 100;
+        return { debit, credit, difference, balanced: Math.abs(debit - credit) < 0.001 };
     }, [lines]);
+
+    const handleAutoBalance = () => {
+        const diff = totals.difference;
+        if (Math.abs(diff) < 0.001) return;
+
+        const lastIdx = lines.length - 1;
+        const lastLine = lines[lastIdx];
+        if (lastLine && Number(lastLine.debit || 0) === 0 && Number(lastLine.credit || 0) === 0) {
+            const next = [...lines];
+            next[lastIdx] = {
+                ...lastLine,
+                debit: diff < 0 ? Math.abs(diff) : 0,
+                credit: diff > 0 ? diff : 0
+            };
+            setLines(next);
+        } else {
+            setLines([
+                ...lines,
+                {
+                    account_id: 0,
+                    debit: diff < 0 ? Math.abs(diff) : 0,
+                    credit: diff > 0 ? diff : 0,
+                    description: 'موازنة تلقائية'
+                }
+            ]);
+        }
+        toast.info(t('journals.autoBalanced', 'تمت إضافة سطر موازنة تلقائي لمطابقة القيد.'));
+    };
 
     const locale = i18n.language === 'ar' ? 'ar' : 'en-US';
     const formatDateTime = useCallback((value?: string | null) => {
@@ -108,12 +147,15 @@ export const JournalDetailPage: React.FC = () => {
         }
         setIsSaving(true);
         try {
+            const reason = unbalancedReason.trim() || (!totals.balanced ? t('journals.defaultUnbalancedReason', 'مسودة قيد قيد التعديل والموازنة') : undefined);
             await api(`/accounting/entries/${id}`, {
                 method: 'PUT',
                 body: JSON.stringify({
                     date: toIso(date),
                     description: description.trim(),
                     allowUnbalanced: true,
+                    unbalancedReason: reason,
+                    unbalanced_reason: reason,
                     lines: lines.map((line) => ({
                         account_id: line.account_id,
                         debit: Number(line.debit || 0),
@@ -168,6 +210,8 @@ export const JournalDetailPage: React.FC = () => {
     };
 
     const sourcePath = resolveSourcePath(entry);
+    const sourceDocument = entry?.source_document;
+    const formatAmount = (value?: number | null) => Number(value || 0).toLocaleString(locale, { maximumFractionDigits: 2 });
 
     return (
         <div className="journal-entry-page">
@@ -238,6 +282,11 @@ export const JournalDetailPage: React.FC = () => {
                                             {t('journals.detail.openSource')}
                                         </Button>
                                     )}
+                                    {sourceDocument && (
+                                        <Button variant="secondary" size="sm" onClick={() => setShowSourceDocument(true)}>
+                                            عرض أصل الفاتورة وتفاصيلها
+                                        </Button>
+                                    )}
                                 </div>
                             )}
                         </div>
@@ -264,10 +313,33 @@ export const JournalDetailPage: React.FC = () => {
                             onChange={(event) => setDescription(event.target.value)}
                             disabled={Boolean(entry?.posted)}
                         />
-                        <div className="journal-entry-page__totals">
-                            <span>{t('journals.entry.totalDebit', { value: totals.debit.toFixed(2) })}</span>
-                            <span>{t('journals.entry.totalCredit', { value: totals.credit.toFixed(2) })}</span>
+                        <div className="journal-entry-page__status" style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                            <StatusBadge variant={totals.balanced ? 'success' : 'warning'} size="sm">
+                                {totals.balanced ? t('journals.entry.balanced', 'متوازن') : t('journals.entry.unbalanced', 'غير متوازن')}
+                            </StatusBadge>
+                            <span className="font-financial financial-debit">{t('journals.entry.totalDebit', { value: totals.debit.toFixed(2) })}</span>
+                            <span className="font-financial financial-credit">{t('journals.entry.totalCredit', { value: totals.credit.toFixed(2) })}</span>
+                            {!entry?.posted && !totals.balanced && (
+                                <>
+                                    <span className="font-financial financial-negative">
+                                        الفرق: {Math.abs(totals.difference).toFixed(2)}
+                                    </span>
+                                    <Button size="sm" variant="secondary" onClick={handleAutoBalance}>
+                                        ⚡ موازنة تلقائية
+                                    </Button>
+                                </>
+                            )}
                         </div>
+                        {!entry?.posted && !totals.balanced && (
+                            <div style={{ marginTop: '8px' }}>
+                                <Input
+                                    label="سبب عدم التوازن (مطلوب لحفظ المسودة)"
+                                    value={unbalancedReason}
+                                    onChange={(e) => setUnbalancedReason(e.target.value)}
+                                    placeholder="مثال: قيد تسوية تحت المراجعة واستكمال المستندات"
+                                />
+                            </div>
+                        )}
                     </div>
                 </CardContent>
             </Card>
@@ -320,6 +392,84 @@ export const JournalDetailPage: React.FC = () => {
                 <div className="journal-entry-page__modal-body">
                     {t('journals.modals.reverseBody')}
                 </div>
+            </Modal>
+
+            <Modal
+                isOpen={showSourceDocument}
+                onClose={() => setShowSourceDocument(false)}
+                title={sourceDocument?.title || 'المستند الأصلي للقيد'}
+                subtitle={sourceDocument?.document_number ? `رقم المستند: ${sourceDocument.document_number}` : undefined}
+                size="xl"
+                footer={<Button variant="secondary" onClick={() => setShowSourceDocument(false)}>إغلاق</Button>}
+            >
+                {sourceDocument && (
+                    <div className="journal-source-document">
+                        <div className="journal-source-document__meta">
+                            <div><span>رقم المستند</span><strong>{sourceDocument.document_number || sourceDocument.id}</strong></div>
+                            {sourceDocument.original_document_number && <div><span>الفاتورة الأصلية</span><strong>{sourceDocument.original_document_number}</strong></div>}
+                            <div><span>التاريخ</span><strong>{formatDateTime(sourceDocument.date)}</strong></div>
+                            <div><span>الطرف</span><strong>{sourceDocument.party_name || 'بيع نقدي'}</strong></div>
+                            <div><span>الفرع</span><strong>{sourceDocument.branch_name || '—'}</strong></div>
+                            <div><span>الحالة</span><strong>{sourceDocument.status || 'مرحّل'}</strong></div>
+                            {sourceDocument.payment_method && <div><span>طريقة الدفع</span><strong>{sourceDocument.payment_method}</strong></div>}
+                            {sourceDocument.coupon_code && <div><span>الكوبون</span><strong>{sourceDocument.coupon_code}</strong></div>}
+                        </div>
+
+                        {(sourceDocument.lines?.length || 0) > 0 && (
+                            <div className="journal-source-document__table-wrap">
+                                <table className="journal-source-document__table">
+                                    <thead>
+                                        <tr>
+                                            <th>الصنف</th>
+                                            <th>SKU</th>
+                                            <th>الكمية</th>
+                                            <th>سعر الوحدة</th>
+                                            <th>الحسم</th>
+                                            <th>الضريبة</th>
+                                            <th>الإجمالي</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {sourceDocument.lines?.map((line, index) => (
+                                            <React.Fragment key={line.id ?? `${line.sku || 'line'}-${index}`}>
+                                                <tr>
+                                                    <td>{line.product_name || line.name || '—'}{line.notes ? <small>{line.notes}</small> : null}</td>
+                                                    <td>{line.sku || '—'}</td>
+                                                    <td>{formatAmount(line.quantity)}</td>
+                                                    <td>{formatAmount(line.unit_price)}</td>
+                                                    <td>{formatAmount(line.discount_amount)}</td>
+                                                    <td>{formatAmount(line.tax_amount)}</td>
+                                                    <td>{formatAmount(line.total_price ?? line.total)}</td>
+                                                </tr>
+                                                {line.addons?.map((addon, addonIndex) => (
+                                                    <tr className="journal-source-document__addon" key={`${index}-addon-${addonIndex}`}>
+                                                        <td>↳ إضافة: {addon.addon_name || addon.name}</td>
+                                                        <td>—</td>
+                                                        <td>{formatAmount(addon.quantity)}</td>
+                                                        <td>{formatAmount(addon.unit_price)}</td>
+                                                        <td>0</td>
+                                                        <td>0</td>
+                                                        <td>{formatAmount(addon.total_price ?? addon.total)}</td>
+                                                    </tr>
+                                                ))}
+                                            </React.Fragment>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+
+                        <div className="journal-source-document__totals">
+                            <div><span>المجموع قبل الحسم</span><strong>{formatAmount(sourceDocument.subtotal)}</strong></div>
+                            <div><span>الحسم</span><strong>{formatAmount(sourceDocument.discount_amount)}</strong></div>
+                            <div><span>الضريبة</span><strong>{formatAmount(sourceDocument.tax_amount)}</strong></div>
+                            {Number(sourceDocument.service_charge || 0) !== 0 && <div><span>الخدمة</span><strong>{formatAmount(sourceDocument.service_charge)}</strong></div>}
+                            {Number(sourceDocument.tips || 0) !== 0 && <div><span>الإكرامية</span><strong>{formatAmount(sourceDocument.tips)}</strong></div>}
+                            <div className="journal-source-document__grand-total"><span>الإجمالي النهائي</span><strong>{formatAmount(sourceDocument.total_amount ?? sourceDocument.total)}</strong></div>
+                        </div>
+                        {sourceDocument.notes && <div className="journal-source-document__notes"><strong>الملاحظات:</strong> {sourceDocument.notes}</div>}
+                    </div>
+                )}
             </Modal>
         </div>
     );

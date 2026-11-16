@@ -26,12 +26,14 @@ export const POSSettings: React.FC<POSSettingsProps> = ({ settings, setSettings 
             >
                 <SettingRow label={t('settings.fields.tablesEnabled')}>
                     <Switch
+                        label={t('settings.fields.tablesEnabled')}
                         checked={settings.pos.tablesEnabled}
                         onCheckedChange={(checked) => updatePOS({ tablesEnabled: checked })}
                     />
                 </SettingRow>
                 <SettingRow label={t('settings.fields.tipsEnabled')}>
                     <Switch
+                        label={t('settings.fields.tipsEnabled')}
                         checked={settings.pos.tipsEnabled}
                         onCheckedChange={(checked) => updatePOS({ tipsEnabled: checked })}
                     />
@@ -44,12 +46,14 @@ export const POSSettings: React.FC<POSSettingsProps> = ({ settings, setSettings 
             >
                 <SettingRow label={t('settings.fields.allowReturns')}>
                     <Switch
+                        label={t('settings.fields.allowReturns')}
                         checked={settings.pos.allowReturns}
                         onCheckedChange={(checked) => updatePOS({ allowReturns: checked })}
                     />
                 </SettingRow>
                 <SettingRow label={t('settings.fields.returnWindow')}>
                     <Input
+                        aria-label={t('settings.fields.returnWindow')}
                         type="number"
                         value={String(settings.pos.returnWindowMinutes)}
                         disabled={!settings.pos.allowReturns}

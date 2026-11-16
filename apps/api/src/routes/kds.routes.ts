@@ -29,6 +29,7 @@ const StationBodySchema = z.object({
 
 export async function kdsRoutes(fastify: FastifyInstance) {
     const service = new KDSService(getDB());
+    const scopedBranch = (request: any): number | undefined => request.user?.role === 'admin' ? undefined : request.user?.branchId;
 
     fastify.get('/kds/stations', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.KDS_VIEW)]
@@ -80,7 +81,8 @@ export async function kdsRoutes(fastify: FastifyInstance) {
         return service.listTickets({
             status: query.status,
             stationId: query.stationId ? Number(query.stationId) : undefined,
-            date: query.date
+            date: query.date,
+            branchId: scopedBranch(request)
         });
     });
 
@@ -88,7 +90,7 @@ export async function kdsRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.KDS_VIEW)]
     }, async (request, reply) => {
         const params = ticketIdParam.parse(request.params);
-        const ticket = service.getTicket(params.id);
+        const ticket = service.getTicket(params.id, scopedBranch(request));
         if (!ticket) {
             reply.status(404).send({ error: 'تذكرة المطبخ غير موجودة.' });
             return;
@@ -103,7 +105,7 @@ export async function kdsRoutes(fastify: FastifyInstance) {
         const body = parseBody(TicketStatusSchema, request.body, reply);
         if (!body) return;
         try {
-            return service.updateTicketStatus(params.id, body.status);
+            return service.updateTicketStatus(params.id, body.status, scopedBranch(request));
         } catch (err: any) {
             reply.status(400).send({ error: err.message });
         }
@@ -116,7 +118,7 @@ export async function kdsRoutes(fastify: FastifyInstance) {
         const body = parseBody(TicketLineStatusSchema, request.body, reply);
         if (!body) return;
         try {
-            return service.updateLineStatus(params.id, body.status);
+            return service.updateLineStatus(params.id, body.status, scopedBranch(request));
         } catch (err: any) {
             reply.status(400).send({ error: err.message });
         }
@@ -127,7 +129,7 @@ export async function kdsRoutes(fastify: FastifyInstance) {
     }, async (request, reply) => {
         const params = ticketIdParam.parse(request.params);
         try {
-            return service.serveTicket(params.id);
+            return service.serveTicket(params.id, scopedBranch(request));
         } catch (err: any) {
             reply.status(400).send({ error: err.message });
         }
@@ -138,7 +140,7 @@ export async function kdsRoutes(fastify: FastifyInstance) {
     }, async (request, reply) => {
         const params = ticketIdParam.parse(request.params);
         try {
-            return service.cancelTicket(params.id);
+            return service.cancelTicket(params.id, scopedBranch(request));
         } catch (err: any) {
             reply.status(400).send({ error: err.message });
         }

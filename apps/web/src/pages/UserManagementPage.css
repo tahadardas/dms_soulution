@@ -1,0 +1,22 @@
+.users-page { max-width: 1280px; margin: 0 auto; padding: 24px; display: grid; gap: 20px; }
+.user-actions, .user-modal__footer { display: flex; gap: 8px; justify-content: flex-end; width: 100%; }
+.user-access-summary { color: var(--color-text-secondary, #64748b); font-size: 12px; font-weight: 700; }
+.user-form { display: grid; gap: 16px; }
+.user-form__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.user-form__switch { display: flex; gap: 12px; align-items: flex-start; padding: 13px; border: 1px solid var(--color-border, #dbe4ef); border-radius: 12px; background: var(--color-surface-subtle, #f8fafc); cursor: pointer; }
+.user-form__switch input { width: 18px; height: 18px; margin-top: 2px; accent-color: var(--color-primary, #3b82f6); }
+.user-form__switch span { display: grid; gap: 3px; }
+.user-form__switch small { color: var(--color-text-secondary, #64748b); line-height: 1.5; }
+.user-form__switch.is-disabled { opacity: .72; cursor: not-allowed; }
+.permission-editor { max-height: 48vh; overflow: auto; padding: 12px; border: 1px solid var(--color-border, #dbe4ef); border-radius: 14px; background: var(--color-surface, #fff); }
+.permission-editor__summary { position: sticky; top: -12px; z-index: 2; display: flex; gap: 8px; align-items: center; padding: 10px 2px; background: var(--color-surface, #fff); }
+.permission-group { margin: 12px 0 18px; }
+.permission-group h4 { margin: 0 0 8px; font-size: 13px; }
+.permission-group__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.permission-option { display: flex; gap: 9px; align-items: flex-start; padding: 10px; border: 1px solid var(--color-border, #e2e8f0); border-radius: 10px; cursor: pointer; transition: .15s ease; }
+.permission-option.is-selected { border-color: var(--color-primary, #3b82f6); background: color-mix(in srgb, var(--color-primary, #3b82f6) 8%, transparent); }
+.permission-option input { margin-top: 3px; accent-color: var(--color-primary, #3b82f6); }
+.permission-option span { min-width: 0; display: grid; gap: 3px; }
+.permission-option strong { font-size: 12px; line-height: 1.45; }
+.permission-option code { direction: ltr; text-align: start; color: var(--color-text-secondary, #64748b); font-size: 9px; overflow-wrap: anywhere; }
+@media (max-width: 760px) { .users-page { padding: 14px; } .user-form__grid, .permission-group__grid { grid-template-columns: 1fr; } }

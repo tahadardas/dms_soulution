@@ -1,7 +1,9 @@
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import { getDB } from '../database';
-import { getJwtSecret, getRefreshSecret } from '../config/security';
+import { getJwtSecret, getRefreshSecret, getRecoveryCode } from '../config/security';
+import { AuditService } from './audit';
+import { PermissionService } from './permissionService';
 
 const SECRET_KEY = getJwtSecret();
 const REFRESH_SECRET_KEY = getRefreshSecret();
@@ -120,8 +122,12 @@ export class AuthService {
 
     static getPermissionsForRole(roleId: string): string[] {
         const db = getDB();
-        const rows = db.prepare('SELECT permission_code FROM role_permissions WHERE role_id = ?').all(roleId) as { permission_code: string }[];
-        return rows.map(row => row.permission_code);
+        return new PermissionService(db).getRolePermissions(roleId);
+    }
+
+    static getPermissionsForUser(userId: number, roleId: string): string[] {
+        const db = getDB();
+        return new PermissionService(db).getEffectivePermissions(userId, roleId);
     }
 
     static generateTokens(user: User) {
@@ -137,7 +143,7 @@ export class AuthService {
         const accessToken = jwt.sign(payload, SECRET_KEY, { expiresIn: '15m' });
         const refreshToken = jwt.sign(payload, REFRESH_SECRET_KEY, { expiresIn: '7d' });
 
-        const permissions = this.getPermissionsForRole(user.role_id);
+        const permissions = this.getPermissionsForUser(user.id, user.role_id);
 
         return {
             user: {
@@ -152,6 +158,67 @@ export class AuthService {
             refreshToken,
             permissions
         };
+    }
+
+    static async forgotPassword(username: string, recoveryCode: string): Promise<{ username: string; message: string }> {
+        const db = getDB();
+        const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username) as User | undefined;
+        if (!user || Number(user.is_active ?? 1) === 0) {
+            throw new Error('المستخدم غير موجود.');
+        }
+
+        const validCode = getRecoveryCode();
+        if (recoveryCode !== validCode) {
+            AuditService.log({
+                userId: user.id,
+                action: 'AUTH.FORGOT_PASSWORD_FAILED',
+                details: { username, ip: 'unknown' }
+            });
+            throw new Error('رمز الاسترجاع غير صحيح.');
+        }
+
+        return { username: user.username, message: 'تم التحقق. يمكنك الآن تعيين كلمة مرور جديدة.' };
+    }
+
+    static async resetPassword(username: string, recoveryCode: string, newPassword: string) {
+        if (!newPassword || newPassword.length < 8) {
+            throw new Error('كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل.');
+        }
+        if (newPassword === 'admin123') {
+            throw new Error('لا يمكن استخدام كلمة المرور الافتراضية.');
+        }
+
+        const db = getDB();
+        const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username) as (User & { password_hash: string }) | undefined;
+        if (!user || Number(user.is_active ?? 1) === 0) {
+            throw new Error('المستخدم غير موجود.');
+        }
+
+        const validCode = getRecoveryCode();
+        if (recoveryCode !== validCode) {
+            throw new Error('رمز الاسترجاع غير صحيح.');
+        }
+
+        db.prepare(`
+            UPDATE users
+            SET password_hash = ?,
+                must_change_password = 0,
+                token_version = COALESCE(token_version, 0) + 1,
+                failed_login_count = 0,
+                locked_until = NULL,
+                password_changed_at = datetime('now'),
+                last_password_change_at = datetime('now')
+            WHERE id = ?
+        `).run(this.hashPassword(newPassword), user.id);
+
+        AuditService.log({
+            userId: user.id,
+            action: 'AUTH.PASSWORD_RESET',
+            details: { username, method: 'recovery_code' }
+        });
+
+        const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id) as User;
+        return this.generateTokens(updated);
     }
 
     static hashPassword(password: string) {

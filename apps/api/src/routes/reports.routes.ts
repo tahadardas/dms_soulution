@@ -30,6 +30,10 @@ export async function reportsRoutes(fastify: FastifyInstance) {
         return reportingService.getDailySales(startDate || '2020-01-01', endDate || new Date().toISOString());
     });
 
+    fastify.get('/reports/daily-exceptions', {
+        preHandler: [authenticate, requireAnyPermission(reportPermissions)]
+    }, async () => reportingService.getDailyExceptions());
+
     fastify.get('/reports/sales', {
         preHandler: [authenticate, requireAnyPermission(reportPermissions)]
     }, async (request, reply) => {
@@ -132,6 +136,17 @@ export async function reportsRoutes(fastify: FastifyInstance) {
             return;
         }
         return reportingService.getSessionOrders({ sessionId });
+    });
+
+    fastify.get('/reports/sessions-z/:sessionId', {
+        preHandler: [authenticate, requireAnyPermission(reportPermissions)]
+    }, async (request, reply) => {
+        const { sessionId } = request.params as { sessionId: string };
+        try {
+            return reportingService.getSessionReport({ sessionId });
+        } catch (err: any) {
+            reply.status(404).send({ error: err.message });
+        }
     });
 
     fastify.get('/reports/inventory', {

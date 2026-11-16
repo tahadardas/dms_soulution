@@ -40,7 +40,7 @@ function markSeeded(db: Database, insertedRows: number): void {
 function getDefaultBranchId(db: Database): number {
     const existing = db.prepare('SELECT id FROM branches ORDER BY id LIMIT 1').get() as { id: number } | undefined;
     if (existing) return existing.id;
-    const created = db.prepare('INSERT INTO branches (name, settings) VALUES (?, ?)').run('Main Branch', '{}');
+    const created = db.prepare('INSERT INTO branches (name, settings) VALUES (?, ?)').run('الفرع الرئيسي', '{}');
     return Number(created.lastInsertRowid);
 }
 

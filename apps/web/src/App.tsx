@@ -3,18 +3,23 @@ import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import AppLayout from './components/AppLayout';
 import { useAuth } from './context/AuthContext';
 import { useApi } from './hooks/useApi';
-import { setStoredCurrency } from './utils/format';
-import { APP_ROUTES, getFallbackPathForRole } from './routes';
+import { setStoredCurrency, setStoredRestaurantTimeZone } from './utils/format';
+import { APP_ROUTES, getFallbackPathForAccess } from './routes';
 import { PermissionCode } from './lib/permissions';
 import { LoadingState } from '@dms/ui';
 import { ApiError } from './lib/api';
 import i18n from './i18n';
+import { FirstRunGate } from './components/FirstRunWizard';
+import { LanSetupGate } from './components/LanSetupGate';
+import { NetworkStatusBanner } from './components/NetworkStatusBanner';
 
 // Essential pages for errors/guards (not lazily loaded to avoid circularity or early failures)
 const NoAccessPage = lazy(() => import('./pages/NoAccessPage'));
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage'));
 const DeviceConfigPage = lazy(() => import('./pages/DeviceConfigPage'));
 const ChangePasswordPage = lazy(() => import('./pages/ChangePasswordPage'));
+const GlobalCommandPalette = lazy(() => import('./components/GlobalCommandPalette'));
+const GuidedTourManager = lazy(() => import('./components/GuidedTourManager'));
 
 const RequireAuth: React.FC<{ children: React.ReactElement }> = ({ children }) => {
     const { user } = useAuth();
@@ -37,12 +42,12 @@ const RequirePermissions: React.FC<{ permissions?: PermissionCode[]; children: R
 };
 
 const PublicOnly: React.FC<{ children: React.ReactElement }> = ({ children }) => {
-    const { user } = useAuth();
+    const { user, permissions } = useAuth();
     if (user) {
         if (user.mustChangePassword) {
             return <Navigate to="/change-password" replace />;
         }
-        return <Navigate to={getFallbackPathForRole(user.role)} replace />;
+        return <Navigate to={getFallbackPathForAccess(permissions, user.role)} replace />;
     }
     return children;
 };
@@ -59,6 +64,9 @@ const AppConfigLoader: React.FC<{ children: React.ReactElement }> = ({ children 
                 if (settings?.accounting?.currencyCode) {
                     setStoredCurrency(settings.accounting.currencyCode);
                 }
+                if (settings?.business?.timeZone) {
+                    setStoredRestaurantTimeZone(settings.business.timeZone);
+                }
             } catch (err) {
                 if (err instanceof ApiError && err.status === 401) {
                     logout(i18n.t('errors.api.sessionExpired', 'انتهت الجلسة، الرجاء تسجيل الدخول مجدداً.'));
@@ -68,12 +76,17 @@ const AppConfigLoader: React.FC<{ children: React.ReactElement }> = ({ children 
         loadGlobalSettings();
     }, [accessToken, api, logout, user?.mustChangePassword]);
 
-    return children;
+    return <>
+        <NetworkStatusBanner />
+        {user && !user.mustChangePassword && <Suspense fallback={null}><GlobalCommandPalette /></Suspense>}
+        {user && !user.mustChangePassword && <Suspense fallback={null}><GuidedTourManager /></Suspense>}
+        {children}
+    </>;
 };
 
 const App = () => {
-    const { user } = useAuth();
-    const landingPath = user ? (user.mustChangePassword ? '/change-password' : getFallbackPathForRole(user.role)) : '/login';
+    const { user, permissions } = useAuth();
+    const landingPath = user ? (user.mustChangePassword ? '/change-password' : getFallbackPathForAccess(permissions, user.role)) : '/login';
 
     const renderRoute = (route: typeof APP_ROUTES[0]) => {
         const Component = route.component;
@@ -107,6 +120,7 @@ const App = () => {
     const publicRoutes = APP_ROUTES.filter(r => r.layout === 'public');
 
     return (
+        <LanSetupGate><FirstRunGate>
         <AppConfigLoader>
             <Suspense fallback={<LoadingState fullPage />}>
                 <Routes>
@@ -141,6 +155,7 @@ const App = () => {
                 </Routes>
             </Suspense>
         </AppConfigLoader>
+        </FirstRunGate></LanSetupGate>
     );
 };
 

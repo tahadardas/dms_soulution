@@ -1,5 +1,7 @@
-import React, { useState, useEffect } from 'react';
-import { Button, Modal, useToast } from '@dms/ui';
+import React, { useCallback, useEffect, useState } from 'react';
+import { parseServerDate } from '../../lib/serverDate';
+import { Button, useToast } from '@dms/ui';
+import { ArrowRight, Clock3, Eye, MapPin, Package, Phone, UserRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../hooks/useApi';
 import { usePOS } from '../../context/POSContext';
@@ -7,15 +9,20 @@ import { useCurrencyFormatter } from '../../hooks/useCurrencyFormatter';
 import { PendingDeliveryOrder } from '../../types/orders';
 import { useCan } from '../../hooks/useCan';
 import { PERMISSIONS } from '../../lib/permissions';
+import { POSActivityModal } from './POSActivityModal';
+import { POSOrderDetailsPanel } from './POSOrderDetailsPanel';
 
 interface PendingDeliveryDrawerProps {
     isOpen: boolean;
     onClose: () => void;
+    onCompleted?: () => void;
 }
 
 type PaymentMethod = 'CASH' | 'CARD' | 'TRANSFER';
 
-export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ isOpen, onClose }) => {
+const PAYMENT_METHODS: PaymentMethod[] = ['CASH', 'CARD', 'TRANSFER'];
+
+export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ isOpen, onClose, onCompleted }) => {
     const { t } = useTranslation();
     const api = useApi();
     const { formatCurrency } = useCurrencyFormatter();
@@ -24,33 +31,41 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
     const canCollectDelivery = useCan(PERMISSIONS.POS_DELIVERY_COLLECT);
     const [orders, setOrders] = useState<PendingDeliveryOrder[]>([]);
     const [loading, setLoading] = useState(false);
+    const [error, setError] = useState('');
     const [collectingOrder, setCollectingOrder] = useState<PendingDeliveryOrder | null>(null);
     const [collectionPaymentMethod, setCollectionPaymentMethod] = useState<PaymentMethod>('CASH');
     const [isCollecting, setIsCollecting] = useState(false);
-    const paymentMethods: PaymentMethod[] = ['CASH', 'CARD', 'TRANSFER'];
+    const [viewOrderId, setViewOrderId] = useState<string | null>(null);
 
-    const fetchOrders = async () => {
+    const fetchOrders = useCallback(async () => {
         if (!session?.id) return;
         setLoading(true);
+        setError('');
         try {
-            const data = await api<{ items: PendingDeliveryOrder[] }>(`/pos/orders/pending-delivery?sessionId=${session.id}`);
+            const data = await api<{ items: PendingDeliveryOrder[] }>(
+                '/pos/orders/pending-delivery'
+            );
             setOrders(data.items || []);
-        } catch (err) {
-            console.error('Failed to fetch pending orders', err);
+        } catch (err: any) {
+            setError(err?.message || t('pos.pendingOrders.loadFailed'));
         } finally {
             setLoading(false);
         }
-    };
+    }, [api, session?.id, t]);
 
     useEffect(() => {
         if (isOpen) {
-            fetchOrders();
+            setCollectingOrder(null);
+            setViewOrderId(null);
+            setCollectionPaymentMethod('CASH');
+            void fetchOrders();
         }
-    }, [isOpen]);
+    }, [fetchOrders, isOpen]);
 
     const handleCollect = async () => {
-        if (!collectingOrder || !session) return;
+        if (!collectingOrder || !session || !canCollectDelivery) return;
         setIsCollecting(true);
+        setError('');
         try {
             await api(`/pos/orders/${collectingOrder.id}/collect-delivery`, {
                 method: 'POST',
@@ -63,127 +78,194 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
             toast.success(t('pos.pendingOrders.collectSuccess'));
             setCollectingOrder(null);
             setCollectionPaymentMethod('CASH');
-            fetchOrders();
+            await fetchOrders();
+            onCompleted?.();
         } catch (err: any) {
-            toast.error(err.message || t('pos.pendingOrders.collectFailed'));
+            setError(err?.message || t('pos.pendingOrders.collectFailed'));
         } finally {
             setIsCollecting(false);
         }
     };
 
-    const openCollectDialog = (order: PendingDeliveryOrder) => {
-        setCollectingOrder(order);
+    const closePanel = () => {
+        setCollectingOrder(null);
+        setViewOrderId(null);
         setCollectionPaymentMethod('CASH');
+        setError('');
+        onClose();
     };
 
-    const closeCollectDialog = () => {
-        setCollectingOrder(null);
-        setCollectionPaymentMethod('CASH');
-    };
+    const toolbar = viewOrderId ? (
+        <Button
+            type="button"
+            variant="ghost"
+            className="pos-activity__toolbar-action"
+            onClick={() => setViewOrderId(null)}
+        >
+            <ArrowRight aria-hidden="true" />
+            {t('pos.orderDetails.backToList')}
+        </Button>
+    ) : collectingOrder ? (
+        <Button
+            type="button"
+            variant="ghost"
+            className="pos-activity__toolbar-action"
+            onClick={() => {
+                setCollectingOrder(null);
+                setError('');
+            }}
+        >
+            <ArrowRight aria-hidden="true" />
+            {t('pos.pendingOrders.backToList')}
+        </Button>
+    ) : undefined;
 
     return (
-        <>
-            <Modal
-                isOpen={isOpen}
-                onClose={onClose}
-                title={t('pos.pendingOrders.title')}
-            >
-                <div className="pos-drawer-content">
-                    {loading ? (
-                        <div className="pos-loading">{t('common.loading')}</div>
-                    ) : orders.length === 0 ? (
-                        <div className="pos-empty">{t('pos.pendingOrders.empty')}</div>
-                    ) : (
-                        <div className="pos-order-grid">
-                            {orders.map((order) => (
-                                <div key={order.id} className="pos-order-card">
-                                    <div className="pos-order-card__header">
-                                        <span className="pos-order-card__number">{order.order_number}</span>
-                                        <span className="pos-order-card__total">{formatCurrency(order.total)}</span>
-                                    </div>
-                                    <div className="pos-order-card__body">
-                                        <div className="pos-order-card__info">
-                                            <span>📅 {new Date(order.created_at).toLocaleTimeString()}</span>
-                                            <span>📦 {t('pos.pendingOrders.itemsCount', { count: order.items_count })}</span>
-                                        </div>
-                                        {order.delivery_person_name && (
-                                            <div className="pos-order-card__delivery">
-                                                👤 {order.delivery_person_name}
-                                                {order.delivery_phone && <span className="ml-2 text-xs opacity-70">({order.delivery_phone})</span>}
-                                            </div>
-                                        )}
-                                        {order.delivery_address && (
-                                            <div className="pos-order-card__address">
-                                                📍 {order.delivery_address}
-                                            </div>
-                                        )}
-                                    </div>
-                                    <div className="pos-order-card__actions">
-                                        <Button
-                                            variant="success"
-                                            size="sm"
-                                            disabled={!canCollectDelivery}
-                                            onClick={() => openCollectDialog(order)}
-                                        >
-                                            {t('pos.pendingOrders.collectBtn')}
-                                        </Button>
-                                    </div>
-                                </div>
-                            ))}
+        <POSActivityModal
+            isOpen={isOpen}
+            onClose={closePanel}
+            title={viewOrderId
+                ? t('pos.orderDetails.title')
+                : collectingOrder ? t('pos.pendingOrders.collectTitle') : t('pos.pendingOrders.title')}
+            subtitle={viewOrderId
+                ? t('pos.orderDetails.subtitle')
+                : collectingOrder
+                ? t('pos.pendingOrders.collectSubtitle')
+                : t('pos.pendingOrders.subtitle')}
+            toolbar={toolbar}
+            loading={!viewOrderId && loading}
+            error={!viewOrderId ? error : ''}
+            empty={!viewOrderId && !collectingOrder && orders.length === 0}
+            emptyTitle={t('pos.pendingOrders.empty')}
+            emptyDescription={t('pos.pendingOrders.emptyHint')}
+            onRetry={collectingOrder ? undefined : fetchOrders}
+        >
+            {viewOrderId ? (
+                <POSOrderDetailsPanel orderId={viewOrderId} />
+            ) : collectingOrder ? (
+                <div className="pos-activity__content pos-collect-workflow">
+                    <div className="pos-collect-summary">
+                        <div>
+                            <span>{t('pos.orderNumber')}</span>
+                            <strong>{collectingOrder.order_number}</strong>
                         </div>
-                    )}
-                </div>
-            </Modal>
-
-            {/* Collection Dialog */}
-            <Modal
-                isOpen={!!collectingOrder}
-                onClose={closeCollectDialog}
-                title={t('pos.pendingOrders.collectTitle')}
-            >
-                {collectingOrder && (
-                    <div className="collect-dialog">
-                        <div className="collect-dialog__summary">
-                            <div className="collect-row">
-                                <span>{t('pos.orderNumber')}</span>
-                                <strong>{collectingOrder.order_number}</strong>
-                            </div>
-                            <div className="collect-row">
-                                <span>{t('pos.pendingOrders.orderTotal')}</span>
-                                <strong className="text-xl">{formatCurrency(collectingOrder.total)}</strong>
-                            </div>
+                        <div>
+                            <span>{t('pos.pendingOrders.orderTotal')}</span>
+                            <strong>{formatCurrency(collectingOrder.total)}</strong>
                         </div>
-
-                        <div className="payment-mode-selector">
-                            <label className="payment-mode-selector__label">{t('pos.paymentMethod.label')}</label>
-                            <div className="payment-mode-selector__options">
-                                {paymentMethods.map((method) => (
-                                    <button
-                                        key={method}
-                                        type="button"
-                                        className={`payment-mode-btn ${collectionPaymentMethod === method ? 'active' : ''}`}
-                                        onClick={() => setCollectionPaymentMethod(method)}
-                                    >
-                                        {t(`pos.paymentMethod.${method}`)}
-                                    </button>
-                                ))}
-                            </div>
-                        </div>
-                        
-                        <div className="collect-dialog__actions">
-                            <Button
-                                variant="success"
-                                className="w-full h-12 text-lg"
-                                disabled={!canCollectDelivery}
-                                isLoading={isCollecting}
-                                onClick={handleCollect}
-                            >
-                                {t('pos.pendingOrders.confirmCollect')}
-                            </Button>
+                        <div>
+                            <span>{collectingOrder.order_type === 'PHONE_PICKUP' ? 'الزبون' : t('pos.pendingOrders.deliveryPerson')}</span>
+                            <strong>{collectingOrder.order_type === 'PHONE_PICKUP' ? (collectingOrder.customer_name || '—') : (collectingOrder.delivery_person_name || '—')}</strong>
                         </div>
                     </div>
-                )}
-            </Modal>
-        </>
+
+                    <div className="pos-payment-selector">
+                        <div className="pos-operation-field">
+                            <label>{t('pos.paymentMethod.label')}</label>
+                            <small>{t('pos.pendingOrders.paymentHint')}</small>
+                        </div>
+                        <div className="pos-payment-selector__options">
+                            {PAYMENT_METHODS.map((method) => (
+                                <button
+                                    key={method}
+                                    type="button"
+                                    className={`pos-payment-option ${collectionPaymentMethod === method ? 'pos-payment-option--active' : ''}`}
+                                    aria-pressed={collectionPaymentMethod === method}
+                                    onClick={() => setCollectionPaymentMethod(method)}
+                                >
+                                    {t(`pos.paymentMethod.${method}`)}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+
+                    <div className="pos-collect-confirmation">
+                        <div>
+                            <span>{t('pos.pendingOrders.collectAmount')}</span>
+                            <strong>{formatCurrency(collectingOrder.total)}</strong>
+                        </div>
+                        <Button
+                            type="button"
+                            variant="success"
+                            size="lg"
+                            disabled={!canCollectDelivery}
+                            isLoading={isCollecting}
+                            onClick={handleCollect}
+                        >
+                            {t('pos.pendingOrders.confirmCollect')}
+                        </Button>
+                    </div>
+                </div>
+            ) : (
+                <div className="pos-activity__content">
+                    <div className="pos-order-grid">
+                        {orders.map((order) => (
+                            <article key={order.id} className="pos-order-card">
+                                <header className="pos-order-card__header">
+                                    <div>
+                                        <span>{t('pos.orderNumber')}</span>
+                                        <strong>{order.order_number}</strong>
+                                        <small>{order.order_type === 'PHONE_PICKUP' ? 'طلب هاتفي للاستلام' : 'طلب توصيل'}</small>
+                                    </div>
+                                    <strong className="pos-order-card__total">{formatCurrency(order.total)}</strong>
+                                </header>
+                                <div className="pos-order-card__body">
+                                    <div className="pos-order-card__meta">
+                                        <span><Clock3 aria-hidden="true" />{parseServerDate(order.created_at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</span>
+                                        <span><Package aria-hidden="true" />{t('pos.pendingOrders.itemsCount', { count: order.items_count })}</span>
+                                    </div>
+                                    {order.delivery_person_name && (
+                                        <div className="pos-order-card__detail">
+                                            <UserRound aria-hidden="true" />
+                                            <span>
+                                                {order.delivery_person_name}
+                                                {order.delivery_phone && <small>{order.delivery_phone}</small>}
+                                            </span>
+                                        </div>
+                                    )}
+                                    {order.order_type === 'PHONE_PICKUP' && order.customer_name && (
+                                        <div className="pos-order-card__detail">
+                                            <UserRound aria-hidden="true" />
+                                            <span>
+                                                {order.customer_name}
+                                                {order.customer_phone && <small><Phone aria-hidden="true" /> {order.customer_phone}</small>}
+                                            </span>
+                                        </div>
+                                    )}
+                                    {order.delivery_address && (
+                                        <div className="pos-order-card__detail">
+                                            <MapPin aria-hidden="true" />
+                                            <span>{order.delivery_address}</span>
+                                        </div>
+                                    )}
+                                </div>
+                                <footer className="pos-order-card__actions">
+                                    <Button
+                                        type="button"
+                                        variant="secondary"
+                                        onClick={() => setViewOrderId(order.id)}
+                                    >
+                                        <Eye size={16} aria-hidden="true" />
+                                        {t('pos.pendingOrders.viewOrder')}
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        variant="success"
+                                        disabled={!canCollectDelivery}
+                                        onClick={() => {
+                                            setCollectingOrder(order);
+                                            setCollectionPaymentMethod('CASH');
+                                            setError('');
+                                        }}
+                                    >
+                                        {t('pos.pendingOrders.collectBtn')}
+                                    </Button>
+                                </footer>
+                            </article>
+                        ))}
+                    </div>
+                </div>
+            )}
+        </POSActivityModal>
     );
 };

@@ -12,15 +12,22 @@
     "dependencies": {
         "@dms/shared": "*",
         "@dms/ui": "*",
+        "@dnd-kit/react": "^0.5.0",
         "@hookform/resolvers": "^5.2.2",
-        "electron": "40.9.3",
+        "@tanstack/react-query": "^5.104.0",
+        "@types/react-grid-layout": "^1.3.6",
+        "cmdk": "^1.1.1",
+        "driver.js": "^1.8.0",
+        "electron": "41.10.3",
         "i18next": "^23.11.5",
         "lucide-react": "^1.16.0",
         "react": "^18.2.0",
         "react-dom": "^18.2.0",
+        "react-grid-layout": "^2.2.3",
         "react-hook-form": "^7.75.0",
+        "react-hotkeys-hook": "^5.3.3",
         "react-i18next": "^14.1.3",
-        "react-router-dom": "^6.22.3",
+        "react-router-dom": "^7.18.3",
         "react-use": "^17.6.0",
         "zod": "^3.25.76"
     },
@@ -34,6 +41,6 @@
         "eslint-plugin-react-refresh": "^0.5.2",
         "typescript": "^5.3.3",
         "typescript-eslint": "^8.59.2",
-        "vite": "7.3.3"
+        "vite": "7.3.6"
     }
 }

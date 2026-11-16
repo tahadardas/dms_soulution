@@ -1,5 +1,6 @@
 import { FastifyReply } from 'fastify';
 import { z, ZodError, ZodTypeAny } from 'zod';
+import { validationDetails } from '../errors/errorContract';
 
 export type ValidationDetail = {
     field: string;
@@ -14,10 +15,10 @@ export function formatValidationError(error: ZodError): ValidationDetail[] {
 }
 
 export function sendValidationError(reply: FastifyReply, error: ZodError) {
-    return reply.status(400).send({
-        message: 'البيانات المرسلة غير صحيحة. يرجى مراجعة الحقول المطلوبة.',
+    return reply.status(422).send({
         code: 'VALIDATION_ERROR',
-        details: formatValidationError(error)
+        requestId: String(reply.request.id),
+        details: validationDetails(error)
     });
 }
 

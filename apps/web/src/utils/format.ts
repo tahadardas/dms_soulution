@@ -2,6 +2,7 @@ export const DEFAULT_LOCALE = 'en-US';
 export const DEFAULT_CURRENCY = 'USD';
 export const CURRENCY_STORAGE_KEY = 'dms-currency';
 export const CURRENCY_CHANGE_EVENT = 'dms-currency-change';
+export const RESTAURANT_TIME_ZONE_STORAGE_KEY = 'dms-restaurant-time-zone';
 
 export const normalizeLocale = (lang?: string) => {
     if (!lang) return DEFAULT_LOCALE;
@@ -30,6 +31,42 @@ const toDate = (value: Date | string | number) => {
     const date = value instanceof Date ? value : new Date(value);
     if (Number.isNaN(date.getTime())) return null;
     return date;
+};
+
+export const getStoredRestaurantTimeZone = () => {
+    if (typeof window === 'undefined') return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    return window.localStorage.getItem(RESTAURANT_TIME_ZONE_STORAGE_KEY)
+        || Intl.DateTimeFormat().resolvedOptions().timeZone
+        || 'UTC';
+};
+
+export const setStoredRestaurantTimeZone = (timeZone: string) => {
+    if (typeof window === 'undefined') return;
+    try {
+        new Intl.DateTimeFormat('en-US', { timeZone }).format(new Date());
+        window.localStorage.setItem(RESTAURANT_TIME_ZONE_STORAGE_KEY, timeZone);
+    } catch {
+        // Ignore invalid legacy values; date inputs will use the device zone.
+    }
+};
+
+export const toLocalDateInputValue = (date: Date = new Date(), timeZone = getStoredRestaurantTimeZone()) => {
+    try {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+            timeZone,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit'
+        }).formatToParts(date);
+        const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+        if (values.year && values.month && values.day) {
+            return `${values.year}-${values.month}-${values.day}`;
+        }
+    } catch {
+        // Invalid time-zone values fall back to the device calendar below.
+    }
+    const pad = (value: number) => String(value).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 };
 
 export const formatMoney = (

@@ -49,7 +49,7 @@
 
 .inventory-page__summary-label {
     font-size: var(--text-sm);
-    color: var(--text-muted);
+    color: var(--text-secondary);
 }
 
 .inventory-page__summary-value {
@@ -60,7 +60,7 @@
 
 .inventory-page__summary-hint {
     font-size: var(--text-xs);
-    color: var(--text-muted);
+    color: var(--text-secondary);
 }
 
 .inventory-page__table-header {
@@ -79,7 +79,7 @@
 
 .inventory-page__pagination-text {
     font-size: var(--text-sm);
-    color: var(--text-muted);
+    color: var(--text-secondary);
 }
 
 .inventory-page__error {
@@ -110,6 +110,7 @@
 
 .inventory-page__empty-description {
     font-size: var(--text-sm);
+    color: var(--text-secondary);
 }
 
 .inventory-table__title {
@@ -125,5 +126,54 @@
 
 .inventory-table__sku {
     font-size: var(--text-xs);
+    color: var(--text-secondary);
+}
+
+.inventory-page__settle {
+    display: grid;
+    gap: var(--space-4);
+}
+
+.inventory-page__settle-summary {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-2);
+}
+
+.inventory-page__settle-summary > div {
+    display: grid;
+    gap: var(--space-1);
+    min-width: 0;
+    padding: var(--space-3);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
+    background: var(--bg-secondary);
+}
+
+.inventory-page__settle-summary span {
     color: var(--text-muted);
+    font-size: var(--text-sm);
+}
+
+.inventory-page__settle-summary strong {
+    direction: ltr;
+    font-size: var(--text-lg);
+    color: var(--text-main);
+}
+
+.inventory-page__settle-summary .is-changed {
+    border-color: var(--color-warning);
+    background: var(--color-warning-bg);
+}
+
+.inventory-page__settle-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--space-2);
+}
+
+@media (max-width: 640px) {
+    .inventory-page__settle-summary {
+        grid-template-columns: 1fr;
+    }
 }

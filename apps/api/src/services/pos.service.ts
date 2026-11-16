@@ -12,6 +12,33 @@ import { RealtimeService } from './realtime.service';
 import { TableService } from './table.service';
 import { DiscountService } from './discount.service';
 import { PERMISSIONS } from '../config/permissions';
+import { CurrencyService } from './currencyService';
+import { CashReconciliationService } from './cashReconciliationService';
+
+// The database stores UTC ("YYYY-MM-DD HH:MM:SS"). Printed papers show the clock of the
+// computer the program runs on, so convert with the machine's own time zone.
+const parseDbTimestamp = (value: unknown): Date | null => {
+    const raw = String(value ?? '').trim().replace(' ', 'T');
+    if (!raw) return null;
+    const parsed = new Date(/(?:[zZ]|[+-]\d\d:?\d\d)$/.test(raw) || !/T\d\d:\d\d/.test(raw) ? raw : `${raw}Z`);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+const toLocalDateTimeParts = (value: unknown): { date: string; time: string } => {
+    const date = value instanceof Date ? value : parseDbTimestamp(value);
+    if (!date) {
+        const raw = String(value ?? '').replace('T', ' ');
+        return { date: raw.slice(0, 10), time: raw.slice(11, 16) };
+    }
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return {
+        date: `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`,
+        time: `${pad(date.getHours())}:${pad(date.getMinutes())}`
+    };
+};
+const formatLocalDateTime = (value: unknown): string => {
+    const parts = toLocalDateTimeParts(value);
+    return [parts.date, parts.time].filter(Boolean).join(' ');
+};
 
 interface OpenSessionDTO {
     userId: number;
@@ -33,11 +60,18 @@ interface CloseSessionDTO {
 interface CreateOrderDTO {
     sessionId: string;
     customerId?: number;
-    items: { productId: number; quantity: number; note?: string }[];
+    customerName?: string;
+    customerPhone?: string;
+    items: {
+        productId: number;
+        quantity: number;
+        note?: string;
+        addons?: Array<{ addonId: number; quantity: number }>;
+    }[];
     notes?: string[];
     tableId?: number;
     tableNumber?: string;
-    orderType?: 'DINE_IN' | 'TAKEAWAY' | 'DELIVERY';
+    orderType?: 'DINE_IN' | 'TAKEAWAY' | 'DELIVERY' | 'PHONE_PICKUP';
     paymentMode?: 'PAY_NOW' | 'PAY_LATER';
     paymentMethod?: 'CASH' | 'CARD' | 'TRANSFER' | 'CREDIT';
     deliveryPersonName?: string;
@@ -52,8 +86,11 @@ interface CreateOrderDTO {
     sourceDocumentId?: string;
     printNow?: boolean;
     printTypes?: Array<'RECEIPT' | 'KOT'>;
+    receiptIntent?: 'NONE' | 'PRINT' | 'DEFAULT';
+    kitchenIntent?: 'NONE' | 'PRINT' | 'DEFAULT';
     discountAmount?: number;
     discountType?: 'PERCENTAGE' | 'FIXED';
+    discountRuleId?: number;
     serviceCharge?: number;
     tipsAmount?: number;
     managerUsername?: string;
@@ -102,6 +139,7 @@ type PreparedReturnLine = {
     totalPrice: number;
     productCost: number;
     productName: string;
+    inventoryRecognized: boolean;
 };
 
 type PreparedOrderLine = {
@@ -112,6 +150,7 @@ type PreparedOrderLine = {
     product_cost: number;
     product_name: string;
     has_recipe: number;
+    cost_recognition_status: 'POSTED' | 'DEFERRED';
 };
 
 type PreparedReturn = {
@@ -122,6 +161,7 @@ type PreparedReturn = {
 };
 
 type PaymentMethod = 'CASH' | 'CARD' | 'TRANSFER' | 'CREDIT';
+type RefundAllocation = { method: PaymentMethod; amount: number };
 type DeliveryAccountingPolicy = 'RECOGNIZE_ON_ORDER' | 'RECOGNIZE_ON_COLLECTION' | 'RECOGNIZE_ON_DELIVERY';
 type POSProductStockStatus = 'IN_STOCK' | 'LOW_STOCK' | 'OUT_OF_STOCK';
 
@@ -137,10 +177,37 @@ type POSProductDTO = {
     category_name?: string | null;
     is_active: number;
     type?: string | null;
+    has_recipe: boolean;
     stock_quantity: number;
     min_stock_level?: number | null;
     stock_status: POSProductStockStatus;
     min_stock_warning: boolean;
+    pos_sort_order: number;
+};
+
+const toNullableNumber = (value: unknown): number | null => (
+    value === null || value === undefined ? null : Number(value)
+);
+
+const getPOSStockPresentation = (
+    stockQuantity: number,
+    minStockLevel: number | null,
+    isStockTrackedProduct: boolean
+): { stockStatus: POSProductStockStatus; minStockWarning: boolean } => {
+    if (!isStockTrackedProduct) {
+        return { stockStatus: 'IN_STOCK', minStockWarning: false };
+    }
+    if (stockQuantity <= 0) {
+        return {
+            stockStatus: 'OUT_OF_STOCK',
+            minStockWarning: minStockLevel !== null && stockQuantity <= minStockLevel
+        };
+    }
+    const minStockWarning = minStockLevel !== null && stockQuantity <= minStockLevel;
+    return {
+        stockStatus: minStockWarning ? 'LOW_STOCK' : 'IN_STOCK',
+        minStockWarning
+    };
 };
 
 export class POSService {
@@ -153,6 +220,8 @@ export class POSService {
     private documentService: DocumentService;
     private kdsService: KDSService;
     private discountService: DiscountService;
+    private currencyService: CurrencyService;
+    private cashReconciliationService: CashReconciliationService;
 
     constructor(private db: Database) {
         this.inventoryService = new InventoryService(db);
@@ -164,6 +233,8 @@ export class POSService {
         this.documentService = new DocumentService(db);
         this.kdsService = new KDSService(db);
         this.discountService = new DiscountService(db);
+        this.currencyService = new CurrencyService(db);
+        this.cashReconciliationService = new CashReconciliationService(db);
     }
 
     private trimmedText(value?: string | null): string {
@@ -175,7 +246,7 @@ export class POSService {
         const paymentMode = data.paymentMode || 'PAY_NOW';
         const paymentMethod = data.paymentMethod || 'CASH';
 
-        if (!['DINE_IN', 'TAKEAWAY', 'DELIVERY'].includes(orderType)) {
+        if (!['DINE_IN', 'TAKEAWAY', 'DELIVERY', 'PHONE_PICKUP'].includes(orderType)) {
             throw new Error('نوع الطلب غير صحيح.');
         }
         if (!['PAY_NOW', 'PAY_LATER'].includes(paymentMode)) {
@@ -203,29 +274,48 @@ export class POSService {
         }
 
         if (orderType === 'DELIVERY') {
-            if (!this.trimmedText(data.deliveryAddress)) {
+            let effectiveAddress = this.trimmedText(data.deliveryAddress);
+            let effectivePhone = this.trimmedText(data.deliveryPhone) || this.trimmedText(data.customerPhone);
+            if ((!effectiveAddress || !effectivePhone) && data.customerId) {
+                const customer = this.db.prepare('SELECT address, phone FROM customers WHERE id = ?').get(data.customerId) as { address?: string; phone?: string } | undefined;
+                if (customer) {
+                    if (!effectiveAddress && customer.address) effectiveAddress = this.trimmedText(customer.address);
+                    if (!effectivePhone && customer.phone) effectivePhone = this.trimmedText(customer.phone);
+                }
+            }
+            if (!effectiveAddress) {
                 throw new Error('عنوان التوصيل مطلوب لطلبات التوصيل.');
             }
-            if (!this.trimmedText(data.deliveryPhone)) {
+            if (!effectivePhone) {
                 throw new Error('رقم هاتف التوصيل مطلوب لطلبات التوصيل.');
             }
             if (!data.deliveryCourierId && !this.trimmedText(data.deliveryPersonName)) {
                 throw new Error('اسم مندوب التوصيل أو اختياره من القائمة مطلوب.');
             }
         }
+        if (orderType === 'PHONE_PICKUP') {
+            if (!this.trimmedText(data.customerName)) {
+                throw new Error('اسم الزبون مطلوب للطلب الهاتفي.');
+            }
+            if (!this.trimmedText(data.customerPhone)) {
+                throw new Error('رقم هاتف الزبون مطلوب للطلب الهاتفي.');
+            }
+            if (paymentMode !== 'PAY_LATER') {
+                throw new Error('الطلب الهاتفي يحفظ معلقاً ويُحصّل عند الاستلام.');
+            }
+        }
     }
 
     private toPOSProductDTO(row: any): POSProductDTO {
-        const stockQuantity = Number(row.stock_quantity || 0);
-        const minStockLevel = row.min_stock_level === null || row.min_stock_level === undefined
-            ? null
-            : Number(row.min_stock_level);
-        const minStockWarning = minStockLevel !== null && stockQuantity <= minStockLevel;
-        const stockStatus: POSProductStockStatus = stockQuantity <= 0
-            ? 'OUT_OF_STOCK'
-            : minStockWarning
-                ? 'LOW_STOCK'
-                : 'IN_STOCK';
+        const stockQuantity = Number(row.stock_quantity ?? 0);
+        const hasRecipe = Number(row.has_recipe || 0) === 1;
+        const isStockTrackedProduct = !hasRecipe && String(row.type || '').toUpperCase() !== 'SERVICE';
+        const minStockLevel = toNullableNumber(row.min_stock_level);
+        const { stockStatus, minStockWarning } = getPOSStockPresentation(
+            stockQuantity,
+            minStockLevel,
+            isStockTrackedProduct
+        );
 
         return {
             id: Number(row.id),
@@ -239,10 +329,12 @@ export class POSService {
             category_name: row.category_name ?? null,
             is_active: Number(row.is_active ?? 1),
             type: row.type ?? null,
+            has_recipe: hasRecipe,
             stock_quantity: stockQuantity,
             min_stock_level: minStockLevel,
             stock_status: stockStatus,
-            min_stock_warning: minStockWarning
+            min_stock_warning: minStockWarning,
+            pos_sort_order: Number(row.pos_sort_order || 0)
         };
     }
 
@@ -357,15 +449,57 @@ export class POSService {
         return posSettings.autoFreeTableAfterPayment === true;
     }
 
-    private releaseManagedTableForOrder(orderId: string, userId: number, notes: string): void {
-        const session = this.db.prepare(`
+    private getOrderFamilyRootId(orderId: string): string {
+        let currentId = orderId;
+        const visited = new Set<string>();
+        while (!visited.has(currentId)) {
+            visited.add(currentId);
+            const row = this.db.prepare(
+                'SELECT split_from_order_id FROM orders WHERE id = ?'
+            ).get(currentId) as { split_from_order_id?: string | null } | undefined;
+            if (!row?.split_from_order_id) return currentId;
+            currentId = String(row.split_from_order_id);
+        }
+        throw new Error('تعذر تحديد أصل الفاتورة المقسمة بسبب ارتباط دائري غير صالح.');
+    }
+
+    private getOpenTableSessionForOrder(orderId: string): any | null {
+        const rootOrderId = this.getOrderFamilyRootId(orderId);
+        return this.db.prepare(`
             SELECT *
             FROM table_sessions
             WHERE order_id = ? AND status = 'OPEN'
             ORDER BY opened_at DESC
             LIMIT 1
-        `).get(orderId) as any;
+        `).get(rootOrderId) as any || null;
+    }
+
+    private countUnpaidOpenChecksInFamily(rootOrderId: string): number {
+        const row = this.db.prepare(`
+            WITH RECURSIVE order_family(id) AS (
+                SELECT id FROM orders WHERE id = ?
+                UNION ALL
+                SELECT child.id
+                FROM orders child
+                JOIN order_family parent ON child.split_from_order_id = parent.id
+            )
+            SELECT COUNT(*) AS count
+            FROM orders
+            WHERE id IN (SELECT id FROM order_family)
+              AND status = 'OPEN_CHECK'
+              AND payment_status = 'UNPAID'
+        `).get(rootOrderId) as { count: number };
+        return Number(row?.count || 0);
+    }
+
+    private releaseManagedTableForOrder(orderId: string, userId: number, notes: string): void {
+        const rootOrderId = this.getOrderFamilyRootId(orderId);
+        const session = this.getOpenTableSessionForOrder(orderId);
         if (!session) return;
+
+        // A split check still represents one occupied table. Paying or voiding
+        // one bill must never release the table while a sibling bill is open.
+        if (this.countUnpaidOpenChecksInFamily(rootOrderId) > 0) return;
 
         this.db.prepare(`
             UPDATE table_sessions
@@ -445,9 +579,31 @@ export class POSService {
     }
 
     openSession(data: OpenSessionDTO) {
+        const user = this.db.prepare(`
+            SELECT role_id, branch_id
+            FROM users
+            WHERE id = ? AND is_active = 1
+        `).get(data.userId) as { role_id: string; branch_id: number | null } | undefined;
+        if (!user) throw new Error('المستخدم غير موجود أو غير نشط.');
+        // A non-admin user with no branch assigned works in the only branch when the
+        // system has exactly one; with several branches the branch must be assigned.
+        if (user.role_id !== 'admin' && (user.branch_id === null || user.branch_id === undefined)) {
+            const branches = this.db.prepare('SELECT id FROM branches').all() as Array<{ id: number }>;
+            if (branches.length === 1) {
+                user.branch_id = branches[0].id;
+                data = { ...data, branchId: branches[0].id };
+            }
+        }
+        if (data.branchId === null || data.branchId === undefined) {
+            throw new Error('يجب تحديد فرع لجلسة نقطة البيع.');
+        }
+        if (user.role_id !== 'admin' && Number(user.branch_id || 0) !== Number(data.branchId)) {
+            throw new Error('لا يمكن فتح جلسة نقطة بيع في فرع آخر.');
+        }
         this.policyService.validateOpenSession({ 
             userId: data.userId, 
-            openingCash: data.openingCash 
+            openingCash: data.openingCash,
+            stationId: data.stationId 
         });
 
         const id = randomUUID();
@@ -538,22 +694,42 @@ export class POSService {
         return { success: true, expectedCash, cashDifference, approvedBy: closeApprovedBy };
     }
 
-    getActiveSession(userId: number, stationId?: string) {
-        let sql = "SELECT id, status, branch_id, start_time FROM pos_sessions WHERE user_id = ? AND status = 'OPEN'";
+    getActiveSession(userId: number, stationId?: string, strictStation = false) {
+        if (strictStation && stationId) {
+            return this.db.prepare(
+                "SELECT id, status, branch_id, start_time, station_id, user_id FROM pos_sessions WHERE station_id = ? AND status = 'OPEN' ORDER BY start_time DESC LIMIT 1"
+            ).get(stationId) || null;
+        }
+
+        let sql = "SELECT id, status, branch_id, start_time, station_id, user_id FROM pos_sessions WHERE user_id = ? AND status = 'OPEN'";
         const params: any[] = [userId];
 
         if (stationId) {
-            sql += " AND station_id = ?";
+            sql += " ORDER BY CASE WHEN station_id = ? THEN 0 ELSE 1 END, start_time DESC LIMIT 1";
             params.push(stationId);
+        } else {
+            sql += " ORDER BY start_time DESC LIMIT 1";
         }
-
-        sql += " ORDER BY start_time DESC LIMIT 1";
         
         return this.db.prepare(sql).get(...params);
     }
 
     getSessionStats(sessionId: string) {
         const session = this.db.prepare('SELECT opening_cash FROM pos_sessions WHERE id = ?').get(sessionId) as { opening_cash: number } | undefined;
+        const sessionInfo = this.db.prepare(`
+            SELECT s.id, s.user_id, u.username as user_name, s.branch_id, b.name as branch_name,
+                   s.start_time, s.end_time, s.status, s.station_id, s.opening_cash, s.closing_cash, s.notes
+            FROM pos_sessions s
+            LEFT JOIN users u ON u.id = s.user_id
+            LEFT JOIN branches b ON b.id = s.branch_id
+            WHERE s.id = ?
+        `).get(sessionId) as any;
+        const cashMovements = this.db.prepare(`
+            SELECT id, type, amount, reason, created_at
+            FROM cash_movements
+            WHERE session_id = ?
+            ORDER BY created_at ASC
+        `).all(sessionId) as Array<{ id: string; type: string; amount: number; reason: string; created_at: string }>;
 
         const sales = this.db.prepare(`
             SELECT COUNT(*) as count, SUM(total_amount) as total, SUM(discount_amount) as total_discounts
@@ -567,41 +743,6 @@ export class POSService {
             JOIN orders o ON o.id = r.original_order_id
             WHERE o.session_id = ?
         `).get(sessionId) as { count: number; total: number } | undefined;
-
-        // Calculate actual cash from payments
-        const cashPayments = this.db.prepare(`
-            SELECT SUM(p.amount) as total
-            FROM payments p
-            LEFT JOIN orders o ON o.id = p.order_id
-            WHERE COALESCE(p.session_id, o.session_id) = ?
-              AND p.method = 'CASH'
-              AND p.status = 'COMPLETED'
-        `).get(sessionId) as { total: number };
-
-        const cashRefunds = this.db.prepare(`
-            SELECT SUM(p.amount) as total
-            FROM payments p
-            LEFT JOIN orders o ON o.id = p.order_id
-            WHERE COALESCE(p.session_id, o.session_id) = ?
-              AND p.method = 'CASH'
-              AND p.status = 'REFUNDED'
-        `).get(sessionId) as { total: number };
-
-        const cashIn = this.db.prepare(`
-            SELECT SUM(amount) as total
-            FROM cash_movements
-            WHERE session_id = ?
-              AND type = 'CASH_IN'
-              AND status = 'COMPLETED'
-        `).get(sessionId) as { total: number };
-
-        const cashOut = this.db.prepare(`
-            SELECT SUM(amount) as total
-            FROM cash_movements
-            WHERE session_id = ?
-              AND type = 'CASH_OUT'
-              AND status = 'COMPLETED'
-        `).get(sessionId) as { total: number };
 
         const paymentsByMethod = this.db.prepare(`
             SELECT p.method, SUM(p.amount) as total
@@ -639,13 +780,18 @@ export class POSService {
         const totalDiscounts = sales?.total_discounts || 0;
         const netAmount = totalSales - totalReturns;
         
-        const openingCash = session?.opening_cash || 0;
-        const cashInTotal = cashIn?.total || 0;
-        const cashOutTotal = cashOut?.total || 0;
-        const netCashFlow = (cashPayments?.total || 0) + cashInTotal - (cashRefunds?.total || 0) - cashOutTotal;
-        const expectedCash = openingCash + netCashFlow;
+        const cashReconciliation = this.cashReconciliationService.getSession(sessionId);
+        const openingCash = cashReconciliation.openingCash;
+        const cashInTotal = cashReconciliation.cashIn;
+        const cashOutTotal = cashReconciliation.cashOut;
+        const netCashFlow = cashReconciliation.cashSales + cashInTotal - cashReconciliation.cashRefunds - cashOutTotal;
+        const expectedCash = cashReconciliation.expectedCash;
 
         return {
+            sessionInfo,
+            actualCash: sessionInfo?.closing_cash != null ? Number(sessionInfo.closing_cash) : null,
+            cashDifference: sessionInfo?.closing_cash != null ? Number(sessionInfo.closing_cash) - expectedCash : null,
+            cashMovements,
             totalSales,
             salesCount: sales?.count || 0,
             totalReturns,
@@ -792,7 +938,7 @@ export class POSService {
         const getAccountId = (code: string, required = true) => {
             const row = this.db.prepare('SELECT id FROM accounts WHERE code = ?').get(code) as { id: number } | undefined;
             if (!row) {
-                if (required) throw new Error(`Account not found for code ${code}`);
+                if (required) throw new Error(`Account not found for code ${code}. حساب غير موجود برقم ${code}`);
                 return null;
             }
             return row.id;
@@ -805,6 +951,7 @@ export class POSService {
             salesId: getAccountId(mapping.revenue || '4100'),
             cogsId: getAccountId(mapping.cogs || '5100'),
             discountsId: getAccountId(mapping.discounts || '4200', false),
+            taxPayableId: getAccountId(mapping.taxPayable || '2200', false),
             serviceChargeId: getAccountId(mapping.serviceCharge || '4300', false),
             tipsPayableId: getAccountId(mapping.tipsPayable || '2300', false),
             deliveryReceivableId: getAccountId(mapping.deliveryReceivable || mapping.receivables || '1110', false),
@@ -859,6 +1006,153 @@ export class POSService {
         return Number(row?.total || 0);
     }
 
+    private roundOperationalMoney(value: number): number {
+        return Math.round((Number(value) + Number.EPSILON) * 1_000_000) / 1_000_000;
+    }
+
+    private getOrderOperationTotals(orderId: string) {
+        const order = this.db.prepare(`
+            SELECT discount_amount, service_charge, tips_amount, exchange_rate
+            FROM orders
+            WHERE id = ?
+        `).get(orderId) as any;
+        if (!order) throw new Error('الطلب غير موجود.');
+        const subtotal = this.roundOperationalMoney(this.getOrderSubtotal(orderId));
+        const discount = this.roundOperationalMoney(Math.min(Number(order.discount_amount || 0), subtotal));
+        const serviceCharge = this.roundOperationalMoney(Number(order.service_charge || 0));
+        const tips = this.roundOperationalMoney(Number(order.tips_amount || 0));
+        const total = this.roundOperationalMoney(subtotal - discount + serviceCharge + tips);
+        return {
+            subtotal,
+            discount,
+            serviceCharge,
+            tips,
+            total,
+            exchangeRate: Number(order.exchange_rate || 1)
+        };
+    }
+
+    private assertOrderHasNoCompletedPayments(orderId: string): void {
+        const payment = this.db.prepare(`
+            SELECT 1
+            FROM payments
+            WHERE order_id = ?
+              AND status = 'COMPLETED'
+              AND amount > 0
+            LIMIT 1
+        `).get(orderId);
+        if (payment) {
+            throw new Error('لا يمكن تقسيم أو دمج فاتورة تحتوي على تحصيل سابق.');
+        }
+    }
+
+    private writeOrderOperationTotals(orderId: string, totals: {
+        subtotal: number;
+        discount: number;
+        serviceCharge: number;
+        tips: number;
+        total: number;
+        exchangeRate: number;
+    }): void {
+        this.db.prepare(`
+            UPDATE orders
+            SET total_before_discount = ?, discount_amount = ?, service_charge = ?,
+                tips_amount = ?, total_amount = ?, base_total_amount = ?
+            WHERE id = ?
+        `).run(
+            totals.subtotal,
+            totals.discount,
+            totals.serviceCharge,
+            totals.tips,
+            totals.total,
+            this.roundOperationalMoney(totals.total * totals.exchangeRate),
+            orderId
+        );
+    }
+
+    private mapStoredOrderResult(orderId: string) {
+        const order = this.db.prepare(`
+            SELECT id, order_number, status, total_amount, total_before_discount,
+                   discount_amount, discount_type, service_charge, tips_amount,
+                   order_type, payment_status, payment_method, delivery_status,
+                   currency_code, base_currency_code, exchange_rate,
+                   client_order_uuid, created_at
+            FROM orders
+            WHERE id = ?
+        `).get(orderId) as any;
+        if (!order) throw new Error('الطلب المحفوظ غير موجود.');
+
+        const rawLines = this.db.prepare(`
+            SELECT ol.id, ol.product_id, ol.quantity, ol.unit_price, ol.total_price,
+                   ol.cost_at_time, ol.cost_recognition_status, ol.notes,
+                   p.name AS product_name
+            FROM order_lines ol
+            JOIN products p ON p.id = ol.product_id
+            WHERE ol.order_id = ?
+            ORDER BY ol.id
+        `).all(orderId) as any[];
+        const lines = this.attachOrderLineAddons(rawLines).map(line => ({
+            id: Number(line.id),
+            productId: Number(line.product_id),
+            productName: line.product_name,
+            quantity: Number(line.quantity),
+            unitPrice: Number(line.unit_price),
+            totalPrice: Number(line.total_price),
+            costAtTime: Number(line.cost_at_time || 0),
+            costRecognitionStatus: line.cost_recognition_status || 'POSTED',
+            note: line.notes || null,
+            addons: line.addons
+        }));
+        const notes = (this.db.prepare(
+            'SELECT content FROM order_notes WHERE order_id = ? ORDER BY id'
+        ).all(orderId) as Array<{ content: string }>).map(row => row.content);
+        const printJobs = this.db.prepare(`
+            SELECT id, type
+            FROM print_jobs
+            WHERE json_extract(payload, '$.order_id') = ?
+               OR json_extract(payload, '$.order_number') = ?
+            ORDER BY created_at, id
+        `).all(orderId, order.order_number) as Array<{ id: string; type: string }>;
+        const tickets = this.db.prepare(`
+            SELECT kt.id, kt.station_id AS stationId, ks.name AS stationName, kt.status
+            FROM kitchen_tickets kt
+            LEFT JOIN kitchen_stations ks ON ks.id = kt.station_id
+            WHERE kt.order_id = ?
+            ORDER BY kt.created_at, kt.id
+        `).all(orderId) as any[];
+        const warnings = lines.some(line => line.costRecognitionStatus === 'DEFERRED')
+            ? ['تكلفة هذا البيع مؤجلة لأن خصم المخزون التلقائي متوقف أو لأن الطلب لم يصل إلى مرحلة الاستهلاك.']
+            : [];
+
+        return {
+            orderId: order.id,
+            orderNumber: order.order_number,
+            status: order.status,
+            totalAmount: Number(order.total_amount || 0),
+            subtotalAmount: Number(order.total_before_discount ?? this.getOrderSubtotal(orderId)),
+            discountAmount: Number(order.discount_amount || 0),
+            discountType: order.discount_type || null,
+            serviceCharge: Number(order.service_charge || 0),
+            tipsAmount: Number(order.tips_amount || 0),
+            discountClamped: false,
+            warnings,
+            orderType: order.order_type,
+            paymentStatus: order.payment_status,
+            paymentMethod: order.payment_method,
+            deliveryStatus: order.delivery_status ?? null,
+            currencyCode: order.currency_code || null,
+            baseCurrencyCode: order.base_currency_code || null,
+            exchangeRate: Number(order.exchange_rate || 1),
+            clientOrderUuid: order.client_order_uuid || null,
+            createdAt: order.created_at,
+            items: lines,
+            notes,
+            kds: { tickets },
+            printJobs,
+            printErrors: []
+        };
+    }
+
     private recalculateOrderTotal(orderId: string): number {
         const order = this.db.prepare(`
             SELECT discount_amount, service_charge, tips_amount
@@ -869,9 +1163,16 @@ export class POSService {
         const subtotal = this.getOrderSubtotal(orderId);
         const discountAmount = Math.min(Number(order.discount_amount || 0), subtotal);
         const total = subtotal - discountAmount + Number(order.service_charge || 0) + Number(order.tips_amount || 0);
-        this.db.prepare('UPDATE orders SET discount_amount = ?, total_amount = ? WHERE id = ?')
-            .run(discountAmount, total, orderId);
-        return total;
+        const normalizedTotal = this.roundOperationalMoney(total);
+        const exchangeRate = Number((this.db.prepare(
+            'SELECT exchange_rate FROM orders WHERE id = ?'
+        ).get(orderId) as any)?.exchange_rate || 1);
+        this.db.prepare(`
+            UPDATE orders
+            SET total_before_discount = ?, discount_amount = ?, total_amount = ?, base_total_amount = ?
+            WHERE id = ?
+        `).run(subtotal, discountAmount, normalizedTotal, this.roundOperationalMoney(normalizedTotal * exchangeRate), orderId);
+        return normalizedTotal;
     }
 
     private hasSalesRevenueRecognition(orderId: string, salesAccountId: number) {
@@ -893,18 +1194,34 @@ export class POSService {
         finalAmount: number;
         discountAmount: number;
         subtotal: number;
+        taxAmount?: number;
         serviceCharge: number;
         tipsAmount: number;
         totalCogs: number;
     }) {
+        const tax = Number(input.taxAmount || 0);
+        const hasTaxAccount = tax > 0 && accounts.taxPayableId;
+        const netSales = hasTaxAccount ? Math.max(0, input.subtotal - tax) : input.subtotal;
+
         return [
             { account_id: input.paymentAccountId, debit: input.finalAmount, credit: 0, description: input.paymentDescription },
             ...(input.discountAmount > 0 && accounts.discountsId ? [{ account_id: accounts.discountsId, debit: input.discountAmount, credit: 0, description: 'Sale discount' }] : []),
-            { account_id: accounts.salesId!, debit: 0, credit: input.subtotal, description: 'Sales revenue' },
+            {
+                account_id: accounts.salesId!,
+                debit: 0,
+                credit: netSales
+                    + (!accounts.serviceChargeId ? input.serviceCharge : 0)
+                    + (!accounts.tipsPayableId ? input.tipsAmount : 0)
+                    + (!hasTaxAccount ? tax : 0),
+                description: 'Sales revenue'
+            },
+            ...(hasTaxAccount ? [{ account_id: accounts.taxPayableId!, debit: 0, credit: tax, description: 'Tax payable (VAT)' }] : []),
             ...(input.serviceCharge > 0 && accounts.serviceChargeId ? [{ account_id: accounts.serviceChargeId, debit: 0, credit: input.serviceCharge, description: 'Service charge' }] : []),
             ...(input.tipsAmount > 0 && accounts.tipsPayableId ? [{ account_id: accounts.tipsPayableId, debit: 0, credit: input.tipsAmount, description: 'Tips payable' }] : []),
-            { account_id: accounts.cogsId!, debit: input.totalCogs, credit: 0, description: 'COGS' },
-            { account_id: accounts.inventoryId!, debit: 0, credit: input.totalCogs, description: 'Inventory reduction' }
+            ...(input.totalCogs > 0 ? [
+                { account_id: accounts.cogsId!, debit: input.totalCogs, credit: 0, description: 'COGS' },
+                { account_id: accounts.inventoryId!, debit: 0, credit: input.totalCogs, description: 'Inventory reduction' }
+            ] : [])
         ].filter(line => line.account_id !== null && line.account_id !== undefined);
     }
 
@@ -920,6 +1237,14 @@ export class POSService {
         }
 
         const inventorySettings = this.settingsService.getSettings('inventory') || {};
+        if (inventorySettings.autoDeductStockOnSale === false) {
+            this.db.prepare(`
+                UPDATE order_lines
+                SET cost_recognition_status = 'DEFERRED'
+                WHERE order_id = ?
+            `).run(order.id);
+            return 0;
+        }
         const lines = this.db.prepare(`
             SELECT id, product_id, quantity
             FROM order_lines
@@ -937,7 +1262,7 @@ export class POSService {
                 inventorySettings.allowNegativeStock === true
             );
             totalCogs += stockResult.totalCost;
-            this.db.prepare('UPDATE order_lines SET cost_at_time = ? WHERE id = ?')
+            this.db.prepare("UPDATE order_lines SET cost_at_time = ?, cost_recognition_status = 'POSTED' WHERE id = ?")
                 .run(stockResult.unitCost, line.id);
         }
         return totalCogs;
@@ -996,33 +1321,25 @@ export class POSService {
         }
         this.validateCreateOrderContract(data);
 
-        // Idempotency check: if clientOrderUuid is provided and order exists, return it
+        // Idempotency replay always maps the persisted order. Never infer paid,
+        // discount, subtotal, lines, or printing state from the retry payload.
         if (data.clientOrderUuid) {
-            const existing = this.db.prepare('SELECT id, order_number, total_amount FROM orders WHERE client_order_uuid = ?').get(data.clientOrderUuid) as { id: string; order_number: string; total_amount: number } | undefined;
+            const existing = this.db.prepare('SELECT id FROM orders WHERE client_order_uuid = ?').get(data.clientOrderUuid) as { id: string } | undefined;
             if (existing) {
-                return {
-                    orderId: existing.id,
-                    orderNumber: existing.order_number,
-                    totalAmount: existing.total_amount,
-                    subtotalAmount: existing.total_amount,
-                    discountAmount: 0,
-                    discountClamped: false,
-                    warnings: [],
-                    orderType: data.orderType || 'DINE_IN',
-                    paymentStatus: 'PAID',
-                    deliveryStatus: null,
-                    idempotent: true
-                };
+                return { ...this.mapStoredOrderResult(existing.id), idempotent: true };
             }
         }
 
-        const session = this.db.prepare("SELECT id, branch_id, status FROM pos_sessions WHERE id = ?")
-            .get(data.sessionId) as { id: string; branch_id?: number | null; status: string } | undefined;
+        const session = this.db.prepare("SELECT id, user_id, branch_id, station_id, status FROM pos_sessions WHERE id = ?")
+            .get(data.sessionId) as { id: string; user_id: number; branch_id?: number | null; station_id?: string | null; status: string } | undefined;
         if (!session) {
             throw new Error('جلسة البيع غير موجودة.');
         }
         if (session.status !== 'OPEN') {
             throw new Error('جلسة البيع غير مفتوحة أو تم إغلاقها.');
+        }
+        if (Number(session.user_id) !== Number(userId)) {
+            throw new Error('جلسة نقطة البيع لا تخص المستخدم الحالي.');
         }
         if (session.branch_id === null || session.branch_id === undefined) {
             throw new Error('فرع جلسة البيع مطلوب لإنشاء رقم الطلب.');
@@ -1030,6 +1347,15 @@ export class POSService {
         const branchId = Number(session.branch_id);
         if (!Number.isInteger(branchId) || branchId <= 0) {
             throw new Error('فرع جلسة البيع غير صحيح.');
+        }
+        const access = this.db.prepare(`
+            SELECT role_id, branch_id
+            FROM users
+            WHERE id = ? AND is_active = 1
+        `).get(userId) as { role_id: string; branch_id: number | null } | undefined;
+        if (!access) throw new Error('المستخدم غير موجود أو غير نشط.');
+        if (access.role_id !== 'admin' && Number(access.branch_id || 0) !== branchId) {
+            throw new Error('لا يمكن إنشاء طلب في فرع آخر.');
         }
 
         // --- Policy Validation ---
@@ -1047,6 +1373,7 @@ export class POSService {
         const txn = this.db.transaction(() => {
             const orderId = randomUUID();
             const orderNumber = this.nextOrderNumber(branchId);
+            const currency = this.currencyService.getConfiguration();
 
             let totalAmount = 0;
             let totalCogs = 0;
@@ -1058,10 +1385,16 @@ export class POSService {
             // 1. Determine order type and delivery status
             const orderType = data.orderType || 'DINE_IN';
             const isDeliveryPending = orderType === 'DELIVERY' && data.paymentMode === 'PAY_LATER';
+            const isPhonePickupPending = orderType === 'PHONE_PICKUP';
+            const isDeferredPending = isDeliveryPending || isPhonePickupPending;
+            // Dine-in hall check: food is served now, money collected later at the
+            // table. It must never look paid: no payment row, no receipt journal.
+            const isDineInPending = orderType === 'DINE_IN' && data.paymentMode === 'PAY_LATER';
+            const isUnpaidPending = isDeferredPending || isDineInPending;
             const deliveryAccountingPolicy = this.getDeliveryAccountingPolicy();
             const recognizePendingDeliveryOnOrder = isDeliveryPending && deliveryAccountingPolicy === 'RECOGNIZE_ON_ORDER';
-            const shouldDeductInventoryNow = !isDeliveryPending || recognizePendingDeliveryOnOrder;
-            const paymentMethod = (isDeliveryPending ? 'CASH' : (data.paymentMethod || 'CASH')) as PaymentMethod;
+            const shouldDeductInventoryNow = !isDeferredPending || recognizePendingDeliveryOnOrder || isDineInPending;
+            const paymentMethod = (isDeferredPending ? 'CASH' : (data.paymentMethod || 'CASH')) as PaymentMethod;
             if (!['CASH', 'CARD', 'TRANSFER', 'CREDIT'].includes(paymentMethod)) {
                 throw new Error('وسيلة الدفع غير مدعومة.');
             }
@@ -1079,11 +1412,31 @@ export class POSService {
                 customerAccountId = customer.receivable_account_id;
             }
 
-            const orderStatus = isDeliveryPending ? 'PENDING_DELIVERY' : 'COMPLETED';
-            const paymentStatus = isDeliveryPending ? 'UNPAID' : 'PAID';
+            const orderStatus = isDeferredPending ? 'PENDING_DELIVERY' : (isDineInPending ? 'OPEN_CHECK' : 'COMPLETED');
+            const paymentStatus = isUnpaidPending ? 'UNPAID' : 'PAID';
             const deliveryStatus = orderType === 'DELIVERY'
                 ? (isDeliveryPending ? 'OUT_FOR_DELIVERY' : 'DELIVERED')
-                : null;
+                : orderType === 'PHONE_PICKUP'
+                    ? 'AWAITING_PICKUP'
+                    : null;
+
+            const linkedCustomer = data.customerId
+                ? this.db.prepare('SELECT name, phone, address FROM customers WHERE id = ?').get(data.customerId) as { name?: string; phone?: string; address?: string } | undefined
+                : undefined;
+            const customerNameSnapshot = this.trimmedText(data.customerName)
+                || this.trimmedText(linkedCustomer?.name)
+                || null;
+            const customerPhoneSnapshot = this.trimmedText(data.customerPhone)
+                || (orderType === 'DELIVERY' ? this.trimmedText(data.deliveryPhone) : '')
+                || this.trimmedText(linkedCustomer?.phone)
+                || null;
+            const deliveryPhone = this.trimmedText(data.deliveryPhone)
+                || (orderType === 'DELIVERY' ? this.trimmedText(data.customerPhone) : '')
+                || this.trimmedText(linkedCustomer?.phone)
+                || null;
+            const deliveryAddress = this.trimmedText(data.deliveryAddress)
+                || (orderType === 'DELIVERY' ? this.trimmedText(linkedCustomer?.address) : '')
+                || null;
 
             // 1. Create Order
             let deliveryCommissionAmount = 0;
@@ -1113,14 +1466,16 @@ export class POSService {
                     delivery_courier_one_time, delivery_commission_amount, 
                     delivery_commission_type, delivery_commission_status,
                     source_document_type, source_document_id,
-                    client_order_uuid, client_submitted_at
+                    client_order_uuid, client_submitted_at,
+                    currency_code, base_currency_code, exchange_rate, base_total_amount,
+                    customer_name_snapshot, customer_phone_snapshot
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `).run(
                 orderId, data.sessionId, data.customerId || null, branchId, orderNumber, 
                 orderStatus, 0, data.tableNumber || null, paymentMethod, orderType, 
                 paymentStatus, deliveryStatus, data.deliveryPersonName || null, 
-                data.deliveryPhone || null, data.deliveryAddress || null, 
+                deliveryPhone || null, deliveryAddress || null, 
                 data.deliveryNotes || null,
                 data.deliveryCourierId || null,
                 data.deliveryPersonName || null,
@@ -1132,12 +1487,32 @@ export class POSService {
                 data.sourceDocumentType || null,
                 data.sourceDocumentId || null,
                 data.clientOrderUuid || null,
-                data.clientSubmittedAt || null
+                data.clientSubmittedAt || null,
+                currency.currencyCode,
+                currency.baseCurrencyCode,
+                1,
+                0,
+                customerNameSnapshot,
+                customerPhoneSnapshot
             );
 
             const insertLine = this.db.prepare(`
-                INSERT INTO order_lines (order_id, product_id, quantity, unit_price, cost_at_time, total_price, notes)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO order_lines (
+                    order_id, product_id, quantity, unit_price, cost_at_time,
+                    total_price, notes, cost_recognition_status
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            `);
+            const addonForProductStmt = this.db.prepare(`
+                SELECT a.id, a.name, a.price
+                FROM pos_addons a
+                JOIN pos_addon_products pap ON pap.addon_id = a.id
+                WHERE a.id = ? AND pap.product_id = ? AND a.is_active = 1
+            `);
+            const insertLineAddon = this.db.prepare(`
+                INSERT INTO order_line_addons (
+                    order_line_id, addon_id, addon_name, quantity, unit_price, total_price
+                ) VALUES (?, ?, ?, ?, ?, ?)
             `);
 
             for (const item of data.items) {
@@ -1148,7 +1523,36 @@ export class POSService {
                 if (!product) {
                     throw new Error(`الصنف رقم ${item.productId} غير موجود.`);
                 }
-                const unitPrice = product.price || 0;
+                if (String(product.type).toUpperCase() === 'RAW_MATERIAL') {
+                    throw new Error(`لا يمكن بيع المادة الخام رقم ${item.productId} من نقطة البيع.`);
+                }
+                const seenAddonIds = new Set<number>();
+                const selectedAddons = (item.addons || []).map(selection => {
+                    const addonId = Number(selection.addonId);
+                    const addonQuantity = Number(selection.quantity || 1);
+                    if (seenAddonIds.has(addonId)) {
+                        throw new Error('لا يمكن تكرار الإضافة نفسها على الصنف أكثر من مرة.');
+                    }
+                    seenAddonIds.add(addonId);
+                    if (!Number.isFinite(addonQuantity) || addonQuantity <= 0) {
+                        throw new Error('كمية الإضافة يجب أن تكون أكبر من صفر.');
+                    }
+                    const addon = addonForProductStmt.get(addonId, item.productId) as { id: number; name: string; price: number } | undefined;
+                    if (!addon) {
+                        throw new Error('إحدى الإضافات غير فعالة أو غير مرتبطة بهذا المنتج.');
+                    }
+                    return {
+                        id: Number(addon.id),
+                        name: addon.name,
+                        quantity: addonQuantity,
+                        unitPrice: Number(addon.price || 0)
+                    };
+                });
+                const addonsPerUnit = selectedAddons.reduce(
+                    (sum, addon) => sum + addon.unitPrice * addon.quantity,
+                    0
+                );
+                const unitPrice = Number(product.price || 0) + addonsPerUnit;
                 const lineTotal = unitPrice * item.quantity;
                 let lineUnitCost = product.cost || 0;
                 totalAmount += lineTotal;
@@ -1166,11 +1570,32 @@ export class POSService {
                 } else {
                     const stock = this.inventoryService.getStockLevel({ branchId, productId: item.productId });
                     lineUnitCost = stock.averageCost || lineUnitCost;
-                    if (shouldDeductInventoryNow) {
-                        totalCogs += lineUnitCost * item.quantity;
+                    if (shouldDeductInventoryNow && !autoDeduct) {
+                        warnings.push('تكلفة هذا البيع مؤجلة لأن خصم المخزون التلقائي متوقف.');
                     }
                 }
-                insertLine.run(orderId, item.productId, item.quantity, unitPrice, lineUnitCost, lineTotal, item.note || null);
+                const costRecognitionStatus = autoDeduct && shouldDeductInventoryNow ? 'POSTED' : 'DEFERRED';
+                const insertedLine = insertLine.run(
+                    orderId,
+                    item.productId,
+                    item.quantity,
+                    unitPrice,
+                    lineUnitCost,
+                    lineTotal,
+                    item.note || null,
+                    costRecognitionStatus
+                );
+                const orderLineId = Number(insertedLine.lastInsertRowid);
+                for (const addon of selectedAddons) {
+                    insertLineAddon.run(
+                        orderLineId,
+                        addon.id,
+                        addon.name,
+                        addon.quantity,
+                        addon.unitPrice,
+                        addon.unitPrice * addon.quantity * item.quantity
+                    );
+                }
             }
 
             let actualDiscount = 0;
@@ -1207,7 +1632,9 @@ export class POSService {
                     discount_type = ?, 
                     service_charge = ?, 
                     tips_amount = ?,
-                    delivery_commission_amount = ?
+                    delivery_commission_amount = ?,
+                    total_before_discount = ?,
+                    base_total_amount = ?
                 WHERE id = ?
             `).run(
                 finalAmount, 
@@ -1216,6 +1643,8 @@ export class POSService {
                 serviceCharge, 
                 tipsAmount, 
                 deliveryCommissionAmount,
+                totalAmount,
+                finalAmount,
                 orderId
             );
 
@@ -1231,9 +1660,10 @@ export class POSService {
                 this.attachOrderToManagedTable(orderId, data.tableId, data.tableNumber, userId);
             }
 
-            // 3. Accounting Entry — skip cash debit for pending delivery
+            // 3. Accounting Entry — skip cash debit for pending delivery AND for
+            // unpaid dine-in checks (OPEN_CHECK posts nothing until settlement).
             const accounts = this.getAccountIds();
-            if (!isDeliveryPending) {
+            if (!isUnpaidPending) {
                 const paymentAccountId = paymentMethod === 'CREDIT' 
                     ? customerAccountId! 
                     : (paymentMethod === 'CASH' ? accounts.cashId! : accounts.bankId!);
@@ -1252,15 +1682,17 @@ export class POSService {
                     source_type: 'POS_SALES',
                     source_id: orderId,
                     branch_id: branchId,
-                    lines: [
-                        { account_id: paymentAccountId, debit: finalAmount, credit: 0, description: paymentDescription },
-                        ...(actualDiscount > 0 && accounts.discountsId ? [{ account_id: accounts.discountsId, debit: actualDiscount, credit: 0, description: 'Sale discount' }] : []),
-                        { account_id: accounts.salesId!, debit: 0, credit: totalAmount, description: 'Sales revenue' },
-                        ...(serviceCharge > 0 && accounts.serviceChargeId ? [{ account_id: accounts.serviceChargeId, debit: 0, credit: serviceCharge, description: 'Service charge' }] : []),
-                        ...(tipsAmount > 0 && accounts.tipsPayableId ? [{ account_id: accounts.tipsPayableId, debit: 0, credit: tipsAmount, description: 'Tips payable' }] : []),
-                        { account_id: accounts.cogsId!, debit: totalCogs, credit: 0, description: 'COGS' },
-                        { account_id: accounts.inventoryId!, debit: 0, credit: totalCogs, description: 'Inventory reduction' }
-                    ].filter(l => l.account_id !== null)
+                    lines: this.buildPosSaleJournalLines(accounts, {
+                        paymentAccountId,
+                        paymentDescription,
+                        finalAmount,
+                        discountAmount: actualDiscount,
+                        subtotal: totalAmount,
+                        taxAmount: Number((data as any).taxAmount || (data as any).tax || 0),
+                        serviceCharge,
+                        tipsAmount,
+                        totalCogs
+                    })
                 });
                 if (accounts.postingPolicy === 'IMMEDIATE') {
                     this.accountingService.postEntry(entry.id!);
@@ -1269,9 +1701,15 @@ export class POSService {
 
                 // Create payment record
                 this.db.prepare(`
-                    INSERT INTO payments (id, order_id, session_id, type, method, amount, status, created_by)
-                    VALUES (?, ?, ?, 'PAYMENT', ?, ?, 'COMPLETED', ?)
-                `).run(randomUUID(), orderId, data.sessionId, paymentMethod, finalAmount, userId);
+                    INSERT INTO payments (
+                        id, order_id, session_id, type, method, amount, status, created_by,
+                        currency_code, exchange_rate, base_currency_code, base_total_amount, total_before_discount
+                    )
+                    VALUES (?, ?, ?, 'PAYMENT', ?, ?, 'COMPLETED', ?, ?, 1, ?, ?, ?)
+                `).run(
+                    randomUUID(), orderId, data.sessionId, paymentMethod, finalAmount, userId,
+                    currency.currencyCode, currency.baseCurrencyCode, finalAmount, finalAmount
+                );
 
                 this.syncPosOrderDocument({
                     orderId,
@@ -1299,6 +1737,7 @@ export class POSService {
                         finalAmount,
                         discountAmount: actualDiscount,
                         subtotal: totalAmount,
+                        taxAmount: Number((data as any).taxAmount || (data as any).tax || 0),
                         serviceCharge,
                         tipsAmount,
                         totalCogs
@@ -1356,7 +1795,19 @@ export class POSService {
             };
         });
 
-        const result = txn();
+        let result: ReturnType<typeof txn>;
+        try {
+            result = txn();
+        } catch (error: any) {
+            if (data.clientOrderUuid) {
+                const committed = this.db.prepare('SELECT id FROM orders WHERE client_order_uuid = ?')
+                    .get(data.clientOrderUuid) as { id: string } | undefined;
+                if (committed) {
+                    return { ...this.mapStoredOrderResult(committed.id), idempotent: true };
+                }
+            }
+            throw error;
+        }
 
         this.policyService.writeAuditLog({
             userId,
@@ -1367,29 +1818,118 @@ export class POSService {
         });
         RealtimeService.emit('order.created', { orderId: result.orderId, orderNumber: result.orderNumber });
 
-        // Removed automatic printing on order save - printing should be explicit via print endpoint
-        // if (data.printNow) {
-        //     const types = data.printTypes || ['RECEIPT', 'KOT'];
-        //     this.queueOrderPrintJobs(result.orderId, session.branch_id ?? null, false, types);
-        // }
+        // Independent print decisions per paper type after successful sale commit.
+        // Receipt policy resolves from RECEIPT NONE/ASK/AUTO; KOT policy resolves
+        // from KITCHEN NONE/AUTO. Per-type enqueue failures must not rollback the
+        // sale and are reported per type so the client can retry selectively.
+        const printDecisions = this.resolvePrintDecisions(data);
+        const requestedPrintTypes: Array<'RECEIPT' | 'KOT'> = [];
+        if (printDecisions.receipt === 'PRINT') requestedPrintTypes.push('RECEIPT');
+        if (printDecisions.kitchen === 'PRINT') requestedPrintTypes.push('KOT');
+        let printJobs: Array<{ id: string; type: string }> = [];
+        let printErrors: Array<{ type: 'RECEIPT' | 'KOT'; message: string }> = [];
+        if (requestedPrintTypes.length > 0) {
+            const detailed = this.queueOrderPrintJobsDetailed(
+                result.orderId,
+                session.branch_id ?? null,
+                requestedPrintTypes,
+                session.station_id ?? undefined
+            );
+            printJobs = detailed.jobs;
+            printErrors = detailed.errors;
+        }
 
-        return result;
+        return {
+            ...this.mapStoredOrderResult(result.orderId),
+            printJobs,
+            printErrors,
+            idempotent: false
+        };
+    }
+
+    private safePrintingSettings(): Record<string, any> {
+        try {
+            return this.settingsService.getSettings('printing') || {};
+        } catch {
+            return {};
+        }
+    }
+
+    private resolveSinglePrintDecision(
+        intent: 'NONE' | 'PRINT' | 'DEFAULT' | undefined,
+        printNow: boolean | undefined,
+        printTypes: Array<'RECEIPT' | 'KOT'> | undefined,
+        type: 'RECEIPT' | 'KOT',
+        policyPrint: boolean
+    ): 'PRINT' | 'NONE' {
+        if (intent === 'PRINT') return 'PRINT';
+        if (intent === 'NONE') return 'NONE';
+        // DEFAULT / unspecified: honor the legacy explicit contract first, then policy.
+        // (Legacy printNow:true without types behaves like policy, as before.)
+        if (printNow === true) {
+            if (!printTypes) return policyPrint ? 'PRINT' : 'NONE';
+            return printTypes.includes(type) ? 'PRINT' : 'NONE';
+        }
+        if (printNow === false) return 'NONE';
+        return policyPrint ? 'PRINT' : 'NONE';
+    }
+
+    private resolvePrintDecisions(data: CreateOrderDTO): { receipt: 'PRINT' | 'NONE'; kitchen: 'PRINT' | 'NONE' } {
+        const printingSettings = this.safePrintingSettings();
+        // Legacy keys stay readable so old databases keep known behavior; no migration involved.
+        const receiptMode = printingSettings.receiptAfterSale
+            || (printingSettings.autoPrintReceipt === true ? 'AUTO' : 'ASK');
+        const kitchenMode = printingSettings.kitchenPrintMode
+            || (printingSettings.autoPrintKOT === true ? 'AUTO' : 'NONE');
+        return {
+            // ASK has no server-side question: the client asks the user for the
+            // receipt alone, then sends an explicit intent here.
+            receipt: this.resolveSinglePrintDecision(data.receiptIntent, data.printNow, data.printTypes, 'RECEIPT', receiptMode === 'AUTO'),
+            kitchen: this.resolveSinglePrintDecision(data.kitchenIntent, data.printNow, data.printTypes, 'KOT', kitchenMode === 'AUTO')
+        };
+    }
+
+    private queueAutoPrintJobs(orderId: string, branchId: number | null, workstationKey?: string) {
+        try {
+            const printingSettings = this.settingsService.getSettings('printing') || {};
+            const types: Array<'RECEIPT' | 'KOT'> = [];
+            const receiptMode = printingSettings.receiptAfterSale
+                || (printingSettings.autoPrintReceipt === true ? 'AUTO' : 'ASK');
+            const kitchenMode = printingSettings.kitchenPrintMode
+                || (printingSettings.autoPrintKOT === true ? 'AUTO' : 'NONE');
+            if (receiptMode === 'AUTO') types.push('RECEIPT');
+            if (kitchenMode === 'AUTO') types.push('KOT');
+            if (!types.length) return;
+            this.queueOrderPrintJobs(orderId, branchId, false, types, workstationKey);
+        } catch (error) {
+            // Intentionally swallow: sale is already committed
+        }
+    }
+
+    private warnOnUnexpectedPrintError(context: string, error: unknown) {
+        const message = error instanceof Error ? error.message : String(error || 'Unknown printing error');
+        if (message.includes('لا توجد طابعة مهيأة')) return;
+        console.warn(`${context}: ${message}`);
     }
 
     async submitOrder(data: CreateOrderDTO, userId: number) {
         // Pre-transaction validation for async policies
-        let totalRaw = 0;
-        for (const item of data.items) {
-            const p = this.db.prepare('SELECT price FROM products WHERE id = ?').get(item.productId) as { price: number };
-            totalRaw += (p?.price || 0) * item.quantity;
-        }
+        const totalRaw = this.calculateOrderSubtotal(data.items);
 
         const couponValidation = data.couponCode
             ? this.discountService.validateCouponForOrder(data.couponCode, totalRaw, data.customerId ?? null)
             : null;
+        const ruleValidation = !couponValidation && data.discountRuleId
+            ? this.discountService.validateRuleForOrder(data.discountRuleId, totalRaw, data.customerId ?? null)
+            : null;
         if (couponValidation) {
             data.discountAmount = couponValidation.discountAmount;
             data.discountType = 'FIXED';
+            data.discountRuleId = couponValidation.discountRuleId;
+        } else if (ruleValidation) {
+            data.discountAmount = ruleValidation.discountAmount;
+            data.discountType = 'FIXED';
+            data.discountRuleId = ruleValidation.discountRuleId;
         }
 
         let actualDiscount = 0;
@@ -1414,36 +1954,230 @@ export class POSService {
             userId,
             reason: data.discountReason
         });
-        if (couponValidation?.requiresManagerApproval) {
+        if ((couponValidation?.requiresManagerApproval || ruleValidation?.requiresManagerApproval) && !approvedBy) {
             await this.policyService.requireManagerApproval(
                 data.managerUsername,
                 data.managerPassword,
                 'POS_COUPON_APPROVAL',
                 'COUPON',
-                String(couponValidation.couponId),
+                String(couponValidation?.couponId || ruleValidation?.discountRuleId),
                 userId,
-                data.discountReason || 'تطبيق كوبون يتطلب موافقة مدير',
+                data.discountReason || 'تطبيق خصم يتطلب موافقة مدير',
                 PERMISSIONS.POS_DISCOUNT_APPROVE
             );
         }
 
-        // Now run the transaction
-        const result = this.createOrder(data, userId);
-        
-        if (approvedBy) {
-            this.db.prepare('UPDATE orders SET discount_approved_by = ?, discount_reason = ? WHERE id = ?')
-                .run(approvedBy, data.discountReason || null, result.orderId);
-        }
-        if (couponValidation) {
-            const txn = this.db.transaction(() => {
+        const persistOrder = this.db.transaction(() => {
+            const result = this.createOrder(data, userId);
+            if ((result as any).idempotent) return result;
+            this.db.prepare(`
+                UPDATE orders
+                SET discount_rule_id = ?, discount_approved_by = ?, discount_reason = ?
+                WHERE id = ?
+            `).run(data.discountRuleId || null, approvedBy || null, data.discountReason || null, result.orderId);
+            if (couponValidation) {
                 this.discountService.redeemCoupon(couponValidation.couponId, result.orderId, data.customerId ?? null, userId);
                 this.db.prepare('UPDATE orders SET coupon_id = ?, coupon_code = ? WHERE id = ?')
                     .run(couponValidation.couponId, couponValidation.code, result.orderId);
-            });
-            txn();
-        }
+            }
+            return result;
+        });
 
-        return result;
+        return persistOrder();
+    }
+
+    private calculateOrderSubtotal(items: CreateOrderDTO['items']): number {
+        const productStatement = this.db.prepare('SELECT id, price, type FROM products WHERE id = ? AND is_active = 1');
+        const addonStatement = this.db.prepare(`
+            SELECT a.price
+            FROM pos_addons a
+            JOIN pos_addon_products pap ON pap.addon_id = a.id
+            WHERE a.id = ? AND pap.product_id = ? AND a.is_active = 1
+        `);
+        let subtotal = 0;
+        for (const item of items) {
+            const quantity = Number(item.quantity);
+            if (!Number.isFinite(quantity) || quantity <= 0) throw new Error('كمية الصنف يجب أن تكون أكبر من صفر.');
+            const product = productStatement.get(item.productId) as { id: number; price: number; type: string } | undefined;
+            if (!product) throw new Error(`الصنف رقم ${item.productId} غير موجود أو غير فعال.`);
+            if (String(product.type).toUpperCase() === 'RAW_MATERIAL') {
+                throw new Error(`لا يمكن بيع المادة الخام رقم ${item.productId} من نقطة البيع.`);
+            }
+            const seen = new Set<number>();
+            let unitPrice = Number(product.price || 0);
+            for (const selected of item.addons || []) {
+                const addonId = Number(selected.addonId);
+                const addonQuantity = Number(selected.quantity || 1);
+                if (seen.has(addonId)) throw new Error('لا يمكن تكرار الإضافة نفسها على الصنف أكثر من مرة.');
+                seen.add(addonId);
+                if (!Number.isFinite(addonQuantity) || addonQuantity <= 0) throw new Error('كمية الإضافة يجب أن تكون أكبر من صفر.');
+                const addon = addonStatement.get(addonId, item.productId) as { price: number } | undefined;
+                if (!addon) throw new Error('إحدى الإضافات غير فعالة أو غير مرتبطة بهذا المنتج.');
+                unitPrice += Number(addon.price || 0) * addonQuantity;
+            }
+            subtotal += unitPrice * quantity;
+        }
+        return subtotal;
+    }
+
+    // ---- Refundable-amount policy (financial, unified) ----
+    // Refundable base = per-line NET values only: line gross (unit_price ×
+    // quantity, addons included) minus the order-level discount/coupon spread
+    // pro-rata over eligible lines by gross value. Service charge, tips and tax
+    // are NEVER refundable (no project setting makes them refundable; the sale
+    // keeps charging them via finalAmount and refunds never include them).
+    // Eligibility: the current discount/coupon schema has no per-item scoping
+    // (rules bind to customers, not categories/products), so every order line
+    // qualifies; lineEligibleGross is the explicit hook if scoping is added.
+    // All allocation math runs in integer minor units of the order currency
+    // (decimal_places from currencies, default 2) with deterministic
+    // largest-remainder distribution, so line nets sum EXACTLY to the eligible
+    // total. Allocation is derived purely from the original invoice snapshot
+    // (order_lines + orders.discount_amount) — never from current product
+    // prices — and no new snapshot columns are required.
+    private refundCurrencyScale(currencyCode?: string | null): number {
+        try {
+            const code = String(currencyCode || '').trim().toUpperCase();
+            if (code) {
+                const row = this.db.prepare('SELECT decimal_places FROM currencies WHERE code = ?').get(code) as { decimal_places?: number } | undefined;
+                const dp = Number(row?.decimal_places);
+                if (Number.isInteger(dp) && dp >= 0 && dp <= 3) return dp;
+            }
+        } catch {
+            // Fall through to the default scale.
+        }
+        return 2;
+    }
+
+    private toMinorUnits(amount: number, scale: number): number {
+        const factor = 10 ** scale;
+        return Math.round((Number(amount || 0) + Number.EPSILON) * factor);
+    }
+
+    private fromMinorUnits(minor: number, scale: number): number {
+        return minor / (10 ** scale);
+    }
+
+    private lineEligibleGross(line: { quantity: number; unit_price: number }): number {
+        return Number(line.quantity || 0) * Number(line.unit_price || 0);
+    }
+
+    private allocateOrderDiscount(orderId: string): {
+        scale: number;
+        eligibleMinor: number;
+        discountMinor: number;
+        netTotalMinor: number;
+        lines: Array<{ lineId: number; quantity: number; grossMinor: number; discountMinor: number; netMinor: number }>;
+    } {
+        const order = this.db.prepare('SELECT id, discount_amount, currency_code FROM orders WHERE id = ?').get(orderId) as
+            { id: string; discount_amount?: number; currency_code?: string } | undefined;
+        if (!order) throw new Error('Original order not found');
+        const rows = this.db.prepare('SELECT id, quantity, unit_price FROM order_lines WHERE order_id = ? ORDER BY id').all(orderId) as
+            Array<{ id: number; quantity: number; unit_price: number }>;
+        const scale = this.refundCurrencyScale(order.currency_code);
+        const grossMinor = rows.map(row => this.toMinorUnits(this.lineEligibleGross(row), scale));
+        const eligibleMinor = grossMinor.reduce((sum, value) => sum + value, 0);
+        const discountMinor = Math.min(this.toMinorUnits(Number(order.discount_amount || 0), scale), Math.max(0, eligibleMinor));
+        const shares = new Array<number>(rows.length).fill(0);
+        if (eligibleMinor > 0 && discountMinor > 0) {
+            // Largest-remainder: floor every share, then hand the leftover minor
+            // units to the largest fractional remainders (ties → smaller line id).
+            const exact = grossMinor.map(gross => (gross * discountMinor) / eligibleMinor);
+            let distributed = 0;
+            const remainders = exact.map((value, index) => {
+                const floored = Math.floor(value + Number.EPSILON);
+                shares[index] = floored;
+                distributed += floored;
+                return { index, fraction: value - floored };
+            });
+            let leftover = discountMinor - distributed;
+            remainders.sort((a, b) => (b.fraction - a.fraction) || (rows[a.index].id - rows[b.index].id));
+            for (const entry of remainders) {
+                if (leftover <= 0) break;
+                shares[entry.index] += 1;
+                leftover -= 1;
+            }
+        }
+        const lines = rows.map((row, index) => ({
+            lineId: row.id,
+            quantity: Number(row.quantity || 0),
+            grossMinor: grossMinor[index],
+            discountMinor: shares[index],
+            netMinor: grossMinor[index] - shares[index]
+        }));
+        return {
+            scale,
+            eligibleMinor,
+            discountMinor,
+            netTotalMinor: lines.reduce((sum, line) => sum + line.netMinor, 0),
+            lines
+        };
+    }
+
+    private refundedMinorByLine(orderId: string, scale: number): Map<number, number> {
+        // Previously refunded minor totals per order line. Rows written before the
+        // net-allocation policy stored gross values, which can only overstate what
+        // was refunded and therefore can only shrink (never inflate) balances.
+        const rows = this.db.prepare(`
+            SELECT rl.order_line_id, SUM(rl.total_price) as refunded_total
+            FROM return_lines rl
+            JOIN returns r ON r.id = rl.return_id
+            WHERE r.original_order_id = ?
+            GROUP BY rl.order_line_id
+        `).all(orderId) as Array<{ order_line_id: number; refunded_total: number }>;
+        const map = new Map<number, number>();
+        for (const row of rows) {
+            map.set(row.order_line_id, this.toMinorUnits(Number(row.refunded_total || 0), scale));
+        }
+        return map;
+    }
+
+    getRefundableBalance(orderId: string): {
+        scale: number;
+        eligible: number;
+        discount: number;
+        netTotal: number;
+        refundedTotal: number;
+        balanceTotal: number;
+        lines: Array<{ orderLineId: number; quantity: number; gross: number; discountShare: number; net: number; refunded: number; refundedQuantity: number; balance: number }>;
+    } {
+        const allocation = this.allocateOrderDiscount(orderId);
+        const refundedMinor = this.refundedMinorByLine(orderId, allocation.scale);
+        const refundedQty = this.db.prepare(`
+            SELECT rl.order_line_id, SUM(rl.quantity) as refunded_quantity
+            FROM return_lines rl
+            JOIN returns r ON r.id = rl.return_id
+            WHERE r.original_order_id = ?
+            GROUP BY rl.order_line_id
+        `).all(orderId) as Array<{ order_line_id: number; refunded_quantity: number }>;
+        const qtyMap = new Map<number, number>();
+        for (const row of refundedQty) qtyMap.set(row.order_line_id, Number(row.refunded_quantity || 0));
+        const fromMinor = (minor: number) => this.fromMinorUnits(minor, allocation.scale);
+        const lines = allocation.lines.map(line => {
+            const refunded = Math.max(0, refundedMinor.get(line.lineId) || 0);
+            const balance = Math.max(0, line.netMinor - refunded);
+            return {
+                orderLineId: line.lineId,
+                quantity: line.quantity,
+                gross: fromMinor(line.grossMinor),
+                discountShare: fromMinor(line.discountMinor),
+                net: fromMinor(line.netMinor),
+                refunded: fromMinor(Math.min(refunded, line.netMinor)),
+                refundedQuantity: qtyMap.get(line.lineId) || 0,
+                balance: fromMinor(balance)
+            };
+        });
+        const refundedTotal = lines.reduce((sum, line) => sum + this.toMinorUnits(line.refunded, allocation.scale), 0);
+        const balanceTotal = lines.reduce((sum, line) => sum + this.toMinorUnits(line.balance, allocation.scale), 0);
+        return {
+            scale: allocation.scale,
+            eligible: fromMinor(allocation.eligibleMinor),
+            discount: fromMinor(allocation.discountMinor),
+            netTotal: fromMinor(allocation.netTotalMinor),
+            refundedTotal: fromMinor(refundedTotal),
+            balanceTotal: fromMinor(balanceTotal),
+            lines
+        };
     }
 
     private prepareReturnLines(orderId: string, items: CreateReturnDTO['items']): PreparedReturn {
@@ -1461,6 +2195,7 @@ export class POSService {
                 ol.quantity,
                 ol.unit_price,
                 COALESCE(ol.cost_at_time, p.cost) as product_cost,
+                COALESCE(ol.cost_recognition_status, 'POSTED') as cost_recognition_status,
                 p.name as product_name,
                 CASE WHEN EXISTS (
                     SELECT 1 FROM recipes r WHERE r.product_id = ol.product_id
@@ -1481,7 +2216,15 @@ export class POSService {
         const returnedMap = new Map<number, number>();
         returnedQuantities.forEach(row => returnedMap.set(row.order_line_id, row.returned_quantity || 0));
 
-        let totalRefund = 0;
+        // Net allocation derived deterministically from the original invoice
+        // snapshot (never from current product prices). Per-unit refunds draw
+        // against the line balance, so split/partial returns can never exceed
+        // the line net no matter how the return is chunked.
+        const allocation = this.allocateOrderDiscount(orderId);
+        const allocationByLine = new Map(allocation.lines.map(line => [line.lineId, line]));
+        const refundedMinor = this.refundedMinorByLine(orderId, allocation.scale);
+
+        let totalRefundMinor = 0;
         let totalCogs = 0;
         const lineItems: PreparedReturnLine[] = [];
 
@@ -1497,9 +2240,19 @@ export class POSService {
                 throw new Error(`Invalid return quantity for ${line.product_name}`);
             }
 
-            const lineTotal = quantity * line.unit_price;
-            const lineCogs = line.has_recipe ? 0 : (line.product_cost || 0) * quantity;
-            totalRefund += lineTotal;
+            const alloc = allocationByLine.get(line.id);
+            const lineNetMinor = alloc ? alloc.netMinor : this.toMinorUnits(quantity * line.unit_price, allocation.scale);
+            const lineQty = alloc && alloc.quantity > 0 ? alloc.quantity : line.quantity;
+            const previouslyRefundedMinor = Math.max(0, refundedMinor.get(line.id) || 0);
+            const balanceMinor = Math.max(0, lineNetMinor - previouslyRefundedMinor);
+            // Ideal pro-rata share of the line net for the requested quantity,
+            // capped by the remaining balance so the last unit absorbs rounding.
+            const idealMinor = lineQty > 0 ? (lineNetMinor * quantity) / lineQty : 0;
+            const payableMinor = Math.max(0, Math.min(Math.round(idealMinor), balanceMinor));
+            const lineTotal = this.fromMinorUnits(payableMinor, allocation.scale);
+            const inventoryRecognized = line.cost_recognition_status === 'POSTED';
+            const lineCogs = inventoryRecognized && !line.has_recipe ? (line.product_cost || 0) * quantity : 0;
+            totalRefundMinor += payableMinor;
             totalCogs += lineCogs;
             lineItems.push({
                 lineId: line.id,
@@ -1507,8 +2260,9 @@ export class POSService {
                 quantity,
                 unitPrice: line.unit_price,
                 totalPrice: lineTotal,
-                productCost: line.has_recipe ? 0 : (line.product_cost || 0),
-                productName: line.product_name
+                productCost: inventoryRecognized && !line.has_recipe ? (line.product_cost || 0) : 0,
+                productName: line.product_name,
+                inventoryRecognized
             });
         }
 
@@ -1516,7 +2270,39 @@ export class POSService {
             throw new Error('Return must include at least one valid line');
         }
 
+        const totalRefund = this.fromMinorUnits(totalRefundMinor, allocation.scale);
         return { orderLines, lineItems, totalRefund, totalCogs };
+    }
+
+    private resolveRefundAllocations(orderId: string, totalRefund: number, fallbackMethod: PaymentMethod): RefundAllocation[] {
+        const paid = this.db.prepare(`
+            SELECT method, SUM(amount) AS amount
+            FROM payments
+            WHERE order_id = ? AND type = 'PAYMENT' AND status = 'COMPLETED'
+            GROUP BY method
+            ORDER BY MIN(created_at), method
+        `).all(orderId) as Array<{ method: PaymentMethod; amount: number }>;
+        const refunded = this.db.prepare(`
+            SELECT method, SUM(amount) AS amount
+            FROM payments
+            WHERE order_id = ? AND type = 'REFUND' AND status = 'REFUNDED'
+            GROUP BY method
+        `).all(orderId) as Array<{ method: PaymentMethod; amount: number }>;
+        const refundedByMethod = new Map(refunded.map(row => [row.method, Number(row.amount || 0)]));
+        const sources = paid.length ? paid : [{ method: fallbackMethod, amount: totalRefund }];
+        let remaining = totalRefund;
+        const allocations: RefundAllocation[] = [];
+        for (const source of sources) {
+            const available = Math.max(0, Number(source.amount || 0) - Number(refundedByMethod.get(source.method) || 0));
+            const amount = Math.min(remaining, available);
+            if (amount > 0.000001) allocations.push({ method: source.method, amount });
+            remaining -= amount;
+            if (remaining <= 0.000001) break;
+        }
+        if (remaining > 0.001) {
+            throw new Error('قيمة المرتجع تتجاوز الرصيد المتاح من دفعات الطلب الأصلي.');
+        }
+        return allocations;
     }
 
     async createReturn(data: CreateReturnDTO, userId: number) {
@@ -1538,12 +2324,17 @@ export class POSService {
         }
 
         const previewReturn = this.prepareReturnLines(order.id, data.items);
+        const previewAllocations = this.resolveRefundAllocations(
+            order.id,
+            previewReturn.totalRefund,
+            (order.payment_method || 'CASH') as PaymentMethod
+        );
         const { approvedBy } = await this.policyService.validateReturn({
             originalOrderId: data.orderId,
             returnTotal: previewReturn.totalRefund,
             reason: data.reason,
             sessionId: data.sessionId,
-            isCashRefund: true,
+            isCashRefund: previewAllocations.some(allocation => allocation.method === 'CASH'),
             managerUsername: data.managerUsername,
             managerPassword: data.managerPassword,
             userId
@@ -1552,10 +2343,21 @@ export class POSService {
         const txn = this.db.transaction(() => {
             const preparedReturn = this.prepareReturnLines(order.id, data.items);
             const returnId = randomUUID();
+            const refundAllocations = this.resolveRefundAllocations(
+                order.id,
+                preparedReturn.totalRefund,
+                (order.payment_method || 'CASH') as PaymentMethod
+            );
+            const currency = this.currencyService.resolve(order.currency_code, order.exchange_rate);
 
             const insertReturn = this.db.prepare(`
-                INSERT INTO returns (id, original_order_id, reason, total_refund, created_by)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO returns (
+                    id, original_order_id, reason, total_refund, created_by,
+                    refund_method, document_status, document_type_code,
+                    currency_code, base_currency_code, exchange_rate,
+                    total_before_discount, base_total_amount
+                )
+                VALUES (?, ?, ?, ?, ?, ?, 'POSTED', 'SALES_RETURN', ?, ?, ?, ?, ?)
             `);
 
             const insertReturnLine = this.db.prepare(`
@@ -1563,20 +2365,36 @@ export class POSService {
                 VALUES (?, ?, ?, ?, ?)
             `);
 
-            const inventorySettings = this.settingsService.getSettings('inventory') || {};
-            const autoDeduct = inventorySettings.autoDeductStockOnSale !== false;
-
-            insertReturn.run(returnId, order.id, data.reason, preparedReturn.totalRefund, userId);
-            if (data.sessionId) {
-                this.db.prepare(`
-                    INSERT INTO payments (id, order_id, session_id, type, method, amount, status, notes, created_by)
-                    VALUES (?, ?, ?, 'REFUND', 'CASH', ?, 'REFUNDED', ?, ?)
-                `).run(randomUUID(), order.id, data.sessionId, preparedReturn.totalRefund, data.reason, userId);
+            insertReturn.run(
+                returnId,
+                order.id,
+                data.reason,
+                preparedReturn.totalRefund,
+                userId,
+                refundAllocations.length === 1 ? refundAllocations[0].method : 'MIXED',
+                currency.currencyCode,
+                currency.baseCurrencyCode,
+                currency.exchangeRate,
+                preparedReturn.totalRefund,
+                preparedReturn.totalRefund * currency.exchangeRate
+            );
+            const insertRefund = this.db.prepare(`
+                INSERT INTO payments (
+                    id, order_id, session_id, type, method, amount, status, notes, created_by,
+                    currency_code, exchange_rate, base_currency_code, total_before_discount, base_total_amount
+                ) VALUES (?, ?, ?, 'REFUND', ?, ?, 'REFUNDED', ?, ?, ?, ?, ?, ?, ?)
+            `);
+            for (const allocation of refundAllocations) {
+                insertRefund.run(
+                    randomUUID(), order.id, data.sessionId || order.session_id, allocation.method, allocation.amount,
+                    data.reason, userId, currency.currencyCode, currency.exchangeRate,
+                    currency.baseCurrencyCode, allocation.amount, allocation.amount * currency.exchangeRate
+                );
             }
 
             for (const line of preparedReturn.lineItems) {
                 insertReturnLine.run(returnId, line.lineId, line.quantity, line.unitPrice, line.totalPrice);
-                if (autoDeduct) {
+                if (line.inventoryRecognized) {
                     this.inventoryService.processReturn(
                         line.productId,
                         line.quantity,
@@ -1589,9 +2407,31 @@ export class POSService {
             }
 
             const accounts = this.getAccountIds();
+            const customerReceivable = refundAllocations.some(allocation => allocation.method === 'CREDIT')
+                ? this.db.prepare('SELECT receivable_account_id FROM customers WHERE id = ?').get(order.customer_id) as { receivable_account_id?: number | null } | undefined
+                : undefined;
+            if (refundAllocations.some(allocation => allocation.method === 'CREDIT') && !customerReceivable?.receivable_account_id) {
+                throw new Error('تعذر تحديد حساب ذمم العميل لإرجاع البيع الآجل.');
+            }
+            const tenderLines = refundAllocations.map(allocation => ({
+                account_id: allocation.method === 'CASH'
+                    ? accounts.cashId!
+                    : allocation.method === 'CREDIT'
+                        ? customerReceivable!.receivable_account_id!
+                        : accounts.bankId!,
+                debit: 0,
+                credit: allocation.amount,
+                description: allocation.method === 'CASH'
+                    ? 'Cash refund'
+                    : allocation.method === 'CARD'
+                        ? 'Card refund'
+                        : allocation.method === 'TRANSFER'
+                            ? 'Transfer refund'
+                            : 'Customer receivable reduction'
+            }));
             const returnLines = [
                 { account_id: accounts.salesId!, debit: preparedReturn.totalRefund, credit: 0, description: 'Return revenue reversal' },
-                { account_id: accounts.cashId!, debit: 0, credit: preparedReturn.totalRefund, description: 'Cash refund' },
+                ...tenderLines,
                 ...(preparedReturn.totalCogs > 0 ? [
                     { account_id: accounts.inventoryId!, debit: preparedReturn.totalCogs, credit: 0, description: 'Inventory restored' },
                     { account_id: accounts.cogsId!, debit: 0, credit: preparedReturn.totalCogs, description: 'COGS reversal' }
@@ -1626,15 +2466,485 @@ export class POSService {
                 this.db.prepare('UPDATE orders SET status = ? WHERE id = ?').run('RETURNED', order.id);
             }
 
-            return { returnId, totalRefund: preparedReturn.totalRefund };
+            return {
+                returnId,
+                totalRefund: preparedReturn.totalRefund,
+                refundMethods: refundAllocations,
+                lineItems: preparedReturn.lineItems
+            };
         });
 
-        return txn();
+        const committed = txn();
+        // The sale/return is already committed: a printing problem never undoes it.
+        let printJobs: Array<{ id: string; type: string }> = [];
+        let printErrors: Array<{ type: 'RETURN'; message: string }> = [];
+        try {
+            const returnSession = this.db.prepare('SELECT branch_id, station_id FROM pos_sessions WHERE id = ?')
+                .get(data.sessionId || order.session_id) as { branch_id?: number | null; station_id?: string | null } | undefined;
+            printJobs = this.queueReturnSlip({
+                returnId: committed.returnId,
+                order,
+                reason: data.reason,
+                lines: committed.lineItems,
+                totalRefund: committed.totalRefund,
+                refundMethods: committed.refundMethods as Array<{ method: string; amount: number }>,
+                userId,
+                branchId: returnSession?.branch_id ?? order.branch_id ?? null,
+                workstationKey: returnSession?.station_id || undefined
+            });
+        } catch (error: any) {
+            printErrors = [{ type: 'RETURN', message: String(error?.message || error) }];
+            this.warnOnUnexpectedPrintError('Failed to queue return slip', error);
+        }
+
+        return {
+            returnId: committed.returnId,
+            totalRefund: committed.totalRefund,
+            refundMethods: committed.refundMethods,
+            printJobs,
+            printErrors
+        };
+    }
+
+    // Prints a "إيصال مرتجع" paper on the receipt printer(s) right after a return is posted.
+    private queueReturnSlip(input: {
+        returnId: string;
+        order: any;
+        reason: string;
+        lines: PreparedReturnLine[];
+        totalRefund: number;
+        refundMethods: Array<{ method: string; amount: number }>;
+        userId: number;
+        branchId: number | null;
+        workstationKey?: string;
+    }): Array<{ id: string; type: string }> {
+        const printingSettings = this.safePrintingSettings();
+        const currency = String(input.order.currency_code || printingSettings.currencyCode || 'SYP');
+        const escapeHtml = (value: unknown) => String(value ?? '')
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        const money = (value: unknown) => {
+            const num = Number(value || 0);
+            return Number.isInteger(num)
+                ? num.toLocaleString('en-US', { maximumFractionDigits: 0 })
+                : num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        };
+        const methodLabels: Record<string, string> = {
+            CASH: 'نقدي', CARD: 'بطاقة', TRANSFER: 'تحويل مصرفي', BANK: 'تحويل مصرفي', CREDIT: 'تخفيض الذمة'
+        };
+        const cashier = (this.db.prepare('SELECT username FROM users WHERE id = ?').get(input.userId) as any)?.username || '';
+        const now = toLocalDateTimeParts(new Date());
+        const center = (text: unknown, style = '') => String(text ?? '').trim()
+            ? `<div style="text-align:center; overflow-wrap:anywhere; unicode-bidi:plaintext;${style}">${escapeHtml(text)}</div>`
+            : '';
+        const row = (label: string, value: unknown, ltr = false, bold = false) => String(value ?? '').trim()
+            ? `<div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:0.5mm 1.5mm;${bold ? ' font-weight:900; font-size:11pt;' : ''}"><span>${escapeHtml(label)}</span><bdi${ltr ? ' dir="ltr"' : ''} style="font-weight:700; overflow-wrap:anywhere; unicode-bidi:${ltr ? 'isolate' : 'plaintext'};">${escapeHtml(value)}</bdi></div>`
+            : '';
+        const lineHtml = input.lines.map(line => (
+            `<article style="box-sizing:border-box; width:100%; border:0.25mm solid #000; padding:1mm; margin:0 0 1mm;">`
+            + `<div style="font-weight:800; overflow-wrap:anywhere; unicode-bidi:plaintext;">${escapeHtml(line.productName)}</div>`
+            + `<div dir="ltr" style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:0.5mm 2mm; margin-top:0.6mm;">`
+            + `<span>${escapeHtml(Number(line.quantity).toLocaleString('en-US', { maximumFractionDigits: 3 }))} × ${escapeHtml(money(line.unitPrice))}</span>`
+            + `<strong>${escapeHtml(money(line.totalPrice))} ${escapeHtml(currency)}</strong></div></article>`
+        )).join('');
+        const methods = input.refundMethods
+            .map(allocation => `${methodLabels[String(allocation.method).toUpperCase()] || allocation.method}: ${money(allocation.amount)} ${currency}`)
+            .join(' / ');
+        const divider = (kind: 'dashed' | 'solid') => `<div style="border-top:${kind === 'dashed' ? '0.25mm dashed' : '0.45mm solid'} #000; margin:1.5mm 0;"></div>`;
+        const content = [
+            '<section dir="rtl" style="box-sizing:border-box; width:100%; max-width:72mm; margin:0 auto; color:#000; background:#fff; font-family:Tahoma,Arial,sans-serif; font-size:9.5pt; line-height:1.35;">',
+            center(printingSettings.businessName || 'DMS Restaurant', 'font-size:14pt; font-weight:900;'),
+            center(printingSettings.receiptHeader, 'font-size:9pt;'),
+            center(printingSettings.receiptAddress, 'font-size:8.5pt;'),
+            printingSettings.receiptPhone ? center(`هاتف: ${printingSettings.receiptPhone}`, 'font-size:8.5pt;') : '',
+            divider('solid'),
+            '<div style="text-align:center; font-size:13pt; font-weight:900; border:0.4mm solid #000; padding:1mm 0; margin-bottom:1.2mm;">إيصال مرتجع</div>',
+            row('رقم الطلب الأصلي:', input.order.order_number, true),
+            row('التاريخ:', now.date, true),
+            row('الوقت:', now.time, true),
+            row('الكاشير:', cashier),
+            row('سبب الإرجاع:', input.reason),
+            divider('dashed'),
+            lineHtml,
+            divider('dashed'),
+            row('إجمالي المرتجع:', `${money(input.totalRefund)} ${currency}`, true, true),
+            row('طريقة الإرجاع:', methods),
+            divider('solid'),
+            center('تم تسجيل الإرجاع', 'font-size:9pt;'),
+            '</section>'
+        ].filter(Boolean).join('');
+
+        const payload = {
+            document_title: 'إيصال مرتجع',
+            return_id: input.returnId,
+            original_order_number: String(input.order.order_number || ''),
+            total_refund: input.totalRefund
+        };
+        let printerIds = this.resolveConfiguredReceiptPrinters(input.branchId, input.workstationKey);
+        if (printerIds.length === 0) {
+            printerIds = [this.printingService.resolveDestination({
+                type: 'RECEIPT',
+                branchId: input.branchId,
+                workstationKey: input.workstationKey
+            }).printerId];
+        }
+        return printerIds.map(printerId => {
+            const job = this.printingService.enqueueDirectJob({ printerId, type: 'RECEIPT', payload, content });
+            return { id: job.id, type: 'RECEIPT' };
+        });
+    }
+
+    // ---- Dine-in open-check lifecycle (TABLE_SERVICE) ----
+    // An open check is a DINE_IN order with status OPEN_CHECK + payment UNPAID,
+    // bound to exactly one OPEN table session. It posts no payment row and no
+    // receipt journal until settleTableCheck collects it in full, once.
+    getOpenCheckByTable(tableId: number) {
+        const session = this.db.prepare(
+            "SELECT * FROM table_sessions WHERE table_id = ? AND status = 'OPEN'"
+        ).get(tableId) as any;
+        if (!session) return { session: null, order: null, balance: 0 };
+        const order = session.order_id
+            ? this.db.prepare('SELECT * FROM orders WHERE id = ?').get(session.order_id) as any
+            : null;
+        if (!order) return { session, order: null, bills: [], balance: 0 };
+
+        const bills = this.db.prepare(`
+            WITH RECURSIVE order_family(id) AS (
+                SELECT id FROM orders WHERE id = ?
+                UNION ALL
+                SELECT child.id
+                FROM orders child
+                JOIN order_family parent ON child.split_from_order_id = parent.id
+            )
+            SELECT id, order_number, status, payment_status, total_before_discount,
+                   discount_amount, service_charge, tips_amount, total_amount, created_at
+            FROM orders
+            WHERE id IN (SELECT id FROM order_family)
+            ORDER BY created_at, id
+        `).all(order.id) as any[];
+        const openBills = bills.filter(bill => bill.status === 'OPEN_CHECK' && bill.payment_status === 'UNPAID');
+        const primaryOpenBill = openBills.find(bill => bill.id === order.id) || openBills[0] || null;
+        const balance = this.roundOperationalMoney(openBills.reduce(
+            (sum, bill) => sum + Number(bill.total_amount || 0),
+            0
+        ));
+        return {
+            session,
+            order: primaryOpenBill,
+            bills,
+            balance
+        };
+    }
+
+    private requireOpenCheck(orderId: string) {
+        const order = this.db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as any;
+        if (!order) throw new Error('الطلب غير موجود.');
+        if (order.order_type !== 'DINE_IN' || order.status !== 'OPEN_CHECK' || order.payment_status !== 'UNPAID') {
+            throw new Error('هذه العملية مخصصة لحساب صالة مفتوح غير مدفوع.');
+        }
+        const session = this.getOpenTableSessionForOrder(orderId);
+        if (!session) throw new Error('الحساب غير مرتبط بجلسة طاولة مفتوحة.');
+        return { order, tableSession: session };
+    }
+
+    private assertUserOrderBranch(userId: number, orderId: string) {
+        const access = this.db.prepare(`
+            SELECT u.role_id, u.branch_id AS user_branch_id, o.branch_id AS order_branch_id
+            FROM users u
+            JOIN orders o ON o.id = ?
+            WHERE u.id = ? AND u.is_active = 1
+        `).get(orderId, userId) as any;
+        if (!access) throw new Error('الطلب غير موجود أو المستخدم غير صالح.');
+        if (access.role_id !== 'admin' && Number(access.user_branch_id || 0) !== Number(access.order_branch_id || 0)) {
+            throw new Error('لا تملك صلاحية الوصول إلى طلب من فرع آخر.');
+        }
+    }
+
+    addItemsToCheck(
+        orderId: string,
+        items: Array<{ productId: number; quantity: number; note?: string; addons?: Array<{ addonId: number; quantity: number }> }>,
+        userId: number,
+        opts: { clientOperationUuid?: string } = {}
+    ) {
+        this.assertUserOrderBranch(userId, orderId);
+        if (!items || items.length === 0) {
+            throw new Error('يجب إضافة صنف واحد على الأقل إلى الحساب.');
+        }
+        const operationUuid = opts.clientOperationUuid ? String(opts.clientOperationUuid) : null;
+
+        const txn = this.db.transaction(() => {
+            const { order, tableSession } = this.requireOpenCheck(orderId);
+            const branchId = Number(order.branch_id);
+            if (!Number.isInteger(branchId) || branchId <= 0) {
+                throw new Error('فرع الطلب غير صحيح.');
+            }
+
+            // Idempotent replay: same operation UUID returns existing lines
+            // without duplicating items, stock moves, or KDS tickets.
+            if (operationUuid) {
+                const replayed = this.db.prepare(
+                    'SELECT id FROM order_lines WHERE order_id = ? AND client_operation_uuid = ? ORDER BY id'
+                ).all(orderId, operationUuid) as Array<{ id: number }>;
+                if (replayed.length > 0) {
+                    return {
+                        orderId, orderNumber: order.order_number,
+                        addedLineIds: replayed.map(row => row.id),
+                        replayed: true,
+                        totalAmount: Number(order.total_amount || 0),
+                        tableSessionId: tableSession.id
+                    };
+                }
+            }
+
+            const inventorySettings = this.settingsService.getSettings('inventory') || {};
+            const allowNegative = inventorySettings.allowNegativeStock === true;
+            const productStmt = this.db.prepare('SELECT id, price, cost, type FROM products WHERE id = ?');
+            const addonForProductStmt = this.db.prepare(`
+                SELECT a.id, a.name, a.price
+                FROM pos_addons a
+                JOIN pos_addon_products pap ON pap.addon_id = a.id
+                WHERE a.id = ? AND pap.product_id = ? AND a.is_active = 1
+            `);
+            const insertLine = this.db.prepare(`
+                INSERT INTO order_lines (
+                    order_id, product_id, quantity, unit_price, cost_at_time,
+                    total_price, notes, client_operation_uuid, cost_recognition_status
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `);
+            const insertLineAddon = this.db.prepare(`
+                INSERT INTO order_line_addons (order_line_id, addon_id, addon_name, quantity, unit_price, total_price)
+                VALUES (?, ?, ?, ?, ?, ?)
+            `);
+
+            const addedLineIds: number[] = [];
+            let addedSubtotal = 0;
+            for (const item of items) {
+                const quantity = Number(item.quantity);
+                if (!Number.isFinite(quantity) || quantity <= 0) {
+                    throw new Error('كمية الصنف يجب أن تكون أكبر من صفر.');
+                }
+                const product = productStmt.get(item.productId) as { id: number; price: number; cost: number; type: string } | undefined;
+                if (!product) throw new Error(`الصنف رقم ${item.productId} غير موجود.`);
+                if (String(product.type).toUpperCase() === 'RAW_MATERIAL') {
+                    throw new Error(`لا يمكن بيع المادة الخام رقم ${item.productId} من نقطة البيع.`);
+                }
+                const seenAddonIds = new Set<number>();
+                const selectedAddons = (item.addons || []).map(selection => {
+                    const addonId = Number(selection.addonId);
+                    const addonQuantity = Number(selection.quantity || 1);
+                    if (seenAddonIds.has(addonId)) throw new Error('لا يمكن تكرار الإضافة نفسها على الصنف أكثر من مرة.');
+                    seenAddonIds.add(addonId);
+                    if (!Number.isFinite(addonQuantity) || addonQuantity <= 0) {
+                        throw new Error('كمية الإضافة يجب أن تكون أكبر من صفر.');
+                    }
+                    const addon = addonForProductStmt.get(addonId, item.productId) as { id: number; name: string; price: number } | undefined;
+                    if (!addon) throw new Error('إحدى الإضافات غير فعالة أو غير مرتبطة بهذا المنتج.');
+                    return { id: Number(addon.id), name: addon.name, quantity: addonQuantity, unitPrice: Number(addon.price || 0) };
+                });
+                const addonsPerUnit = selectedAddons.reduce((sum, addon) => sum + addon.unitPrice * addon.quantity, 0);
+                const unitPrice = Number(product.price || 0) + addonsPerUnit;
+                const lineTotal = unitPrice * quantity;
+                let lineUnitCost = product.cost || 0;
+                if (inventorySettings.autoDeductStockOnSale !== false) {
+                    const stockResult = this.inventoryService.processSale(
+                        item.productId, quantity, orderId, branchId, userId, allowNegative
+                    );
+                    lineUnitCost = stockResult.unitCost;
+                }
+                const inserted = insertLine.run(
+                    orderId, item.productId, quantity, unitPrice, lineUnitCost, lineTotal,
+                    item.note || null, operationUuid,
+                    inventorySettings.autoDeductStockOnSale !== false ? 'POSTED' : 'DEFERRED'
+                );
+                const orderLineId = Number(inserted.lastInsertRowid);
+                addedLineIds.push(orderLineId);
+                for (const addon of selectedAddons) {
+                    insertLineAddon.run(
+                        orderLineId, addon.id, addon.name, addon.quantity,
+                        addon.unitPrice, addon.unitPrice * addon.quantity * quantity
+                    );
+                }
+                addedSubtotal += lineTotal;
+            }
+
+            // Recompute the check total with the SAME discount rule as the sale:
+            // a FIXED discount stays fixed, a PERCENTAGE discount is re-derived
+            // from its original ratio over the new subtotal (both stored).
+            const stored = this.db.prepare(
+                'SELECT discount_amount, discount_type, service_charge, tips_amount FROM orders WHERE id = ?'
+            ).get(orderId) as any;
+            const newSubtotal = this.getOrderSubtotal(orderId);
+            let newDiscount = Number(stored.discount_amount || 0);
+            if (String(stored.discount_type || '').toUpperCase() === 'PERCENTAGE') {
+                const before = this.getOrderSubtotal(orderId) - addedSubtotal;
+                const percent = before > 0 ? Number(stored.discount_amount || 0) / before : 0;
+                newDiscount = newSubtotal * percent;
+            }
+            newDiscount = Math.min(newDiscount, newSubtotal);
+            const newTotal = newSubtotal - newDiscount + Number(stored.service_charge || 0) + Number(stored.tips_amount || 0);
+            this.db.prepare(
+                'UPDATE orders SET total_before_discount = ?, discount_amount = ?, total_amount = ? WHERE id = ?'
+            ).run(newSubtotal, newDiscount, newTotal, orderId);
+
+            // KDS delta: tickets for the NEW lines only (existing tickets stay).
+            this.kdsService.createTicketsForOrder(orderId, addedLineIds);
+
+            this.recordTableSessionEvent({
+                tableSessionId: tableSession.id,
+                eventType: 'OPEN',
+                newTableId: tableSession.table_id,
+                orderId,
+                userId,
+                notes: `إضافة ${addedLineIds.length} سطر للحساب`
+            });
+            return {
+                orderId, orderNumber: order.order_number,
+                addedLineIds, replayed: false,
+                addedSubtotal, totalAmount: newTotal,
+                tableSessionId: tableSession.id
+            };
+        });
+
+        const result = txn();
+        RealtimeService.emit('order.updated', { orderId: result.orderId });
+        return result;
+    }
+
+    settleTableCheck(input: {
+        orderId?: string; tableSessionId?: string;
+        paymentMethod: 'CASH' | 'CARD' | 'TRANSFER' | 'CREDIT';
+        amount?: number; sessionId?: string; customerId?: number; notes?: string | null;
+    }, userId: number) {
+        const method = input.paymentMethod;
+        if (!['CASH', 'CARD', 'TRANSFER', 'CREDIT'].includes(method)) {
+            throw new Error('وسيلة الدفع غير مدعومة.');
+        }
+        const orderRow = input.orderId
+            ? this.db.prepare('SELECT * FROM orders WHERE id = ?').get(input.orderId) as any
+            : input.tableSessionId
+                ? this.db.prepare('SELECT o.* FROM orders o JOIN table_sessions s ON s.order_id = o.id WHERE s.id = ?').get(input.tableSessionId) as any
+                : null;
+        if (!orderRow) throw new Error('الحساب غير موجود.');
+        this.assertUserOrderBranch(userId, orderRow.id);
+        if (orderRow.order_type !== 'DINE_IN' || orderRow.status !== 'OPEN_CHECK' || orderRow.payment_status !== 'UNPAID') {
+            throw new Error('لا يوجد حساب صالة مفتوح قابل للتحصيل.');
+        }
+        const session = this.getOpenTableSessionForOrder(orderRow.id);
+        if (!session) throw new Error('الحساب غير مرتبط بجلسة طاولة مفتوحة.');
+
+        // Single-tender full settlement only: no sham split support.
+        const total = this.recalculateOrderTotal(orderRow.id);
+        const amount = input.amount === undefined ? total : Number(input.amount);
+        if (!Number.isFinite(amount) || Math.abs(amount - total) > 0.01) {
+            throw new Error(`التحصيل يجب أن يغطي كامل الحساب (${total}). لا يدعم النظام التقسيط الجزئي هنا.`);
+        }
+
+        let customerAccountId: number | null = null;
+        const customerId = input.customerId || orderRow.customer_id;
+        if (method === 'CREDIT') {
+            if (!customerId) throw new Error('اختيار العميل مطلوب عند البيع على الحساب.');
+            const customer = this.db.prepare('SELECT receivable_account_id FROM customers WHERE id = ?').get(customerId) as any;
+            if (!customer?.receivable_account_id) throw new Error('العميل المحدد غير مرتبط بحساب ذمم محاسبي.');
+            customerAccountId = customer.receivable_account_id;
+        }
+
+        const txn = this.db.transaction(() => {
+            const currency = this.currencyService.getConfiguration();
+            const accounts = this.getAccountIds();
+            const paymentAccountId = method === 'CREDIT'
+                ? customerAccountId!
+                : (method === 'CASH' ? accounts.cashId! : accounts.bankId!);
+            const stored = this.db.prepare(
+                'SELECT discount_amount, service_charge, tips_amount FROM orders WHERE id = ?'
+            ).get(orderRow.id) as any;
+            const subtotal = this.getOrderSubtotal(orderRow.id);
+            const totalCogs = Number((this.db.prepare(
+                "SELECT SUM(cost_at_time * quantity) as total FROM order_lines WHERE order_id = ? AND COALESCE(cost_recognition_status, 'POSTED') = 'POSTED'"
+            ).get(orderRow.id) as any)?.total || 0);
+            const paymentId = randomUUID();
+            this.db.prepare(`
+                INSERT INTO payments (
+                    id, order_id, session_id, type, method, amount, status, notes, created_by,
+                    currency_code, exchange_rate, base_currency_code, base_total_amount, total_before_discount
+                )
+                VALUES (?, ?, ?, 'PAYMENT', ?, ?, 'COMPLETED', ?, ?, ?, 1, ?, ?, ?)
+            `).run(
+                paymentId, orderRow.id, input.sessionId || orderRow.session_id, method, total,
+                input.notes || null, userId, currency.currencyCode, currency.baseCurrencyCode, total, subtotal
+            );
+
+            const entry = this.accountingService.createJournalEntry({
+                date: new Date().toISOString(),
+                description: `POS Table Settle ${orderRow.order_number}`,
+                source_type: 'POS_SALES',
+                source_id: orderRow.id,
+                branch_id: orderRow.branch_id ?? null,
+                lines: this.buildPosSaleJournalLines(accounts, {
+                    paymentAccountId,
+                    paymentDescription: method === 'CASH' ? 'Table check cash settlement'
+                        : method === 'CREDIT' ? 'Table check on account'
+                        : 'Table check settlement',
+                    finalAmount: total,
+                    discountAmount: Number(stored.discount_amount || 0),
+                    subtotal,
+                    taxAmount: Number(stored.tax_amount || 0),
+                    serviceCharge: Number(stored.service_charge || 0),
+                    tipsAmount: Number(stored.tips_amount || 0),
+                    totalCogs
+                })
+            });
+            if (accounts.postingPolicy === 'IMMEDIATE') {
+                this.accountingService.postEntry(entry.id!);
+            }
+            this.db.prepare(`
+                UPDATE orders
+                SET status = 'COMPLETED', payment_status = 'PAID', payment_method = ?,
+                    journal_entry_id = ?, collected_at = datetime('now'), collected_by = ?
+                WHERE id = ? AND status = 'OPEN_CHECK' AND payment_status = 'UNPAID'
+            `).run(method, entry.id, userId, orderRow.id);
+            this.syncPosOrderDocument({
+                orderId: orderRow.id,
+                orderNumber: orderRow.order_number,
+                branchId: Number(orderRow.branch_id),
+                status: accounts.postingPolicy === 'IMMEDIATE' ? 'POSTED' : 'DRAFT',
+                totalBeforeDiscount: subtotal,
+                discountAmount: Number(stored.discount_amount || 0),
+                totalAmount: total,
+                journalEntryId: entry.id ?? null,
+                postedBy: accounts.postingPolicy === 'IMMEDIATE' ? userId : null,
+                createdBy: userId
+            });
+            if (customerId) {
+                this.db.prepare('UPDATE orders SET customer_id = ? WHERE id = ?').run(customerId, orderRow.id);
+            }
+            if (this.autoFreeTableAfterPaymentEnabled()) {
+                this.releaseManagedTableForOrder(orderRow.id, userId, 'تحرير تلقائي للطاولة بعد تحصيل الحساب');
+            }
+            this.policyService.writeAuditLog({
+                userId,
+                action: 'POS.TABLE_SETTLE',
+                entityType: 'ORDER',
+                entityId: orderRow.id,
+                newValue: { totalAmount: total, paymentMethod: method }
+            });
+            return { orderId: orderRow.id, orderNumber: orderRow.order_number, totalAmount: total, paymentId, paymentMethod: method };
+        });
+
+        const result = txn();
+        RealtimeService.emit('order.updated', { orderId: result.orderId });
+        return result;
     }
 
     getProducts(search: string = '', page: number = 1, pageSize: number = 20, categoryId?: number) {
         const offset = (page - 1) * pageSize;
-        const clauses: string[] = ['p.is_active = 1'];
+        const clauses: string[] = [
+            "p.is_active = 1",
+            "p.type <> 'RAW_MATERIAL'",
+            `(p.category_id IS NULL OR EXISTS (
+                SELECT 1 FROM categories pc
+                WHERE pc.id = p.category_id AND pc.is_active = 1
+            ))`
+        ];
         const params: any[] = [];
         const stockJoin = `
             LEFT JOIN (
@@ -1645,10 +2955,13 @@ export class POSService {
         `;
         const selectPOSProductColumns = `
             SELECT p.id, p.name, p.sku, p.type, p.description, p.price,
-                   p.category_id, p.is_active, p.min_stock_level,
+                   p.category_id, p.is_active, p.min_stock_level, p.pos_sort_order,
                    p.image_url, p.thumbnail_url,
                    c.name as category_name,
-                   COALESCE(stock.stock_quantity, p.stock_quantity, 0) as stock_quantity
+                   COALESCE(stock.stock_quantity, p.stock_quantity, 0) as stock_quantity,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM recipes r WHERE r.product_id = p.id
+                   ) THEN 1 ELSE 0 END as has_recipe
             FROM products p
         `;
 
@@ -1681,7 +2994,7 @@ export class POSService {
                 LEFT JOIN categories c ON c.id = p.category_id
                 ${stockJoin}
                 WHERE ${clauses.join(' AND ')}
-                ORDER BY p.name
+                ORDER BY p.pos_sort_order, p.name COLLATE NOCASE, p.id
                 LIMIT ? OFFSET ?
             `).all(...params, pageSize, offset) as any[];
 
@@ -1700,31 +3013,121 @@ export class POSService {
             LEFT JOIN categories c ON c.id = p.category_id
             ${stockJoin}
             ${whereClause}
-            ORDER BY p.name
+            ORDER BY p.pos_sort_order, p.name COLLATE NOCASE, p.id
             LIMIT ? OFFSET ?
         `).all(...params, pageSize, offset) as any[];
         return { items: items.map(row => this.toPOSProductDTO(row)), total: countRow.count || 0, page, pageSize };
     }
 
-    private buildOrderPrintPayload(orderId: string) {
+    getCategories() {
+        return this.db.prepare(`
+            SELECT c.*
+            FROM categories c
+            WHERE c.is_active = 1
+              AND EXISTS (
+                  SELECT 1
+                  FROM products p
+                  WHERE p.category_id = c.id
+                    AND p.is_active = 1
+                    AND p.type <> 'RAW_MATERIAL'
+              )
+            ORDER BY c.name COLLATE NOCASE, c.id
+        `).all();
+    }
+
+    reorderProduct(productId: number, targetProductId: number, userId?: number) {
+        if (!Number.isInteger(productId) || productId <= 0 || !Number.isInteger(targetProductId) || targetProductId <= 0) {
+            throw new Error('معرفات المنتجات غير صالحة.');
+        }
+
+        const rows = this.db.prepare(`
+            SELECT id
+            FROM products
+            WHERE is_active = 1
+              AND type <> 'RAW_MATERIAL'
+            ORDER BY pos_sort_order, name COLLATE NOCASE, id
+        `).all() as Array<{ id: number }>;
+        const orderedIds = rows.map(row => Number(row.id));
+        const sourceIndex = orderedIds.indexOf(productId);
+        const originalTargetIndex = orderedIds.indexOf(targetProductId);
+        if (sourceIndex < 0 || originalTargetIndex < 0) {
+            throw new Error('المنتج المراد ترتيبه غير موجود أو غير فعال.');
+        }
+        if (productId === targetProductId) {
+            return { orderedIds };
+        }
+
+        orderedIds.splice(sourceIndex, 1);
+        const targetIndex = orderedIds.indexOf(targetProductId);
+        orderedIds.splice(targetIndex, 0, productId);
+
+        const update = this.db.prepare(`
+            UPDATE products
+            SET pos_sort_order = ?, updated_by = ?, updated_at = datetime('now')
+            WHERE id = ?
+        `);
+        this.db.transaction(() => {
+            orderedIds.forEach((id, index) => update.run((index + 1) * 10, userId ?? null, id));
+        })();
+
+        return { orderedIds };
+    }
+
+    private buildOrderPrintPayload(
+        orderId: string,
+        options: { onlyLineIds?: number[]; additionMark?: boolean } = {}
+    ) {
         const order = this.db.prepare(`
-            SELECT o.*, s.branch_id, b.name as branch_name, u.username as cashier_name
+            SELECT o.*, s.branch_id, b.name as branch_name, u.username as cashier_name,
+                   c.name as customer_name, c.phone as customer_phone, c.address as customer_address
             FROM orders o
             LEFT JOIN pos_sessions s ON s.id = o.session_id
             LEFT JOIN branches b ON b.id = s.branch_id
-            LEFT JOIN users u ON u.id = o.collected_by
+            LEFT JOIN users u ON u.id = COALESCE(o.collected_by, s.user_id)
+            LEFT JOIN customers c ON c.id = o.customer_id
             WHERE o.id = ?
         `).get(orderId) as any;
 
         if (!order) return null;
 
-        const lines = this.db.prepare(`
-            SELECT ol.quantity, ol.unit_price, ol.total_price as total, ol.notes as line_note, p.name as product_name, p.category_id
+        // Delta printing (table-check additions): restrict item lists to the new
+        // lines only, keep order-level totals intact, and mark the sections as an
+        // addition so the kitchen never mistakes them for a resend.
+        const onlyLineIds = Array.isArray(options.onlyLineIds) && options.onlyLineIds.length > 0
+            ? options.onlyLineIds.map(Number).filter(id => Number.isInteger(id) && id > 0)
+            : null;
+        const additionPrefix = options.additionMark ? 'إضافة جديدة: ' : '';
+        const rawLines = this.db.prepare(`
+            SELECT ol.id as order_line_id, ol.quantity, ol.unit_price, ol.total_price as total, ol.notes as line_note,
+                   p.name as product_name, p.category_id, c.name as category_name
             FROM order_lines ol
             JOIN products p ON p.id = ol.product_id
+            LEFT JOIN categories c ON c.id = p.category_id
             WHERE ol.order_id = ?
             ORDER BY ol.id
         `).all(orderId) as any[];
+        const lines = onlyLineIds
+            ? rawLines
+                .filter(line => onlyLineIds.includes(Number(line.order_line_id)))
+                .map(line => ({
+                    ...line,
+                    category_name: `${additionPrefix}${line.category_name || 'بدون تصنيف'}`
+                }))
+            : rawLines;
+
+        const addonRows = this.db.prepare(`
+            SELECT ola.order_line_id, ola.addon_name, ola.quantity, ola.unit_price, ola.total_price
+            FROM order_line_addons ola
+            JOIN order_lines ol ON ol.id = ola.order_line_id
+            WHERE ol.order_id = ?
+            ORDER BY ola.order_line_id, ola.id
+        `).all(orderId) as any[];
+        const addonsByLine = new Map<number, any[]>();
+        for (const addon of addonRows) {
+            const list = addonsByLine.get(Number(addon.order_line_id)) || [];
+            list.push(addon);
+            addonsByLine.set(Number(addon.order_line_id), list);
+        }
 
         const notes = this.db.prepare(`
             SELECT n.content, n.created_at, u.username as created_by_name
@@ -1734,71 +3137,360 @@ export class POSService {
             ORDER BY n.created_at ASC, n.id ASC
         `).all(orderId) as any[];
 
-        const itemsText = lines.map(line => {
-            const price = (line.unit_price || 0).toFixed(0).padStart(6);
-            let text = `${line.quantity} x ${line.product_name.padEnd(20)} ${price}`;
-            if (line.line_note) {
-                text += `\n  >> ${line.line_note}`;
-            }
-            return text;
-        }).join('\n');
+        const printingSettings = this.settingsService.getSettings('printing') || {};
+        const restaurantName = printingSettings.businessName || 'DMS Restaurant';
+        const receiptHeader = printingSettings.receiptHeader || '';
+        const businessSettings = this.settingsService.getSettings('business') || {};
+        const receiptPhone = String(printingSettings.receiptPhone || businessSettings.phone || '').trim();
+        const receiptAddress = String(printingSettings.receiptAddress || businessSettings.address || '').trim();
+        const receiptFooter = printingSettings.receiptFooter || 'شكراً لزيارتكم';
+        const currencyCode = String(order.currency_code || printingSettings.currencyCode || 'SYP');
+
+        const formatMoney = (value: unknown) => {
+            const num = Number(value || 0);
+            if (Number.isInteger(num)) return num.toLocaleString('en-US', { useGrouping: true, maximumFractionDigits: 0 });
+            return num.toLocaleString('en-US', { useGrouping: true, minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        };
+        const formatQuantity = (value: unknown) => Number(value || 0).toLocaleString('en-US', {
+            useGrouping: false,
+            minimumFractionDigits: 0,
+            maximumFractionDigits: 3
+        });
+
+        const orderTypeLabels: Record<string, string> = {
+            DINE_IN: 'صالة',
+            TAKEAWAY: 'سفري',
+            DELIVERY: 'توصيل',
+            PHONE_PICKUP: 'طلب هاتفي للاستلام'
+        };
+        const paymentStatusLabels: Record<string, string> = {
+            PAID: 'مدفوع',
+            PARTIALLY_PAID: 'مدفوع جزئياً',
+            UNPAID: 'غير مدفوع',
+            REFUNDED: 'مسترد'
+        };
+        const paymentMethodLabels: Record<string, string> = {
+            CASH: 'نقدي',
+            CARD: 'بطاقة',
+            BANK: 'تحويل مصرفي',
+            BANK_TRANSFER: 'تحويل مصرفي',
+            MIXED: 'دفع مختلط',
+            CREDIT: 'آجل',
+            ON_ACCOUNT: 'على الحساب'
+        };
+
+        const escapeHtml = (str: string) => String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        const inlineMoney = (value: unknown, currency: string) => (
+            `<bdi dir="ltr" style="unicode-bidi:isolate; white-space:nowrap;">${escapeHtml(formatMoney(value))} ${escapeHtml(currency)}</bdi>`
+        );
+        const receiptItems = lines.map(line => {
+            const qty = Number(line.quantity || 0);
+            const unitPrice = Number(line.unit_price || 0);
+            const total = Number(line.total || 0);
+            const quantityText = formatQuantity(qty);
+            const note = line.line_note ? `  ملاحظة: ${line.line_note}` : '';
+            const lineAddons = addonsByLine.get(Number(line.order_line_id)) || [];
+            const addonText = lineAddons
+                .map(addon => `  + ${formatQuantity(addon.quantity)} × ${addon.addon_name} (${formatMoney(addon.unit_price)} ${currencyCode})`)
+                .join('\n');
+            const addonsHtml = lineAddons.map(addon => (
+                `<div style="margin-top:0.6mm; font-size:8pt; overflow-wrap:anywhere; unicode-bidi:plaintext;">` +
+                `+ ${escapeHtml(formatQuantity(addon.quantity))} × ${escapeHtml(addon.addon_name)} — ${inlineMoney(addon.unit_price, currencyCode)}` +
+                '</div>'
+            )).join('');
+            const noteHtml = line.line_note
+                ? `<div style="margin-top:0.7mm; padding:0.5mm 0.8mm; border-right:0.7mm solid #000; font-weight:700; overflow-wrap:anywhere; white-space:pre-wrap; unicode-bidi:plaintext;">ملاحظة: ${escapeHtml(line.line_note)}</div>`
+                : '';
+            const itemName = `<div style="font-weight:800; font-size:10pt; text-align:right; overflow-wrap:anywhere; word-break:normal; white-space:normal; unicode-bidi:plaintext;">${escapeHtml(line.product_name)}</div>`;
+            const amount80 = [
+                '<div dir="ltr" style="display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:0.8mm 2mm; margin-top:0.8mm;">',
+                `<span style="white-space:nowrap;">${escapeHtml(quantityText)} × ${escapeHtml(formatMoney(unitPrice))}</span>`,
+                `<strong style="white-space:nowrap;">${escapeHtml(formatMoney(total))} ${escapeHtml(currencyCode)}</strong>`,
+                '</div>'
+            ].join('');
+            const amount58 = [
+                '<div dir="ltr" style="display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:0.5mm 1mm; margin-top:0.6mm; font-size:8.2pt;">',
+                `<span style="white-space:nowrap;">${escapeHtml(quantityText)} × ${escapeHtml(formatMoney(unitPrice))}</span>`,
+                `<strong style="white-space:nowrap;">${escapeHtml(formatMoney(total))} ${escapeHtml(currencyCode)}</strong>`,
+                '</div>'
+            ].join('');
+            return {
+                quantity: qty,
+                product_name: line.product_name,
+                unit_price: unitPrice,
+                total: total,
+                line: `${line.product_name}\n${quantityText} × ${formatMoney(unitPrice)} = ${formatMoney(total)} ${currencyCode}${addonText ? '\n' + addonText : ''}${note ? '\n' + note : ''}`,
+                html80: `<article style="box-sizing:border-box; width:100%; border:0.25mm solid #000; padding:1.2mm; margin:0 0 1.2mm;">${itemName}${amount80}${addonsHtml}${noteHtml}</article>`,
+                html58: `<article style="box-sizing:border-box; width:100%; border:0.25mm solid #000; padding:0.9mm; margin:0 0 0.9mm;">${itemName}${amount58}${addonsHtml}${noteHtml}</article>`
+            };
+        });
+        const receiptItemsTable = lines.map(line => {
+            const qty = Number(line.quantity || 0);
+            const unitPrice = Number(line.unit_price || 0);
+            const total = Number(line.total || 0);
+            const noteHtml = line.line_note ? `<br><small style="color:#555; font-size:8pt;">${escapeHtml(line.line_note)}</small>` : '';
+            const addonsHtml = (addonsByLine.get(Number(line.order_line_id)) || [])
+                .map(addon => `<br><small style="color:#333; font-size:8pt;">+ ${escapeHtml(formatQuantity(addon.quantity))} × ${escapeHtml(addon.addon_name)} (${escapeHtml(formatMoney(addon.unit_price))})</small>`)
+                .join('');
+            return `<tr><td style="border:1px solid #000; border-radius:0; padding:5px 3px; text-align:right; vertical-align:top; overflow-wrap:anywhere;">${escapeHtml(line.product_name)}${addonsHtml}${noteHtml}</td><td style="border:1px solid #000; border-radius:0; padding:5px 2px; text-align:center; vertical-align:top;">${escapeHtml(formatQuantity(qty))}</td><td style="border:1px solid #000; border-radius:0; padding:5px 2px; text-align:center; vertical-align:top;">${escapeHtml(formatMoney(unitPrice))}</td><td style="border:1px solid #000; border-radius:0; padding:5px 2px; text-align:center; vertical-align:top;">${escapeHtml(formatMoney(total))}</td></tr>`;
+        }).join('');
+
+        const kitchenItems = lines.map(line => {
+            const qty = Number(line.quantity || 0);
+            const note = line.line_note ? `  ! ${line.line_note}` : '';
+            const lineAddons = addonsByLine.get(Number(line.order_line_id)) || [];
+            const addonText = lineAddons
+                .map(addon => `  + ${formatQuantity(addon.quantity)} × ${addon.addon_name}`)
+                .join('\n');
+            const addonsHtml = lineAddons.map(addon => (
+                `<div style="margin-top:0.7mm; font-weight:700; overflow-wrap:anywhere; unicode-bidi:plaintext;">+ ${escapeHtml(formatQuantity(addon.quantity))} × ${escapeHtml(addon.addon_name)}</div>`
+            )).join('');
+            const noteHtml = line.line_note
+                ? `<div style="margin-top:0.8mm; padding:0.7mm; border:0.3mm solid #000; font-weight:800; overflow-wrap:anywhere; white-space:pre-wrap; unicode-bidi:plaintext;">ملاحظة: ${escapeHtml(line.line_note)}</div>`
+                : '';
+            return {
+                quantity: qty,
+                product_name: line.product_name,
+                line: `${formatQuantity(qty)} × ${line.product_name}${addonText ? '\n' + addonText : ''}${note ? '\n' + note : ''}`,
+                tableRow: `<tr><td style="border:1px solid #000; padding:5px; text-align:right; overflow-wrap:anywhere; unicode-bidi:plaintext;">${escapeHtml(line.product_name)}${addonText ? `<br><small>${escapeHtml(addonText).replace(/\n/g, '<br>')}</small>` : ''}${note ? `<br><strong>${escapeHtml(note)}</strong>` : ''}</td><td style="border:1px solid #000; padding:5px; text-align:center;">${escapeHtml(formatQuantity(qty))}</td></tr>`,
+                card: `<article style="box-sizing:border-box; width:100%; border:0.35mm solid #000; padding:1mm; margin:0 0 1.1mm;"><div style="display:flex; align-items:flex-start; gap:1.2mm;"><strong dir="ltr" style="flex:0 0 auto; min-width:8mm; border:0.35mm solid #000; padding:0.4mm; text-align:center; font-size:12pt;">${escapeHtml(formatQuantity(qty))}×</strong><strong style="min-width:0; flex:1; font-size:11pt; overflow-wrap:anywhere; white-space:normal; unicode-bidi:plaintext;">${escapeHtml(line.product_name)}</strong></div>${addonsHtml}${noteHtml}</article>`
+            };
+        });
+
+        const kitchenGroupsByCategory = new Map<string, {
+            categoryId: number | null;
+            categoryName: string;
+            itemLines: string[];
+            itemTableRows: string[];
+            itemCards: string[];
+        }>();
+        lines.forEach((line, index) => {
+            const categoryId = line.category_id === null || line.category_id === undefined
+                ? null
+                : Number(line.category_id);
+            const key = categoryId === null ? 'UNCATEGORIZED' : String(categoryId);
+            const group = kitchenGroupsByCategory.get(key) || {
+                categoryId,
+                categoryName: String(line.category_name || 'بدون تصنيف'),
+                itemLines: [],
+                itemTableRows: [],
+                itemCards: []
+            };
+            group.itemLines.push(kitchenItems[index].line);
+            group.itemTableRows.push(kitchenItems[index].tableRow);
+            group.itemCards.push(kitchenItems[index].card);
+            kitchenGroupsByCategory.set(key, group);
+        });
 
         const notesText = notes.map(n => n.content).join('\n');
-        
-        const settings = this.settingsService.getSettings('general') || {};
-        const restaurantName = settings.restaurantName || 'DMS Restaurant';
 
-        const paymentNotice = (order.order_type === 'DELIVERY' && order.payment_status === 'UNPAID')
-            ? 'طلب ديلفري — غير مدفوع\nيتم التحصيل عند التسليم'
+        const paymentNotice = ['DELIVERY', 'PHONE_PICKUP'].includes(order.order_type) && order.payment_status === 'UNPAID'
+            ? (order.order_type === 'PHONE_PICKUP'
+                ? 'طلب هاتفي معلق — غير مدفوع\nيتم التحصيل عند الاستلام'
+                : 'طلب ديلفري — غير مدفوع\nيتم التحصيل عند التسليم')
             : '';
 
         const discountAmount = Number(order.discount_amount || 0);
         const serviceCharge = Number(order.service_charge || 0);
         const tipsAmount = Number(order.tips_amount || 0);
         const totalAmount = Number(order.total_amount || 0);
-        const subtotalBeforeDiscount = totalAmount + discountAmount;
+        const subtotal = order.total_before_discount === null || order.total_before_discount === undefined
+            ? this.getOrderSubtotal(orderId)
+            : Number(order.total_before_discount);
+        const taxAmount = Number(order.tax_amount || 0);
+
+        const customerName = String(order.customer_name_snapshot || order.customer_name || '').trim();
+        const customerPhone = String(order.customer_phone_snapshot || order.delivery_phone || order.customer_phone || '').trim();
+        const deliveryAddress = String(order.delivery_address || order.customer_address || '').trim();
+        const deliveryPhone = String(order.delivery_phone || customerPhone || '').trim();
+        const courierName = String(order.delivery_courier_name || order.delivery_person_name || '').trim();
+        const deliveryStatus = order.delivery_status || '';
+        const orderTypeLabel = orderTypeLabels[order.order_type] || order.order_type || '—';
+        const paymentStatusLabel = paymentStatusLabels[order.payment_status] || order.payment_status || '—';
+        const paymentMethodLabel = paymentMethodLabels[order.payment_method]
+            || String(order.payment_method || '').trim();
+        const localCreated = toLocalDateTimeParts(order.created_at);
+        const orderDate = localCreated.date;
+        const orderTime = localCreated.time;
+
+        const centeredLine = (value: unknown, style = '') => {
+            const text = String(value || '').trim();
+            return text
+                ? `<div style="text-align:center; overflow-wrap:anywhere; unicode-bidi:plaintext;${style}">${escapeHtml(text)}</div>`
+                : '';
+        };
+        const metaRow = (label: string, value: unknown, ltr = false) => {
+            const text = String(value || '').trim();
+            if (!text) return '';
+            return `<div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:0.5mm 1.5mm;"><span>${escapeHtml(label)}</span><bdi${ltr ? ' dir="ltr"' : ''} style="font-weight:700; unicode-bidi:${ltr ? 'isolate' : 'plaintext'}; overflow-wrap:anywhere;">${escapeHtml(text)}</bdi></div>`;
+        };
+        const receiptConfirmationBlock = '';
+        const receiptIdentityBlock = [
+            receiptConfirmationBlock,
+            centeredLine(restaurantName, 'font-size:14pt; font-weight:900;'),
+            centeredLine(receiptHeader, 'font-size:9pt;'),
+            centeredLine(order.branch_name, 'font-size:9pt; font-weight:700;'),
+            centeredLine(receiptAddress, 'font-size:8.5pt;'),
+            receiptPhone ? centeredLine(`هاتف: ${receiptPhone}`, 'font-size:8.5pt; direction:rtl;') : ''
+        ].filter(Boolean).join('');
+        const receiptMetaBlock = [
+            metaRow('رقم الطلب:', order.order_number, true),
+            metaRow('التاريخ:', orderDate, true),
+            metaRow('الوقت:', orderTime, true),
+            metaRow('الكاشير:', order.cashier_name || 'الموظف'),
+            metaRow('نوع الطلب:', orderTypeLabel),
+            order.table_number ? metaRow('الطاولة:', order.table_number, true) : '',
+            courierName ? metaRow('سائق التوصيل:', courierName) : ''
+        ].filter(Boolean).join('');
+        // Customer details + order notes go at the bottom of the receipt (after payment).
+        const receiptCustomerNotesBlock = (customerName || customerPhone || deliveryAddress || notesText)
+            ? [
+                '<div style="border-top:0.25mm dashed #000; margin:1.2mm 0 0.8mm;"></div>',
+                (customerName || customerPhone || deliveryAddress)
+                    ? '<div style="font-weight:800; text-align:center;">بيانات الزبون</div>'
+                    : '',
+                customerName ? metaRow('الاسم:', customerName) : '',
+                customerPhone ? metaRow('الهاتف:', customerPhone, true) : '',
+                deliveryAddress ? metaRow('العنوان:', deliveryAddress) : '',
+                notesText
+                    ? `<div style="margin-top:0.8mm;"><strong>ملاحظات:</strong><div style="font-weight:700; white-space:pre-wrap; overflow-wrap:anywhere; unicode-bidi:plaintext;">${escapeHtml(notesText)}</div></div>`
+                    : ''
+            ].filter(Boolean).join('')
+            : '';
+        const totalRow = (label: string, amount: number, options: { strong?: boolean; showWhenZero?: boolean } = {}) => {
+            if (!options.showWhenZero && amount === 0) return '';
+            const weight = options.strong ? 'font-size:11.5pt; font-weight:900; border-top:0.3mm solid #000; margin-top:0.8mm; padding-top:0.8mm;' : '';
+            return `<div style="display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:0.7mm 1.5mm; padding:0.35mm 0;${weight}"><span>${escapeHtml(label)}</span>${inlineMoney(amount, currencyCode)}</div>`;
+        };
+        const receiptTotalsBlock = [
+            totalRow('المجموع الفرعي:', subtotal, { showWhenZero: true }),
+            totalRow('الخصم:', discountAmount),
+            totalRow('الخدمة:', serviceCharge),
+            totalRow('الضريبة:', taxAmount),
+            totalRow('الإكرامية:', tipsAmount),
+            totalRow('الإجمالي النهائي:', totalAmount, { strong: true, showWhenZero: true })
+        ].filter(Boolean).join('');
+        const receiptPaymentBlock = [
+            '<div style="border-top:0.25mm dashed #000; margin:1mm 0 0.7mm;"></div>',
+            metaRow('حالة الدفع:', paymentStatusLabel),
+            paymentMethodLabel ? metaRow('طريقة الدفع:', paymentMethodLabel) : '',
+            paymentNotice
+                ? `<div style="margin-top:0.8mm; font-weight:800; text-align:center; white-space:pre-wrap; overflow-wrap:anywhere; unicode-bidi:plaintext;">${escapeHtml(paymentNotice)}</div>`
+                : '',
+            receiptCustomerNotesBlock
+        ].filter(Boolean).join('');
+        const receiptFooterBlock = receiptFooter
+            ? centeredLine(receiptFooter, 'font-size:9pt; white-space:pre-wrap;')
+            : '';
+        const kotHeaderBlock = [
+            centeredLine('تذكرة المطبخ', 'font-size:15pt; font-weight:900;'),
+            centeredLine(restaurantName, 'font-size:9pt; font-weight:700;'),
+            centeredLine(order.branch_name, 'font-size:8.5pt;')
+        ].filter(Boolean).join('');
+        const kotMetaBlock = [
+            metaRow('رقم الطلب:', order.order_number, true),
+            metaRow('الوقت:', orderTime, true),
+            metaRow('نوع الطلب:', orderTypeLabel),
+            order.table_number ? metaRow('الطاولة:', order.table_number, true) : '',
+            customerName ? metaRow('الزبون:', customerName) : '',
+            customerPhone ? metaRow('الهاتف:', customerPhone, true) : '',
+            deliveryAddress ? metaRow('عنوان التوصيل:', deliveryAddress) : ''
+        ].filter(Boolean).join('');
+        const kotOrderNotesBlock = notesText
+            ? `<div style="margin-top:1.2mm; padding-top:1mm; border-top:0.3mm dashed #000;"><strong>ملاحظات الطلب:</strong><div style="margin-top:0.5mm; font-weight:800; white-space:pre-wrap; overflow-wrap:anywhere; unicode-bidi:plaintext;">${escapeHtml(notesText)}</div></div>`
+            : '';
 
         return {
             payload: {
-                restaurant_name: restaurantName,
-                branch_name: order.branch_name || '',
+                restaurant_name: escapeHtml(restaurantName),
+                branch_name: escapeHtml(order.branch_name || ''),
                 order_id: order.id,
-                order_number: order.order_number,
-                created_at: new Date(order.created_at).toLocaleString(),
-                cashier: order.cashier_name || 'Staff',
-                table_number: order.table_number || 'N/A',
-                order_type: order.order_type,
-                payment_status: order.payment_status,
-                delivery_status: order.delivery_status || '',
-                delivery_phone: order.delivery_phone || '',
-                delivery_address: order.delivery_address || '',
-                items: itemsText,
-                notes: notesText,
-                subtotal: subtotalBeforeDiscount.toFixed(2),
-                discount: discountAmount.toFixed(2),
-                service_charge: serviceCharge.toFixed(2),
-                tips: tipsAmount.toFixed(2),
-                tax: '0.00',
-                total: totalAmount.toFixed(2),
+                order_number: escapeHtml(order.order_number),
+                created_at: escapeHtml([orderDate, orderTime].filter(Boolean).join(' ')),
+                order_date: escapeHtml(orderDate),
+                order_time: escapeHtml(orderTime),
+                cashier: escapeHtml(order.cashier_name || 'الموظف'),
+                table_number: escapeHtml(order.table_number || ''),
+                order_type: escapeHtml(orderTypeLabel),
+                order_type_code: order.order_type || '',
+                payment_status: escapeHtml(paymentStatusLabel),
+                payment_status_code: order.payment_status || '',
+                payment_method: escapeHtml(paymentMethodLabel),
+                payment_method_code: order.payment_method || '',
+                delivery_status: deliveryStatus,
+                delivery_phone: escapeHtml(customerPhone || deliveryPhone),
+                delivery_address: escapeHtml(deliveryAddress),
+                customer_name: escapeHtml(customerName),
+                customer_phone: escapeHtml(customerPhone),
+                receipt_header: escapeHtml(receiptHeader),
+                receipt_phone: escapeHtml(receiptPhone),
+                receipt_address: escapeHtml(receiptAddress),
+                items: escapeHtml(receiptItems.map(i => i.line).join('\n')),
+                receipt_items: escapeHtml(receiptItems.map(i => i.line).join('\n')),
+                receipt_items_table: receiptItemsTable,
+                receipt_items_80: receiptItems.map(i => i.html80).join(''),
+                receipt_items_58: receiptItems.map(i => i.html58).join(''),
+                kitchen_items: escapeHtml(kitchenItems.map(i => i.line).join('\n')),
+                kitchen_items_table: kitchenItems.map(i => i.tableRow).join(''),
+                kitchen_items_compact: kitchenItems.map(i => i.card).join(''),
+                shared_items: '',
+                shared_items_table: '',
+                shared_items_block: '',
+                shared_sections_block: '',
+                kitchen_section_block: '',
+                notes: escapeHtml(notesText),
+                subtotal: formatMoney(subtotal),
+                discount: formatMoney(discountAmount),
+                service_charge: formatMoney(serviceCharge),
+                tips: formatMoney(tipsAmount),
+                tax: formatMoney(taxAmount),
+                total: formatMoney(totalAmount),
                 payment_notice: paymentNotice,
-                footer_message: 'شكراً لزيارتكم'
+                footer_message: escapeHtml(receiptFooter),
+                currency_code: escapeHtml(currencyCode),
+                receipt_identity_block: receiptIdentityBlock,
+                receipt_meta_block: receiptMetaBlock,
+                receipt_totals_block: receiptTotalsBlock,
+                receipt_payment_block: receiptPaymentBlock,
+                receipt_footer_block: receiptFooterBlock,
+                receipt_confirmation_block: receiptConfirmationBlock,
+                document_title: 'إيصال بيع',
+                handover_copy: false,
+                kot_header_block: kotHeaderBlock,
+                kot_meta_block: kotMetaBlock,
+                kot_order_notes_block: kotOrderNotesBlock
             },
             branchId: order.branch_id ?? null,
-            categoryIds: Array.from(new Set(lines.map(l => l.category_id).filter(Boolean))) as number[]
+            categoryIds: Array.from(new Set(lines.map(l => l.category_id).filter(Boolean))) as number[],
+            kitchenGroups: Array.from(kitchenGroupsByCategory.values())
         };
     }
 
-    printOrder(orderId: string, types: Array<'RECEIPT' | 'KOT'> = ['RECEIPT']) {
+    printOrder(
+        orderId: string,
+        types: Array<'RECEIPT' | 'KOT'> = ['RECEIPT'],
+        workstationKey?: string,
+        filters?: { onlyLineIds?: number[]; additionMark?: boolean },
+        userId?: number
+    ) {
+        if (userId) this.assertUserOrderBranch(userId, orderId);
         const order = this.db.prepare(`
-            SELECT o.id, s.branch_id
+            SELECT o.id, s.branch_id, s.station_id
             FROM orders o
             LEFT JOIN pos_sessions s ON s.id = o.session_id
             WHERE o.id = ?
-        `).get(orderId) as { id: string; branch_id?: number } | undefined;
+        `).get(orderId) as { id: string; branch_id?: number; station_id?: string } | undefined;
 
         if (!order) throw new Error('Order not found');
 
-        return this.queueOrderPrintJobs(orderId, order.branch_id ?? null, true, types);
+        return this.queueOrderPrintJobs(
+            orderId,
+            order.branch_id ?? null,
+            true,
+            types,
+            workstationKey || order.station_id,
+            filters
+        );
     }
 
     processPrintQueue() {
@@ -1809,45 +3501,304 @@ export class POSService {
         return jobIds.map(id => this.printingService.getJobStatus(id)).filter(Boolean);
     }
 
-    private queueOrderPrintJobs(orderId: string, branchId: number | null, failOnError = false, types: Array<'RECEIPT' | 'KOT'> = ['RECEIPT', 'KOT']) {
+    private queueOrderPrintJobs(
+        orderId: string,
+        branchId: number | null,
+        failOnError = false,
+        types: Array<'RECEIPT' | 'KOT'> = ['RECEIPT', 'KOT'],
+        workstationKey?: string,
+        filters?: { onlyLineIds?: number[]; additionMark?: boolean }
+    ) {
         const jobs: { id: string; type: string }[] = [];
-        const data = this.buildOrderPrintPayload(orderId);
+        const data = this.buildOrderPrintPayload(orderId, filters);
         if (!data) return jobs;
 
         const enqueue = () => {
+            // Customer copy first: the receipt is created before any department
+            // ticket so the queue (ordered by rowid) physically prints it first.
+            if (types.includes('RECEIPT')) this.enqueueReceiptJobInner(data, branchId, workstationKey, jobs);
             if (types.includes('KOT')) {
-                const jobResult = this.printingService.enqueueJob({
-                    type: 'KOT',
-                    payload: data.payload,
-                    branchId: data.branchId ?? branchId,
-                    station: 'KITCHEN',
-                    categoryIds: data.categoryIds
-                });
-                jobs.push({ id: jobResult.id, type: 'KOT' });
-            }
-
-            if (types.includes('RECEIPT')) {
-                const jobResult = this.printingService.enqueueJob({
-                    type: 'RECEIPT',
-                    payload: data.payload,
-                    branchId: data.branchId ?? branchId,
-                    station: 'CASHIER'
-                });
-                jobs.push({ id: jobResult.id, type: 'RECEIPT' });
+                this.enqueueKitchenJobsInner(data, branchId, workstationKey, jobs);
+                // The handover station receives one complete copy of every item
+                // so it can verify the order before handing it to the customer.
+                this.enqueueHandoverCopyInner(data, branchId, workstationKey, jobs);
             }
         };
 
-        if (failOnError) {
-            enqueue();
-        } else {
-            try {
-                enqueue();
-            } catch (error) {
-                console.warn('Failed to queue print jobs', error);
-            }
+        const enqueueAtomically = this.db.transaction(enqueue);
+        try {
+            enqueueAtomically();
+        } catch (error) {
+            jobs.length = 0;
+            if (failOnError) throw error;
+            this.warnOnUnexpectedPrintError('Failed to queue print jobs', error);
         }
 
         return jobs;
+    }
+
+    // Same routing as queueOrderPrintJobs, but each paper type is enqueued in
+    // its own transaction with its own error capture: a failed receipt must not
+    // cancel an already-queued KOT (and vice versa). The sale itself is already
+    // committed before either runs.
+    private queueOrderPrintJobsDetailed(
+        orderId: string,
+        branchId: number | null,
+        types: Array<'RECEIPT' | 'KOT'>,
+        workstationKey?: string
+    ): { jobs: Array<{ id: string; type: string }>; errors: Array<{ type: 'RECEIPT' | 'KOT'; message: string }> } {
+        const jobs: Array<{ id: string; type: string }> = [];
+        const errors: Array<{ type: 'RECEIPT' | 'KOT'; message: string }> = [];
+        const data = this.buildOrderPrintPayload(orderId);
+        if (!data) return { jobs, errors };
+        const runType = (type: 'RECEIPT' | 'KOT', enqueue: () => void) => {
+            try {
+                this.db.transaction(enqueue)();
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error || 'Unknown printing error');
+                errors.push({ type, message });
+                this.warnOnUnexpectedPrintError(`Failed to queue ${type} print jobs`, error);
+            }
+        };
+        if (types.includes('RECEIPT')) {
+            runType('RECEIPT', () => this.enqueueReceiptJobInner(data, branchId, workstationKey, jobs));
+        }
+        if (types.includes('KOT')) {
+            runType('KOT', () => {
+                this.enqueueKitchenJobsInner(data, branchId, workstationKey, jobs);
+                this.enqueueHandoverCopyInner(data, branchId, workstationKey, jobs);
+            });
+        }
+        return { jobs, errors };
+    }
+
+    private enqueueReceiptJobInner(
+        data: NonNullable<ReturnType<POSService['buildOrderPrintPayload']>>,
+        branchId: number | null,
+        workstationKey: string | undefined,
+        jobs: Array<{ id: string; type: string }>
+    ) {
+        const configuredPrinters = this.resolveConfiguredReceiptPrinters(data.branchId ?? branchId, workstationKey);
+        if (configuredPrinters.length > 0) {
+            // Explicit operator selection wins over route resolution. Each chosen
+            // printer gets its own job (and its own bound template), which is what
+            // makes "print the customer receipt on these printers" predictable.
+            for (const printerId of configuredPrinters) {
+                const jobResult = this.printingService.enqueueDirectJob({
+                    printerId,
+                    type: 'RECEIPT',
+                    payload: data.payload
+                });
+                jobs.push({ id: jobResult.id, type: 'RECEIPT' });
+            }
+            return;
+        }
+
+        const jobResult = this.printingService.enqueueJob({
+            type: 'RECEIPT',
+            payload: data.payload,
+            branchId: data.branchId ?? branchId,
+            station: 'CASHIER',
+            workstationKey
+        });
+        jobs.push({ id: jobResult.id, type: 'RECEIPT' });
+    }
+
+    private resolveConfiguredReceiptPrinters(branchId: number | null, workstationKey?: string): number[] {
+        return this.resolveConfiguredPrintersForTarget(
+            this.safePrintingSettings().receiptPrinterIds,
+            'CASHIER',
+            branchId,
+            workstationKey
+        );
+    }
+
+    // Handover printers need no manual route: every active printer whose target is HANDOVER
+    // (in this branch) receives the handover copy. A non-empty selection in the printing
+    // settings narrows it to those printers. Local printers are served by the station that
+    // owns them, so the submitting station does not matter.
+    private resolveConfiguredHandoverPrinters(branchId: number | null, _workstationKey?: string): number[] {
+        const settingIds = this.safePrintingSettings().handoverPrinterIds;
+        const selected = Array.isArray(settingIds)
+            ? (settingIds as unknown[]).map(id => Number(id)).filter(id => Number.isInteger(id) && id > 0)
+            : [];
+        const rows = this.db.prepare(`
+            SELECT id, branch_id
+            FROM printers
+            WHERE is_active = 1 AND target = 'HANDOVER'
+            ORDER BY id
+        `).all() as Array<{ id: number; branch_id: number | null }>;
+        return rows
+            .filter(printer => selected.length === 0 || selected.includes(Number(printer.id)))
+            .filter(printer => printer.branch_id == null || branchId == null || Number(printer.branch_id) === Number(branchId))
+            .map(printer => Number(printer.id));
+    }
+
+    private resolveConfiguredPrintersForTarget(
+        settingIds: unknown,
+        target: 'CASHIER' | 'HANDOVER',
+        branchId: number | null,
+        workstationKey?: string
+    ): number[] {
+        const configured = Array.isArray(settingIds)
+            ? (settingIds as unknown[])
+                .map(id => Number(id))
+                .filter(id => Number.isInteger(id) && id > 0)
+            : [];
+        if (configured.length === 0) return [];
+
+        const placeholders = configured.map(() => '?').join(', ');
+        const printers = this.db.prepare(`
+            SELECT id, type, device_id, branch_id
+            FROM printers
+            WHERE is_active = 1
+              AND target = ?
+              AND id IN (${placeholders})
+        `).all(target, ...configured) as Array<{ id: number; type: string; device_id: string | null; branch_id: number | null }>;
+        const byId = new Map(printers.map(printer => [Number(printer.id), printer]));
+
+        return configured.filter((printerId) => {
+            const printer = byId.get(printerId);
+            if (!printer) return false;
+            if (printer.branch_id != null && branchId != null && Number(printer.branch_id) !== Number(branchId)) {
+                return false;
+            }
+            if (String(printer.type || '').toUpperCase() !== 'NETWORK') {
+                if (!workstationKey || !printer.device_id) return false;
+                if (String(printer.device_id) !== workstationKey) return false;
+            }
+            return true;
+        });
+    }
+
+    private enqueueHandoverCopyInner(
+        data: NonNullable<ReturnType<POSService['buildOrderPrintPayload']>>,
+        branchId: number | null,
+        workstationKey: string | undefined,
+        jobs: Array<{ id: string; type: string }>
+    ) {
+        const printerIds = this.resolveConfiguredHandoverPrinters(data.branchId ?? branchId, workstationKey);
+        if (printerIds.length === 0) return;
+
+        // Whole order, every category together: product + quantity (+ addons/notes) only.
+        const groups = data.kitchenGroups;
+        const escapeHtml = (value: string) => value
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        const itemLines = groups.flatMap(group => group.itemLines);
+        const title = 'نسخة التسليم — كامل الطلب';
+        const payload = {
+            ...data.payload,
+            items: escapeHtml(itemLines.join('\n')),
+            kitchen_items: escapeHtml(itemLines.join('\n')),
+            kitchen_items_table: groups.flatMap(group => group.itemTableRows).join(''),
+            kitchen_items_compact: groups.flatMap(group => group.itemCards).join(''),
+            kitchen_section: escapeHtml(title),
+            kitchen_section_block: `<div style="margin-top:0.8mm; text-align:center; font-size:12pt; font-weight:900; border:0.4mm solid #000; padding:1mm 0; overflow-wrap:anywhere; unicode-bidi:plaintext;">${escapeHtml(title)}</div>`,
+            shared_items: '',
+            shared_items_table: '',
+            shared_items_block: '',
+            shared_sections_block: '',
+            shared_order: '',
+            handover_copy: true,
+            document_title: 'نسخة التسليم',
+            // No prices anywhere on the handover paper.
+            subtotal: '', discount: '', service_charge: '', tips: '', total: '',
+            payment_status: '', payment_method: '', payment_notice: '',
+            receipt_items: '', receipt_items_table: '', receipt_items_80: '', receipt_items_58: ''
+        };
+
+        for (const printerId of printerIds) {
+            const jobResult = this.printingService.enqueueDirectJob({
+                printerId,
+                type: 'KOT',
+                payload
+            });
+            jobs.push({ id: jobResult.id, type: 'KOT' });
+        }
+    }
+
+    private enqueueKitchenJobsInner(
+        data: NonNullable<ReturnType<POSService['buildOrderPrintPayload']>>,
+        branchId: number | null,
+        workstationKey: string | undefined,
+        jobs: Array<{ id: string; type: string }>
+    ) {
+        const escapePrintHtml = (value: unknown) => String(value ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+        {
+                const routedGroups = new Map<string, {
+                    printerId: number;
+                    templateId: number | null;
+                    categoryNames: Set<string>;
+                    itemLines: string[];
+                    itemTableRows: string[];
+                    itemCards: string[];
+                }>();
+
+                for (const categoryGroup of data.kitchenGroups) {
+                    const destination = this.printingService.resolveDestination({
+                        type: 'KOT',
+                        branchId: data.branchId ?? branchId,
+                        station: 'KITCHEN',
+                        categoryIds: categoryGroup.categoryId === null ? [] : [categoryGroup.categoryId],
+                        workstationKey
+                    });
+                    const destinationKey = `${destination.printerId}:${destination.templateId ?? 'DEFAULT'}`;
+                    const routedGroup = routedGroups.get(destinationKey) || {
+                        printerId: destination.printerId,
+                        templateId: destination.templateId ?? null,
+                        categoryNames: new Set<string>(),
+                        itemLines: [] as string[],
+                        itemTableRows: [] as string[],
+                        itemCards: [] as string[]
+                    };
+                    routedGroup.categoryNames.add(categoryGroup.categoryName);
+                    routedGroup.itemLines.push(...categoryGroup.itemLines);
+                    routedGroup.itemTableRows.push(...categoryGroup.itemTableRows);
+                    routedGroup.itemCards.push(...categoryGroup.itemCards);
+                    routedGroups.set(destinationKey, routedGroup);
+                }
+
+                const allRoutedGroups = Array.from(routedGroups.values());
+                for (const routedGroup of allRoutedGroups) {
+                    const kitchenItems = escapePrintHtml(routedGroup.itemLines.join('\n'));
+                    const kitchenItemsTable = routedGroup.itemTableRows.join('');
+                    const kitchenItemsCompact = routedGroup.itemCards.join('');
+                    const sectionNames = Array.from(routedGroup.categoryNames);
+                    const kitchenSection = sectionNames.join(' / ');
+                    const otherGroups = allRoutedGroups.filter(candidate => candidate !== routedGroup);
+                    const sharedSectionNames = otherGroups.flatMap(group => Array.from(group.categoryNames));
+                    const sharedItems = sharedSectionNames.length > 0
+                        ? `مشترك مع أقسام: ${sharedSectionNames.join(' / ')}`
+                        : '';
+                    const sharedSectionsBlock = sharedSectionNames.length > 0
+                        ? `<div style="margin-top:1mm; padding:0.8mm; border:0.3mm dashed #000; text-align:center; font-weight:800; overflow-wrap:anywhere; unicode-bidi:plaintext;">مشترك مع: ${sharedSectionNames.map(escapePrintHtml).join(' / ')}</div>`
+                        : '';
+                    const jobResult = this.printingService.enqueueDirectJob({
+                        printerId: routedGroup.printerId,
+                        type: 'KOT',
+                        templateId: routedGroup.templateId,
+                        payload: {
+                            ...data.payload,
+                            items: kitchenItems,
+                            kitchen_items: kitchenItems,
+                            kitchen_items_table: kitchenItemsTable,
+                            kitchen_items_compact: kitchenItemsCompact,
+                            kitchen_section: escapePrintHtml(kitchenSection),
+                            kitchen_section_block: `<div style="margin-top:0.8mm; text-align:center; font-size:12pt; font-weight:900; overflow-wrap:anywhere; unicode-bidi:plaintext;">${escapePrintHtml(kitchenSection)}</div>`,
+                            shared_items: escapePrintHtml(sharedItems),
+                            shared_items_table: '',
+                            shared_items_block: escapePrintHtml(sharedItems),
+                            shared_sections_block: sharedSectionsBlock,
+                            shared_order: sharedItems ? 'مشترك' : ''
+                        }
+                    });
+                    jobs.push({ id: jobResult.id, type: 'KOT' });
+                }
+            }
     }
 
     private queueZReport(sessionId: string) {
@@ -1870,24 +3821,51 @@ export class POSService {
 
             const payload = {
                 session_id: session.id,
-                start_time: session.start_time,
-                end_time: session.end_time,
+                start_time: formatLocalDateTime(session.start_time),
+                end_time: formatLocalDateTime(session.end_time),
                 orders_count: orders?.count || 0,
                 total_sales: (orders?.total || 0).toFixed(2),
                 closing_cash: (session.closing_cash || 0).toFixed(2),
                 branch_name: session.branch_name || '',
-                cashier: session.user_name || ''
+                cashier: session.user_name || '',
+                currency_code: this.currencyService.getConfiguration().currencyCode
             };
 
             this.printingService.enqueueJob({
                 type: 'REPORT',
                 payload,
                 branchId: session.branch_id ?? null,
-                reportName: 'Z_REPORT'
+                reportName: 'Z_REPORT',
+                workstationKey: session.station_id || undefined
             });
         } catch (error) {
-            console.warn('Failed to queue Z report', error);
+            this.warnOnUnexpectedPrintError('Failed to queue Z report', error);
         }
+    }
+
+    private attachOrderLineAddons(lines: any[]) {
+        const lineIds = lines.map(line => Number(line.id)).filter(id => Number.isInteger(id) && id > 0);
+        if (!lineIds.length) return lines.map(line => ({ ...line, addons: [] }));
+        const placeholders = lineIds.map(() => '?').join(', ');
+        const addonRows = this.db.prepare(`
+            SELECT order_line_id, addon_id, addon_name, quantity, unit_price, total_price
+            FROM order_line_addons
+            WHERE order_line_id IN (${placeholders})
+            ORDER BY order_line_id, id
+        `).all(...lineIds) as any[];
+        const byLine = new Map<number, any[]>();
+        for (const addon of addonRows) {
+            const list = byLine.get(Number(addon.order_line_id)) || [];
+            list.push({
+                addon_id: addon.addon_id === null ? null : Number(addon.addon_id),
+                name: addon.addon_name,
+                quantity: Number(addon.quantity || 0),
+                unit_price: Number(addon.unit_price || 0),
+                total_price: Number(addon.total_price || 0)
+            });
+            byLine.set(Number(addon.order_line_id), list);
+        }
+        return lines.map(line => ({ ...line, addons: byLine.get(Number(line.id)) || [] }));
     }
 
     getOrder(orderId: string) {
@@ -1912,21 +3890,21 @@ export class POSService {
         const returnedMap = new Map<number, number>();
         returned.forEach(row => returnedMap.set(row.order_line_id, row.returned_quantity || 0));
 
-        const enrichedLines = lines.map(line => ({
+        const enrichedLines = this.attachOrderLineAddons(lines.map(line => ({
             ...line,
             returned_quantity: returnedMap.get(line.id) || 0
-        }));
+        })));
 
         const notes = this.db.prepare('SELECT content, created_at FROM order_notes WHERE order_id = ? ORDER BY created_at ASC').all(orderId);
 
-        return { ...order, lines: enrichedLines, notes };
+        return { ...order, lines: enrichedLines, notes, edit: this.getOrderEditState(order) };
     }
 
-    listOrders(orderNumber?: string, page: number = 1, pageSize: number = 20, sessionId?: string) {
+    listOrders(orderNumber?: string, page: number = 1, pageSize: number = 20, sessionId?: string, branchId?: number) {
         const offset = (page - 1) * pageSize;
 
         if (orderNumber) {
-            const order = this.db.prepare('SELECT * FROM orders WHERE order_number = ?').get(orderNumber) as any;
+            const order = this.db.prepare('SELECT * FROM orders WHERE order_number = ? AND (? IS NULL OR branch_id = ?)').get(orderNumber, branchId ?? null, branchId ?? null) as any;
             if (!order) return { items: [], total: 0, page, pageSize };
 
             const lines = this.db.prepare(`
@@ -1947,29 +3925,34 @@ export class POSService {
             const returnedMap = new Map<number, number>();
             returned.forEach(row => returnedMap.set(row.order_line_id, row.returned_quantity || 0));
 
-            const enrichedLines = lines.map(line => ({
+            const enrichedLines = this.attachOrderLineAddons(lines.map(line => ({
                 ...line,
                 returned_quantity: returnedMap.get(line.id) || 0
-            }));
+            })));
 
             return { items: [{ ...order, lines: enrichedLines }], total: 1, page, pageSize };
         }
 
-        let whereClause = '';
+        const conditions: string[] = [];
         const params: any[] = [];
 
         if (sessionId) {
-            whereClause = 'WHERE session_id = ?';
+            conditions.push('session_id = ?');
             params.push(sessionId);
         }
+        if (branchId) {
+            conditions.push('branch_id = ?');
+            params.push(branchId);
+        }
+        const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
         const countRow = this.db.prepare(`SELECT COUNT(*) as count FROM orders ${whereClause}`).get(...params) as { count: number };
         const items = this.db.prepare(`
-            SELECT id, order_number, status, total_amount, discount_amount, discount_type, 
-                   order_type, payment_status, delivery_status, delivery_person_name, created_at 
-            FROM orders 
+            SELECT id, order_number, status, total_amount, discount_amount, discount_type,
+                   order_type, payment_status, delivery_status, delivery_person_name, branch_id, created_at
+            FROM orders
             ${whereClause}
-            ORDER BY created_at DESC 
+            ORDER BY created_at DESC
             LIMIT ? OFFSET ?
         `).all(...params, pageSize, offset);
 
@@ -1977,6 +3960,7 @@ export class POSService {
     }
 
     updateLineNote(orderId: string, lineId: number, note: string, userId: number) {
+        this.assertUserOrderBranch(userId, orderId);
         // Validate order exists
         const order = this.db.prepare(`
             SELECT o.id, o.status, s.branch_id
@@ -2018,7 +4002,9 @@ export class POSService {
     listPendingDeliveryOrders(filters: { branchId?: number; sessionId?: string } = {}) {
         let sql = `
             SELECT o.id, o.order_number, o.created_at, o.total_amount as total,
-                   o.payment_status, o.delivery_status,
+                   o.order_type, o.payment_status, o.delivery_status,
+                   COALESCE(o.customer_name_snapshot, c.name) as customer_name,
+                   COALESCE(o.customer_phone_snapshot, c.phone) as customer_phone,
                    COALESCE(o.delivery_courier_name, o.delivery_person_name) as delivery_person_name,
                    COALESCE(o.delivery_courier_phone, o.delivery_phone) as delivery_phone,
                    o.delivery_address,
@@ -2026,6 +4012,7 @@ export class POSService {
                    (SELECT COUNT(*) FROM order_lines ol WHERE ol.order_id = o.id) as items_count
             FROM orders o
             LEFT JOIN pos_sessions s ON s.id = o.session_id
+            LEFT JOIN customers c ON c.id = o.customer_id
             WHERE o.status = 'PENDING_DELIVERY' AND o.payment_status = 'UNPAID'
         `;
         const params: (string | number)[] = [];
@@ -2045,6 +4032,7 @@ export class POSService {
     }
 
     async collectDeliveryOrder(orderId: string, payload: { amount: number; paymentMethod?: string; notes?: string; sessionId?: string }, userId: number) {
+        this.assertUserOrderBranch(userId, orderId);
         // 1. Policy Validation
         this.policyService.validateDeliveryCollection({ 
             orderId, 
@@ -2068,25 +4056,33 @@ export class POSService {
         }
 
         const txn = this.db.transaction(() => {
+            const completedFulfillmentStatus = order.order_type === 'PHONE_PICKUP' ? 'PICKED_UP' : 'DELIVERED';
             // 4. Update order status
             const updateInfo = this.db.prepare(`
                 UPDATE orders
-                SET status = 'COMPLETED', payment_status = 'PAID', delivery_status = 'DELIVERED', payment_method = ?,
+                SET status = 'COMPLETED', payment_status = 'PAID', delivery_status = ?, payment_method = ?,
                     collected_at = datetime('now'), collected_by = ?
                 WHERE id = ?
                   AND status = 'PENDING_DELIVERY'
                   AND payment_status = 'UNPAID'
-            `).run(paymentMethod, userId, orderId);
+            `).run(completedFulfillmentStatus, paymentMethod, userId, orderId);
 
             if (updateInfo.changes === 0) {
                 throw new Error('هذا الطلب تم تحصيله مسبقاً.');
             }
 
             // 5. Create payment record
+            const paymentCurrency = this.currencyService.getConfiguration();
             this.db.prepare(`
-                INSERT INTO payments (id, order_id, session_id, type, method, amount, status, notes, created_by)
-                VALUES (?, ?, ?, 'DELIVERY_COLLECTION', ?, ?, 'COMPLETED', ?, ?)
-            `).run(randomUUID(), orderId, payload.sessionId || null, paymentMethod, payload.amount, payload.notes || null, userId);
+                INSERT INTO payments (
+                    id, order_id, session_id, type, method, amount, status, notes, created_by,
+                    currency_code, exchange_rate, base_currency_code, total_before_discount, base_total_amount
+                ) VALUES (?, ?, ?, 'DELIVERY_COLLECTION', ?, ?, 'COMPLETED', ?, ?, ?, 1, ?, ?, ?)
+            `).run(
+                randomUUID(), orderId, payload.sessionId || null, paymentMethod, payload.amount,
+                payload.notes || null, userId, paymentCurrency.currencyCode,
+                paymentCurrency.baseCurrencyCode, payload.amount, payload.amount
+            );
 
             // 6. Create accounting entry
             const accounts = this.getAccountIds();
@@ -2104,28 +4100,29 @@ export class POSService {
                         account_id: paymentAccountId,
                         debit: payload.amount,
                         credit: 0,
-                        description: paymentMethod === 'CASH' ? 'Delivery cash collected' : 'Delivery non-cash collected'
+                        description: paymentMethod === 'CASH' ? 'Pending order cash collected' : 'Pending order non-cash collected'
                     },
                     {
                         account_id: this.resolveDeliveryReceivableAccountId(order.customer_id, accounts),
                         debit: 0,
                         credit: payload.amount,
-                        description: 'Delivery receivable collected'
+                        description: 'Pending order receivable collected'
                     }
                 ]
                 : this.buildPosSaleJournalLines(accounts, {
                     paymentAccountId,
-                    paymentDescription: paymentMethod === 'CASH' ? 'Delivery cash collected' : 'Delivery non-cash collected',
+                    paymentDescription: paymentMethod === 'CASH' ? 'Pending order cash collected' : 'Pending order non-cash collected',
                     finalAmount: Number(order.total_amount || payload.amount),
                     discountAmount,
                     subtotal,
+                    taxAmount: Number(order.tax_amount || 0),
                     serviceCharge,
                     tipsAmount,
                     totalCogs
                 });
             const entry = this.accountingService.createJournalEntry({
                 date: new Date().toISOString(),
-                description: `Delivery Collection ${order.order_number}`,
+                description: `Pending Order Collection ${order.order_number}`,
                 source_type: 'POS_DELIVERY_COLLECTION',
                 source_id: orderId,
                 branch_id: order.effective_branch_id ?? null,
@@ -2169,16 +4166,25 @@ export class POSService {
             newValue: { amount: payload.amount, paymentMethod: payload.paymentMethod || 'CASH', sessionId: payload.sessionId }
         });
 
-        return result;
+        return { ...result };
     }
 
     splitOrder(data: SplitOrderDTO, userId: number) {
+        this.assertUserOrderBranch(userId, data.orderId);
         if (!data.lines?.length) throw new Error('يجب اختيار سطر واحد على الأقل لتقسيم الفاتورة.');
         const txn = this.db.transaction(() => {
             const order = this.db.prepare('SELECT * FROM orders WHERE id = ?').get(data.orderId) as any;
             if (!order) throw new Error('الطلب غير موجود.');
-            if (order.payment_status === 'PAID') throw new Error('لا يمكن تقسيم فاتورة مدفوعة بالكامل.');
-            if (order.status === 'VOID' || order.status === 'RETURNED') throw new Error('حالة الطلب لا تسمح بالتقسيم.');
+            if (order.order_type !== 'DINE_IN' || order.status !== 'OPEN_CHECK' || order.payment_status !== 'UNPAID') {
+                throw new Error('التقسيم متاح فقط لحساب صالة مفتوح وغير مدفوع.');
+            }
+            this.assertOrderHasNoCompletedPayments(order.id);
+            const tableSession = this.getOpenTableSessionForOrder(order.id);
+            if (!tableSession) throw new Error('الحساب غير مرتبط بجلسة طاولة مفتوحة.');
+            const before = this.getOrderOperationTotals(order.id);
+            const beforeQuantity = Number((this.db.prepare(
+                'SELECT COALESCE(SUM(quantity), 0) AS quantity FROM order_lines WHERE order_id = ?'
+            ).get(order.id) as any)?.quantity || 0);
 
             const newOrderId = randomUUID();
             const newOrderNumber = this.nextOrderNumber(order.branch_id);
@@ -2186,9 +4192,12 @@ export class POSService {
                 INSERT INTO orders (
                     id, session_id, customer_id, branch_id, order_number, status, total_amount,
                     table_number, payment_method, order_type, payment_status, delivery_status,
-                    split_from_order_id
+                    split_from_order_id, customer_name_snapshot, customer_phone_snapshot,
+                    discount_amount, discount_type, service_charge, tips_amount,
+                    total_before_discount, currency_code, base_currency_code, exchange_rate,
+                    base_total_amount, discount_rule_id
                 )
-                VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, 0, ?, ?, ?, 0, ?)
             `).run(
                 newOrderId,
                 order.session_id,
@@ -2201,10 +4210,18 @@ export class POSService {
                 order.order_type || 'DINE_IN',
                 order.payment_status || 'UNPAID',
                 order.delivery_status || null,
-                data.orderId
+                data.orderId,
+                order.customer_name_snapshot || null,
+                order.customer_phone_snapshot || null,
+                order.discount_type || 'PERCENTAGE',
+                order.currency_code || null,
+                order.base_currency_code || null,
+                Number(order.exchange_rate || 1),
+                order.discount_rule_id || null
             );
 
             const selected = new Set<number>();
+            let movedQuantity = 0;
             for (const item of data.lines) {
                 const lineId = Number(item.orderLineId);
                 const quantity = Number(item.quantity);
@@ -2215,6 +4232,7 @@ export class POSService {
                 const line = this.db.prepare('SELECT * FROM order_lines WHERE id = ? AND order_id = ?').get(lineId, data.orderId) as any;
                 if (!line) throw new Error('سطر الطلب غير موجود.');
                 if (quantity - Number(line.quantity) > 0.000001) throw new Error('كمية التقسيم أكبر من كمية السطر.');
+                movedQuantity += quantity;
 
                 const unitPrice = Number(line.unit_price || 0);
                 if (Math.abs(quantity - Number(line.quantity)) < 0.000001) {
@@ -2224,8 +4242,16 @@ export class POSService {
                     this.db.prepare('UPDATE order_lines SET quantity = ?, total_price = ? WHERE id = ?')
                         .run(remaining, remaining * unitPrice, lineId);
                     this.db.prepare(`
-                        INSERT INTO order_lines (order_id, product_id, quantity, unit_price, cost_at_time, total_price, notes)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        UPDATE order_line_addons
+                        SET total_price = unit_price * quantity * ?
+                        WHERE order_line_id = ?
+                    `).run(remaining, lineId);
+                    const insertedLine = this.db.prepare(`
+                        INSERT INTO order_lines (
+                            order_id, product_id, quantity, unit_price, cost_at_time,
+                            total_price, notes, cost_recognition_status
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     `).run(
                         newOrderId,
                         line.product_id,
@@ -2233,14 +4259,80 @@ export class POSService {
                         unitPrice,
                         Number(line.cost_at_time || 0),
                         quantity * unitPrice,
-                        line.notes || null
+                        line.notes || null,
+                        line.cost_recognition_status || 'POSTED'
                     );
+                    const newLineId = Number(insertedLine.lastInsertRowid);
+                    this.db.prepare(`
+                        INSERT INTO order_line_addons (
+                            order_line_id, addon_id, addon_name, quantity, unit_price, total_price
+                        )
+                        SELECT ?, addon_id, addon_name, quantity, unit_price, unit_price * quantity * ?
+                        FROM order_line_addons
+                        WHERE order_line_id = ?
+                    `).run(newLineId, quantity, lineId);
                 }
             }
 
-            this.recalculateOrderTotal(data.orderId);
-            this.recalculateOrderTotal(newOrderId);
-            this.kdsService.createTicketsForOrder(newOrderId);
+            const remainingLineCount = Number((this.db.prepare(
+                'SELECT COUNT(*) AS count FROM order_lines WHERE order_id = ?'
+            ).get(data.orderId) as any)?.count || 0);
+            if (remainingLineCount === 0) {
+                throw new Error('لا يمكن نقل كامل الفاتورة بالتقسيم؛ اترك صنفاً واحداً على الأقل في الفاتورة الأصلية.');
+            }
+
+            const sourceSubtotal = this.roundOperationalMoney(this.getOrderSubtotal(data.orderId));
+            const createdSubtotal = this.roundOperationalMoney(this.getOrderSubtotal(newOrderId));
+            const ratio = before.subtotal > 0
+                ? createdSubtotal / before.subtotal
+                : (beforeQuantity > 0 ? movedQuantity / beforeQuantity : 0);
+            const allocated = (value: number) => this.roundOperationalMoney(value * ratio);
+
+            const createdDiscount = Math.min(allocated(before.discount), createdSubtotal);
+            const sourceDiscount = Math.min(
+                this.roundOperationalMoney(before.discount - createdDiscount),
+                sourceSubtotal
+            );
+            const createdService = allocated(before.serviceCharge);
+            const sourceService = this.roundOperationalMoney(before.serviceCharge - createdService);
+            const createdTips = allocated(before.tips);
+            const sourceTips = this.roundOperationalMoney(before.tips - createdTips);
+            const sourceTotals = {
+                subtotal: sourceSubtotal,
+                discount: sourceDiscount,
+                serviceCharge: sourceService,
+                tips: sourceTips,
+                total: this.roundOperationalMoney(sourceSubtotal - sourceDiscount + sourceService + sourceTips),
+                exchangeRate: before.exchangeRate
+            };
+            const createdTotals = {
+                subtotal: createdSubtotal,
+                discount: createdDiscount,
+                serviceCharge: createdService,
+                tips: createdTips,
+                total: this.roundOperationalMoney(createdSubtotal - createdDiscount + createdService + createdTips),
+                exchangeRate: before.exchangeRate
+            };
+            this.writeOrderOperationTotals(data.orderId, sourceTotals);
+            this.writeOrderOperationTotals(newOrderId, createdTotals);
+
+            // General order notes remain visible on both resulting bills. Item
+            // notes move with their line. KDS tickets are deliberately untouched:
+            // the kitchen already received these items before the billing split.
+            this.db.prepare(`
+                INSERT INTO order_notes (order_id, content, created_by)
+                SELECT ?, content, created_by
+                FROM order_notes
+                WHERE order_id = ?
+            `).run(newOrderId, data.orderId);
+            this.recordTableSessionEvent({
+                tableSessionId: tableSession.id,
+                eventType: 'SPLIT',
+                newTableId: tableSession.table_id,
+                orderId: newOrderId,
+                userId,
+                notes: data.reason || `تقسيم الفاتورة ${order.order_number}`
+            });
 
             this.policyService.writeAuditLog({
                 userId,
@@ -2248,20 +4340,53 @@ export class POSService {
                 entityType: 'ORDER',
                 entityId: data.orderId,
                 reason: data.reason,
-                newValue: { splitOrderId: newOrderId, lines: data.lines }
+                newValue: {
+                    splitOrderId: newOrderId,
+                    lines: data.lines,
+                    beforeTotal: before.total,
+                    originalTotal: sourceTotals.total,
+                    splitTotal: createdTotals.total
+                }
             });
             RealtimeService.emit('order.updated', { orderId: data.orderId, operation: 'split', splitOrderId: newOrderId });
-            return { orderId: newOrderId, orderNumber: newOrderNumber };
+            RealtimeService.emit('order.updated', { orderId: newOrderId, operation: 'created-by-split', sourceOrderId: data.orderId });
+            return {
+                orderId: newOrderId,
+                orderNumber: newOrderNumber,
+                original: {
+                    subtotal: sourceTotals.subtotal,
+                    discount: sourceTotals.discount,
+                    serviceCharge: sourceTotals.serviceCharge,
+                    tips: sourceTotals.tips,
+                    total: sourceTotals.total
+                },
+                created: {
+                    subtotal: createdTotals.subtotal,
+                    discount: createdTotals.discount,
+                    serviceCharge: createdTotals.serviceCharge,
+                    tips: createdTotals.tips,
+                    total: createdTotals.total
+                }
+            };
         });
         return txn();
     }
 
     mergeOrders(data: MergeOrdersDTO, userId: number) {
+        this.assertUserOrderBranch(userId, data.targetOrderId);
+        for (const sourceOrderId of data.sourceOrderIds || []) this.assertUserOrderBranch(userId, sourceOrderId);
         if (!data.targetOrderId || !data.sourceOrderIds?.length) throw new Error('يجب تحديد الطلبات المراد دمجها.');
         const txn = this.db.transaction(() => {
             const target = this.db.prepare('SELECT * FROM orders WHERE id = ?').get(data.targetOrderId) as any;
             if (!target) throw new Error('الطلب الرئيسي غير موجود.');
-            if (target.payment_status === 'PAID') throw new Error('لا يمكن دمج طلب مدفوع بالكامل.');
+            if (target.order_type !== 'DINE_IN' || target.status !== 'OPEN_CHECK' || target.payment_status !== 'UNPAID') {
+                throw new Error('الدمج متاح فقط بين حسابات صالة مفتوحة وغير مدفوعة.');
+            }
+            this.assertOrderHasNoCompletedPayments(target.id);
+            const targetSession = this.getOpenTableSessionForOrder(target.id);
+            if (!targetSession) throw new Error('الفاتورة الرئيسية غير مرتبطة بجلسة طاولة مفتوحة.');
+            const targetTotals = this.getOrderOperationTotals(target.id);
+            const combined = { ...targetTotals };
 
             const sourceIds = [...new Set(data.sourceOrderIds.filter(id => id && id !== data.targetOrderId))];
             if (!sourceIds.length) throw new Error('يجب اختيار طلب إضافي واحد على الأقل للدمج.');
@@ -2270,30 +4395,52 @@ export class POSService {
                 const source = this.db.prepare('SELECT * FROM orders WHERE id = ?').get(sourceId) as any;
                 if (!source) throw new Error('أحد الطلبات المراد دمجها غير موجود.');
                 if (source.branch_id !== target.branch_id) throw new Error('لا يمكن دمج طلبات من فروع مختلفة.');
-                if (source.payment_status === 'PAID') throw new Error('لا يمكن دمج طلب مدفوع بالكامل.');
-                if (source.status === 'VOID' || source.status === 'RETURNED') throw new Error('حالة أحد الطلبات لا تسمح بالدمج.');
+                if (source.order_type !== 'DINE_IN' || source.status !== 'OPEN_CHECK' || source.payment_status !== 'UNPAID') {
+                    throw new Error('كل الفواتير المراد دمجها يجب أن تكون حسابات صالة مفتوحة وغير مدفوعة.');
+                }
+                if (String(source.currency_code || '') !== String(target.currency_code || '') ||
+                    Math.abs(Number(source.exchange_rate || 1) - Number(target.exchange_rate || 1)) > 0.000001) {
+                    throw new Error('لا يمكن دمج فواتير بعملات أو أسعار صرف مختلفة.');
+                }
+                this.assertOrderHasNoCompletedPayments(source.id);
+                const sourceTotals = this.getOrderOperationTotals(source.id);
+                combined.subtotal = this.roundOperationalMoney(combined.subtotal + sourceTotals.subtotal);
+                combined.discount = this.roundOperationalMoney(combined.discount + sourceTotals.discount);
+                combined.serviceCharge = this.roundOperationalMoney(combined.serviceCharge + sourceTotals.serviceCharge);
+                combined.tips = this.roundOperationalMoney(combined.tips + sourceTotals.tips);
+                combined.total = this.roundOperationalMoney(combined.total + sourceTotals.total);
 
                 this.db.prepare('UPDATE order_lines SET order_id = ? WHERE order_id = ?').run(data.targetOrderId, sourceId);
                 this.db.prepare(`
+                    INSERT INTO order_notes (order_id, content, created_by)
+                    SELECT ?, '[' || ? || '] ' || content, created_by
+                    FROM order_notes
+                    WHERE order_id = ?
+                `).run(data.targetOrderId, source.order_number || sourceId, sourceId);
+                this.db.prepare(`
                     UPDATE orders
-                    SET status = 'VOID', payment_status = 'VOID', total_amount = 0, merged_into_order_id = ?
+                    SET status = 'VOID', payment_status = 'VOID', merged_into_order_id = ?
                     WHERE id = ?
                 `).run(data.targetOrderId, sourceId);
-                this.kdsService.cancelOpenTicketsForOrder(sourceId);
-                this.kdsService.createTicketsForOrder(data.targetOrderId);
+                this.kdsService.reassignTicketsToOrder(sourceId, data.targetOrderId);
             }
 
-            this.recalculateOrderTotal(data.targetOrderId);
+            // The exact stored components are summed, so the resulting bill is
+            // financially identical to all source bills without new revenue.
+            combined.total = this.roundOperationalMoney(
+                combined.subtotal - combined.discount + combined.serviceCharge + combined.tips
+            );
+            this.writeOrderOperationTotals(data.targetOrderId, combined);
             const tableSessions = this.db.prepare(`
                 SELECT id, order_id
                 FROM table_sessions
                 WHERE order_id IN (${sourceIds.map(() => '?').join(',')}, ?)
                   AND status = 'OPEN'
             `).all(...sourceIds, data.targetOrderId) as Array<{ id: string; order_id: string }>;
-            const targetSession = tableSessions.find(session => session.order_id === data.targetOrderId);
-            if (targetSession && tableSessions.length > 1) {
+            const directTargetSession = tableSessions.find(session => session.order_id === data.targetOrderId);
+            if (directTargetSession && tableSessions.length > 1) {
                 const tableService = new TableService(this.db);
-                tableService.mergeSessions(tableSessions.map(session => session.id), targetSession.id, userId, data.reason || 'دمج طلبات مطعم');
+                tableService.mergeSessions(tableSessions.map(session => session.id), directTargetSession.id, userId, data.reason || 'دمج طلبات مطعم');
             }
 
             this.policyService.writeAuditLog({
@@ -2302,15 +4449,29 @@ export class POSService {
                 entityType: 'ORDER',
                 entityId: data.targetOrderId,
                 reason: data.reason,
-                newValue: { sourceOrderIds: sourceIds }
+                newValue: { sourceOrderIds: sourceIds, resultingTotal: combined.total }
             });
             RealtimeService.emit('order.updated', { orderId: data.targetOrderId, operation: 'merge', sourceOrderIds: sourceIds });
-            return { orderId: data.targetOrderId, mergedOrderIds: sourceIds };
+            for (const sourceId of sourceIds) {
+                RealtimeService.emit('order.updated', { orderId: sourceId, operation: 'merged-into', targetOrderId: data.targetOrderId });
+            }
+            return {
+                orderId: data.targetOrderId,
+                mergedOrderIds: sourceIds,
+                totals: {
+                    subtotal: combined.subtotal,
+                    discount: combined.discount,
+                    serviceCharge: combined.serviceCharge,
+                    tips: combined.tips,
+                    total: combined.total
+                }
+            };
         });
         return txn();
     }
 
     transferOrderTable(orderId: string, tableId: number, userId: number, notes?: string | null) {
+        this.assertUserOrderBranch(userId, orderId);
         const tableService = new TableService(this.db);
         const result = tableService.assignOrderToTable(orderId, tableId, userId, notes || null);
         this.policyService.writeAuditLog({
@@ -2324,7 +4485,222 @@ export class POSService {
         return result;
     }
 
+    // An order may be corrected only during the first ORDER_EDIT_WINDOW_MINUTES after it was
+    // created. The window is enforced on the server clock for everyone (managers included).
+    private static readonly ORDER_EDIT_WINDOW_MINUTES = 20;
+
+    getOrderEditState(order: any): {
+        editable: boolean;
+        windowMinutes: number;
+        remainingSeconds: number;
+        reason: string | null;
+    } {
+        const windowMinutes = POSService.ORDER_EDIT_WINDOW_MINUTES;
+        const raw = String(order?.created_at || '').trim().replace(' ', 'T');
+        const createdMs = Date.parse(/(?:[zZ]|[+-]\d\d:?\d\d)$/.test(raw) ? raw : `${raw}Z`);
+        const remainingSeconds = Number.isFinite(createdMs)
+            ? Math.max(0, Math.floor((createdMs + windowMinutes * 60_000 - Date.now()) / 1000))
+            : 0;
+        const state = (reason: string | null) => ({
+            editable: reason === null,
+            windowMinutes,
+            remainingSeconds: reason === null ? remainingSeconds : 0,
+            reason
+        });
+
+        if (!order) return state('الطلب غير موجود.');
+        if (String(order.status || '') === 'VOID') return state('الطلب ملغى ولا يمكن تعديله.');
+        if (remainingSeconds <= 0) {
+            return state(`انتهت مهلة تعديل الطلب (${windowMinutes} دقيقة). لا يمكن تعديله بعد الآن.`);
+        }
+        const session = this.db.prepare('SELECT status FROM pos_sessions WHERE id = ?').get(order.session_id) as any;
+        if (!session || session.status !== 'OPEN') return state('جلسة البيع مغلقة، لا يمكن تعديل الطلب.');
+        if (Number(order.discount_amount || 0) > 0) {
+            return state('الطلب عليه خصم؛ ألغِه بموافقة المدير وأنشئ طلباً جديداً بدل تعديله.');
+        }
+        if (String(order.order_type || '') === 'DINE_IN' && String(order.table_number || '').trim()) {
+            return state('طلب الصالة المرتبط بطاولة يُعدَّل بإضافة الأصناف إلى حساب الطاولة.');
+        }
+        const hasReturns = this.db.prepare('SELECT 1 FROM returns WHERE original_order_id = ? LIMIT 1').get(order.id);
+        if (hasReturns) return state('الطلب عليه مرتجعات ولا يمكن تعديله.');
+        return state(null);
+    }
+
+    // Replaces the order's items inside the edit window. All effects of the original order
+    // (stock, journal, payment, KDS) are reversed and the corrected order is created in the
+    // SAME transaction, so a failure leaves the original order untouched.
+    editOrder(
+        orderId: string,
+        input: { items: CreateOrderDTO['items']; printNow?: boolean },
+        userId: number
+    ) {
+        if (!input.items || input.items.length === 0) {
+            throw new Error('يجب أن يحتوي الطلب المعدَّل على صنف واحد على الأقل.');
+        }
+        this.assertUserOrderBranch(userId, orderId);
+        const order = this.db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as any;
+        if (!order) throw new Error('الطلب غير موجود.');
+        const state = this.getOrderEditState(order);
+        if (!state.editable) throw new Error(state.reason || 'لا يمكن تعديل الطلب.');
+
+        const session = this.db.prepare('SELECT id, user_id, branch_id, station_id FROM pos_sessions WHERE id = ?')
+            .get(order.session_id) as any;
+        if (!session || Number(session.user_id) !== Number(userId)) {
+            throw new Error('يمكن تعديل الطلب من كاشير الجلسة التي أنشأته فقط.');
+        }
+
+        const originalNotes = (this.db.prepare('SELECT content FROM order_notes WHERE order_id = ? ORDER BY id').all(orderId) as any[])
+            .map(note => String(note.content || '').trim())
+            .filter(Boolean);
+        const isPaid = order.payment_status === 'PAID';
+        const dto: CreateOrderDTO = {
+            sessionId: String(order.session_id),
+            customerId: order.customer_id ?? undefined,
+            customerName: order.customer_name_snapshot || undefined,
+            customerPhone: order.customer_phone_snapshot || undefined,
+            items: input.items,
+            notes: originalNotes.length > 0 ? originalNotes : undefined,
+            tableNumber: order.table_number || undefined,
+            orderType: order.order_type,
+            paymentMode: isPaid ? 'PAY_NOW' : 'PAY_LATER',
+            paymentMethod: isPaid ? (order.payment_method || 'CASH') : undefined,
+            deliveryPersonName: order.delivery_person_name || undefined,
+            deliveryPhone: order.delivery_phone || undefined,
+            deliveryAddress: order.delivery_address || undefined,
+            deliveryNotes: order.delivery_notes || undefined,
+            deliveryCourierId: order.delivery_courier_id || undefined,
+            deliveryCourierOneTime: Number(order.delivery_courier_one_time || 0) === 1 || undefined,
+            deliveryCommissionType: order.delivery_commission_type || undefined,
+            serviceCharge: Number(order.service_charge || 0) || undefined,
+            tipsAmount: Number(order.tips_amount || 0) || undefined,
+            receiptIntent: 'NONE',
+            kitchenIntent: 'NONE'
+        };
+
+        let replacement: ReturnType<POSService['createOrder']> | undefined;
+        this.db.transaction(() => {
+            this.applyOrderVoidEffects(
+                { ...order, branch_id: session.branch_id ?? order.branch_id },
+                orderId,
+                'تعديل الطلب خلال مهلة التعديل',
+                userId,
+                null,
+                'تحرير الطاولة بعد تعديل الطلب'
+            );
+            replacement = this.createOrder(dto, userId);
+        })();
+        if (!replacement) throw new Error('تعذر إنشاء الطلب المعدَّل.');
+        const newOrderId = String((replacement as any).orderId);
+        const newOrderNumber = String((replacement as any).orderNumber);
+
+        // The old kitchen/receipt papers that were not printed yet must never reach the printer.
+        this.db.prepare(`
+            UPDATE print_jobs
+            SET status = 'FAILED', error_message = 'أُلغيت بسبب تعديل الطلب', updated_at = datetime('now')
+            WHERE status = 'PENDING' AND payload LIKE ?
+        `).run(`%"order_id":"${orderId}"%`);
+        const addNote = this.db.prepare('INSERT INTO order_notes (order_id, content, created_by) VALUES (?, ?, ?)');
+        addNote.run(orderId, `تم تعديل الطلب واستُبدل بالطلب ${newOrderNumber}`, userId);
+        addNote.run(newOrderId, `طلب معدَّل عن الطلب ${order.order_number}`, userId);
+
+        this.policyService.writeAuditLog({
+            userId,
+            action: 'POS.ORDER_EDIT',
+            entityType: 'ORDER',
+            entityId: orderId,
+            reason: 'تعديل الطلب خلال مهلة التعديل',
+            newValue: { replacedBy: newOrderId, replacedByNumber: newOrderNumber }
+        });
+        RealtimeService.emit('order.voided', { orderId, reason: 'تعديل الطلب' });
+        RealtimeService.emit('order.created', { orderId: newOrderId, orderNumber: newOrderNumber });
+
+        let printJobs: Array<{ id: string; type: string }> = [];
+        let printErrors: Array<{ type: 'RECEIPT' | 'KOT'; message: string }> = [];
+        if (input.printNow !== false) {
+            const decisions = this.resolvePrintDecisions({ ...dto, receiptIntent: 'DEFAULT', kitchenIntent: 'DEFAULT' });
+            const types: Array<'RECEIPT' | 'KOT'> = [];
+            if (decisions.receipt === 'PRINT') types.push('RECEIPT');
+            if (decisions.kitchen === 'PRINT') types.push('KOT');
+            if (types.length > 0) {
+                const detailed = this.queueOrderPrintJobsDetailed(newOrderId, session.branch_id ?? null, types, session.station_id ?? undefined);
+                printJobs = detailed.jobs;
+                printErrors = detailed.errors;
+            }
+        }
+
+        return {
+            ...this.mapStoredOrderResult(newOrderId),
+            replacedOrderId: orderId,
+            replacedOrderNumber: order.order_number,
+            printJobs,
+            printErrors
+        };
+    }
+
+    // Reverses every effect of a sale (status, payments, stock, journal, KDS, table).
+    // Shared by voidOrder (manager-approved) and editOrder (inside the edit window).
+    private applyOrderVoidEffects(
+        order: any,
+        orderId: string,
+        reason: string,
+        userId: number,
+        approvedBy: number | null | undefined,
+        releaseNote = 'تحرير الطاولة بعد إلغاء الطلب'
+    ) {
+        const lines = this.db.prepare(`
+            SELECT product_id, quantity, COALESCE(cost_at_time, 0) as cost_at_time,
+                   COALESCE(cost_recognition_status, 'POSTED') as cost_recognition_status
+            FROM order_lines
+            WHERE order_id = ?
+        `).all(orderId) as Array<{ product_id: number; quantity: number; cost_at_time: number; cost_recognition_status: string }>;
+
+        this.db.prepare(`
+            UPDATE orders 
+            SET status = 'VOID',
+                payment_status = 'VOID',
+                delivery_commission_status = CASE 
+                    WHEN delivery_commission_status = 'EARNED' THEN 'CANCELLED' 
+                    ELSE delivery_commission_status 
+                END,
+                void_reason = ?,
+                voided_by = ?,
+                voided_at = datetime('now'),
+                void_approved_by = ?
+            WHERE id = ?
+        `).run(reason, userId, approvedBy || null, orderId);
+
+        this.db.prepare("UPDATE payments SET status = 'VOID' WHERE order_id = ?").run(orderId);
+
+        if (this.hasInventoryDeduction(orderId)) {
+            for (const line of lines) {
+                if (line.cost_recognition_status !== 'POSTED') continue;
+                this.inventoryService.processReturn(
+                    line.product_id,
+                    line.quantity,
+                    `VOID-${orderId}`,
+                    order.branch_id ?? null,
+                    userId,
+                    line.cost_at_time
+                );
+            }
+        }
+
+        const entries = this.db.prepare(`
+            SELECT id
+            FROM journal_entries
+            WHERE source_id = ? AND posted = 1
+        `).all(orderId) as Array<{ id: string }>;
+        for (const entry of entries) {
+            this.accountingService.reverseEntry(entry.id, userId);
+        }
+
+        this.kdsService.cancelOpenTicketsForOrder(orderId);
+
+        this.releaseManagedTableForOrder(orderId, userId, releaseNote);
+    }
+
     async voidOrder(data: { orderId: string, reason: string, managerUsername?: string, managerPassword?: string }, userId: number) {
+        this.assertUserOrderBranch(userId, data.orderId);
         const order = this.db.prepare(`
             SELECT o.*, s.branch_id
             FROM orders o
@@ -2351,58 +4727,9 @@ export class POSService {
             userId
         });
 
-        const txn = this.db.transaction(() => {
-            const lines = this.db.prepare(`
-                SELECT product_id, quantity, COALESCE(cost_at_time, 0) as cost_at_time
-                FROM order_lines
-                WHERE order_id = ?
-            `).all(data.orderId) as Array<{ product_id: number; quantity: number; cost_at_time: number }>;
-
-            this.db.prepare(`
-                UPDATE orders 
-                SET status = 'VOID',
-                    payment_status = 'VOID',
-                    delivery_commission_status = CASE 
-                        WHEN delivery_commission_status = 'EARNED' THEN 'CANCELLED' 
-                        ELSE delivery_commission_status 
-                    END,
-                    void_reason = ?,
-                    voided_by = ?,
-                    voided_at = datetime('now'),
-                    void_approved_by = ?
-                WHERE id = ?
-            `).run(data.reason, userId, approvedBy || null, data.orderId);
-
-            this.db.prepare("UPDATE payments SET status = 'VOID' WHERE order_id = ?").run(data.orderId);
-
-            if (this.hasInventoryDeduction(data.orderId)) {
-                for (const line of lines) {
-                    this.inventoryService.processReturn(
-                        line.product_id,
-                        line.quantity,
-                        `VOID-${data.orderId}`,
-                        order.branch_id ?? null,
-                        userId,
-                        line.cost_at_time
-                    );
-                }
-            }
-
-            const entries = this.db.prepare(`
-                SELECT id
-                FROM journal_entries
-                WHERE source_id = ? AND posted = 1
-            `).all(data.orderId) as Array<{ id: string }>;
-            for (const entry of entries) {
-                this.accountingService.reverseEntry(entry.id, userId);
-            }
-
-            this.kdsService.cancelOpenTicketsForOrder(data.orderId);
-
-            this.releaseManagedTableForOrder(data.orderId, userId, 'تحرير الطاولة بعد إلغاء الطلب');
-        });
-
-        txn();
+        this.db.transaction(() => {
+            this.applyOrderVoidEffects(order, data.orderId, data.reason, userId, approvedBy);
+        })();
 
         this.policyService.writeAuditLog({
             userId,
@@ -2418,6 +4745,7 @@ export class POSService {
     }
 
     async reprintReceipt(data: { orderId: string, managerUsername?: string, managerPassword?: string, reason?: string }, userId: number) {
+        this.assertUserOrderBranch(userId, data.orderId);
         const order = this.db.prepare('SELECT reprint_count, session_id FROM orders WHERE id = ?').get(data.orderId) as any;
         if (!order) throw new Error('Order not found');
 
@@ -2441,8 +4769,14 @@ export class POSService {
             approvedBy
         });
 
-        const session = this.db.prepare('SELECT branch_id FROM pos_sessions WHERE id = ?').get(order.session_id) as any;
-        this.queueOrderPrintJobs(data.orderId, session?.branch_id || null, true, ['RECEIPT']);
+        const session = this.db.prepare('SELECT branch_id, station_id FROM pos_sessions WHERE id = ?').get(order.session_id) as any;
+        this.queueOrderPrintJobs(
+            data.orderId,
+            session?.branch_id || null,
+            true,
+            ['RECEIPT'],
+            session?.station_id || undefined
+        );
 
         return { success: true };
     }

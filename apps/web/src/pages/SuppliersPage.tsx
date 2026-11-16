@@ -7,11 +7,13 @@ import { BackButton } from '../components/BackButton';
 import PermissionGate from '../components/PermissionGate';
 import { PERMISSIONS } from '../lib/permissions';
 import { Supplier } from '../types/invoices';
+import { useCurrencyFormatter } from '../hooks/useCurrencyFormatter';
 
 export const SuppliersPage: React.FC = () => {
     const api = useApi();
     const navigate = useNavigate();
     const { t } = useTranslation();
+    const { formatCurrency } = useCurrencyFormatter();
     const [suppliers, setSuppliers] = useState<Supplier[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState('');
@@ -24,11 +26,11 @@ export const SuppliersPage: React.FC = () => {
             const data = await api<{ items: Supplier[] }>('/suppliers');
             setSuppliers(data.items || []);
         } catch (err: any) {
-            setError(err?.message || 'Failed to load suppliers');
+            setError(err?.message || t('suppliers.errors.load'));
         } finally {
             setIsLoading(false);
         }
-    }, [api]);
+    }, [api, t]);
 
     useEffect(() => {
         loadSuppliers();
@@ -64,6 +66,21 @@ export const SuppliersPage: React.FC = () => {
             )
         },
         {
+            header: t('suppliers.fields.currentBalance'),
+            accessorKey: 'current_balance',
+            cell: (row) => (
+                <div>
+                    <strong>{formatCurrency(Number(row.current_balance || 0))}</strong>
+                    <div className="text-xs text-gray-500">
+                        {t('suppliers.invoicePaymentCount', {
+                            invoices: row.posted_invoice_count || 0,
+                            payments: row.payment_count || 0
+                        })}
+                    </div>
+                </div>
+            )
+        },
+        {
             header: t('common.status'),
             accessorKey: 'is_active',
             cell: (row) => (
@@ -79,7 +96,7 @@ export const SuppliersPage: React.FC = () => {
                     <Button variant="ghost" size="sm" onClick={(e) => { e.stopPropagation(); navigate(`/suppliers/payment?supplierId=${row.id}`); }}>
                         {t('suppliers.actions.recordPayment')}
                     </Button>
-                    <Button variant="ghost" size="sm" onClick={(e) => { e.stopPropagation(); navigate(`/ledger?accountId=${row.payable_account_id}`); }}>
+                    <Button variant="ghost" size="sm" onClick={(e) => { e.stopPropagation(); navigate(`/suppliers/${row.id}/statement`); }}>
                         {t('suppliers.actions.viewStatement')}
                     </Button>
                 </div>
@@ -107,7 +124,7 @@ export const SuppliersPage: React.FC = () => {
                 )}
             />
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
                 <Card>
                     <CardHeader>
                         <CardTitle>{t('suppliers.stats.totalSuppliers')}</CardTitle>
@@ -126,6 +143,16 @@ export const SuppliersPage: React.FC = () => {
                             value={search}
                             onChange={(e) => setSearch(e.target.value)}
                         />
+                    </CardContent>
+                </Card>
+                <Card>
+                    <CardHeader>
+                        <CardTitle>{t('suppliers.stats.activePayables')}</CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                        <div className="text-2xl font-bold">
+                            {formatCurrency(suppliers.reduce((sum, supplier) => sum + Number(supplier.current_balance || 0), 0))}
+                        </div>
                     </CardContent>
                 </Card>
             </div>
