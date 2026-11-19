@@ -139,9 +139,9 @@ export async function posRoutes(fastify: FastifyInstance) {
     const service = new POSService(db);
 
     fastify.get('/pos/sessions/all', {
-        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_CLOSE_SESSION)]
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SESSION_VIEW_ALL)]
     }, async (request, reply) => {
-        return service.listAllOpenSessions();
+        return service.listAllOpenSessions(request.user!.userId);
     });
 
     fastify.post('/pos/sessions/open', {
@@ -205,6 +205,7 @@ export async function posRoutes(fastify: FastifyInstance) {
         const body = parseBody(CloseSessionBodySchema, request.body, reply);
         if (!body) return;
         const userId = (request as any).user?.userId;
+        if (!userId) return sendAppError(reply, new AppError('UNAUTHORIZED', 401));
         try {
             return await service.closeSession({
                 sessionId: String(body.sessionId),
@@ -216,6 +217,7 @@ export async function posRoutes(fastify: FastifyInstance) {
                 userId
             });
         } catch (err: any) {
+            if (err instanceof AppError) return sendAppError(reply, err);
             // The generic error contract strips free-text messages, which hid the real
             // reason a shift could not be closed. Map the known business rules to codes.
             const code = classifyCloseSessionError(String(err?.message || ''));
@@ -431,7 +433,7 @@ export async function posRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SALE)]
     }, async (request, reply) => {
         const { sessionId } = request.params as any;
-        return service.getSessionStats(sessionId);
+        return service.getSessionStats(sessionId, request.user!.userId);
     });
 
     fastify.post('/pos/cash-in', {

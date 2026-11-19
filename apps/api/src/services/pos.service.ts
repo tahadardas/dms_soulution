@@ -14,6 +14,8 @@ import { DiscountService } from './discount.service';
 import { PERMISSIONS } from '../config/permissions';
 import { CurrencyService } from './currencyService';
 import { CashReconciliationService } from './cashReconciliationService';
+import { PermissionService } from './permissionService';
+import { AppError } from '../errors/errorContract';
 
 // The database stores UTC ("YYYY-MM-DD HH:MM:SS"). Printed papers show the clock of the
 // computer the program runs on, so convert with the machine's own time zone.
@@ -624,6 +626,7 @@ export class POSService {
     }
 
     async closeSession(data: CloseSessionDTO) {
+        this.requireSessionAccess(data.sessionId, data.userId, PERMISSIONS.POS_SESSION_ADMIN_CLOSE, true);
         // 1. Get pending delivery count for this session
         const pending = this.db.prepare(`
             SELECT COUNT(*) as count 
@@ -697,8 +700,8 @@ export class POSService {
     getActiveSession(userId: number, stationId?: string, strictStation = false) {
         if (strictStation && stationId) {
             return this.db.prepare(
-                "SELECT id, status, branch_id, start_time, station_id, user_id FROM pos_sessions WHERE station_id = ? AND status = 'OPEN' ORDER BY start_time DESC LIMIT 1"
-            ).get(stationId) || null;
+                "SELECT id, status, branch_id, start_time, station_id, user_id FROM pos_sessions WHERE station_id = ? AND user_id = ? AND status = 'OPEN' ORDER BY start_time DESC LIMIT 1"
+            ).get(stationId, userId) || null;
         }
 
         let sql = "SELECT id, status, branch_id, start_time, station_id, user_id FROM pos_sessions WHERE user_id = ? AND status = 'OPEN'";
@@ -714,7 +717,10 @@ export class POSService {
         return this.db.prepare(sql).get(...params);
     }
 
-    getSessionStats(sessionId: string) {
+    getSessionStats(sessionId: string, actorUserId?: number) {
+        if (actorUserId !== undefined) {
+            this.requireSessionAccess(sessionId, actorUserId, PERMISSIONS.POS_SESSION_VIEW_ALL, false);
+        }
         const session = this.db.prepare('SELECT opening_cash FROM pos_sessions WHERE id = ?').get(sessionId) as { opening_cash: number } | undefined;
         const sessionInfo = this.db.prepare(`
             SELECT s.id, s.user_id, u.username as user_name, s.branch_id, b.name as branch_name,
@@ -838,6 +844,7 @@ export class POSService {
             throw new Error('Cash In / Cash Out يدعمان النقد فقط.');
         }
 
+        this.requireSessionAccess(data.sessionId, userId, PERMISSIONS.POS_SESSION_ADMIN_CLOSE, true);
         const session = this.db.prepare(`
             SELECT id, branch_id
             FROM pos_sessions
@@ -903,21 +910,73 @@ export class POSService {
         return this.recordCashMovement('CASH_OUT', data, userId);
     }
 
-    listAllOpenSessions() {
+    listAllOpenSessions(actorUserId?: number) {
+        const params: Array<number> = [];
+        let scope = '';
+        if (actorUserId !== undefined) {
+            const actor = this.getActiveUserAccess(actorUserId);
+            const mayViewAll = new PermissionService(this.db).hasPermission(
+                actor.id,
+                actor.role_id,
+                PERMISSIONS.POS_SESSION_VIEW_ALL
+            );
+            if (!mayViewAll) {
+                scope = ' AND s.user_id = ?';
+                params.push(actor.id);
+            } else if (actor.role_id !== 'admin') {
+                scope = ' AND s.branch_id = ?';
+                params.push(Number(actor.branch_id));
+            }
+        }
         const sessions = this.db.prepare(`
             SELECT s.id, s.user_id, u.username as user_name, s.branch_id, b.name as branch_name, 
-                   s.start_time, s.opening_cash
+                   s.start_time, s.opening_cash, s.station_id
             FROM pos_sessions s
             JOIN users u ON u.id = s.user_id
             LEFT JOIN branches b ON b.id = s.branch_id
-            WHERE s.status = 'OPEN'
+            WHERE s.status = 'OPEN'${scope}
             ORDER BY s.start_time DESC
-        `).all() as any[];
+        `).all(...params) as any[];
 
         return sessions.map(s => ({
             ...s,
             stats: this.getSessionStats(s.id)
         }));
+    }
+
+    private getActiveUserAccess(userId: number): { id: number; role_id: string; branch_id: number | null } {
+        const actor = this.db.prepare(`
+            SELECT id, role_id, branch_id
+            FROM users
+            WHERE id = ? AND COALESCE(is_active, 1) = 1
+        `).get(userId) as { id: number; role_id: string; branch_id: number | null } | undefined;
+        if (!actor) throw new AppError('USER_INACTIVE', 403);
+        return actor;
+    }
+
+    private requireSessionAccess(
+        sessionId: string,
+        actorUserId: number,
+        permissionForOtherUsers: string,
+        requireOpen: boolean
+    ): { id: string; user_id: number; branch_id: number | null; status: string } {
+        const session = this.db.prepare(`
+            SELECT id, user_id, branch_id, status
+            FROM pos_sessions
+            WHERE id = ?
+        `).get(sessionId) as { id: string; user_id: number; branch_id: number | null; status: string } | undefined;
+        if (!session) throw new AppError('SESSION_NOT_FOUND', 404);
+        if (requireOpen && session.status !== 'OPEN') throw new AppError('SESSION_ALREADY_CLOSED', 409);
+
+        const actor = this.getActiveUserAccess(actorUserId);
+        if (Number(session.user_id) === Number(actor.id)) return session;
+        if (actor.role_id !== 'admin' && Number(actor.branch_id || 0) !== Number(session.branch_id || 0)) {
+            throw new AppError('SESSION_BRANCH_FORBIDDEN', 403);
+        }
+        if (!new PermissionService(this.db).hasPermission(actor.id, actor.role_id, permissionForOtherUsers)) {
+            throw new AppError('SESSION_OWNERSHIP_REQUIRED', 403);
+        }
+        return session;
     }
 
     private getAccountIds() {

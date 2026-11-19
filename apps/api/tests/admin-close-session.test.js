@@ -33,6 +33,27 @@ test('administrator closes any session, even a large cash difference or their ow
             () => pos.closeSession({ sessionId: third.id, closingCash: 40, reason: 'Large shortage', userId: cashierId }),
             /يتطلب موافقة مدير/
         );
+
+        const attackerId = Number(db.prepare(`
+            INSERT INTO users (username, password_hash, role_id, branch_id)
+            VALUES (?, ?, ?, ?)
+        `).run('cashier-session-scope', 'not-used', 'cashier', 1).lastInsertRowid);
+        pos.openSession({ userId: cashierId, branchId: 1, openingCash: 0, stationId: 'OWNER-STATION' });
+        assert.equal(pos.getActiveSession(attackerId, 'OWNER-STATION', true), null);
+
+        await assert.rejects(
+            () => pos.closeSession({ sessionId: third.id, closingCash: 100, userId: attackerId }),
+            { code: 'SESSION_OWNERSHIP_REQUIRED', statusCode: 403 }
+        );
+        assert.throws(
+            () => pos.getSessionStats(third.id, attackerId),
+            { code: 'SESSION_OWNERSHIP_REQUIRED', statusCode: 403 }
+        );
+        await assert.rejects(
+            () => pos.cashIn({ sessionId: third.id, amount: 10, reason: 'unauthorized' }, attackerId),
+            { code: 'SESSION_OWNERSHIP_REQUIRED', statusCode: 403 }
+        );
+        assert.deepEqual(pos.listAllOpenSessions(attackerId), []);
     } finally {
         db.close();
     }

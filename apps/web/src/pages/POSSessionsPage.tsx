@@ -28,6 +28,7 @@ interface Session {
         totalReturns: number;
         totalDiscounts: number;
         netAmount: number;
+        expectedCash: number;
     };
     current_cash?: number;
 }
@@ -120,7 +121,7 @@ const POSSessionsPage: React.FC = () => {
             header: t('pos.currentCash', 'Current Cash'),
             cell: (row: Session) => (
                 <span style={{ fontWeight: 'bold', color: '#10b981' }}>
-                    {formatCurrency(row.opening_cash + row.stats.netAmount)}
+                    {formatCurrency(row.stats.expectedCash)}
                 </span>
             )
         },
@@ -140,7 +141,7 @@ const POSSessionsPage: React.FC = () => {
                         size="sm" 
                         onClick={() => {
                             setClosingSession(row);
-                            setClosingCash((row.opening_cash + row.stats.netAmount).toString());
+                            setClosingCash(row.stats.expectedCash.toString());
                         }}
                     >
                         {t('pos.closeSession')}
