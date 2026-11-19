@@ -4,6 +4,7 @@ import { SettingsService } from './settingsService';
 import { AuditService } from './audit';
 import bcrypt from 'bcryptjs';
 import { PERMISSIONS } from '../config/permissions';
+import type { PermissionCode } from '../config/permissions';
 import { PermissionService } from './permissionService';
 import { CashReconciliationService } from './cashReconciliationService';
 
@@ -34,7 +35,7 @@ export class PolicyService {
         entityId?: string,
         requestedBy?: number,
         reason?: string,
-        requiredPermission?: string
+        requiredPermission?: PermissionCode
     ) {
         if (!managerUsername || !managerPassword) {
             throw new Error('Manager approval is required for this action.');
@@ -61,24 +62,10 @@ export class PolicyService {
             throw new Error('لا يمكن للمستخدم الموافقة على عمليته الخاصة.');
         }
 
-        // Strictly enforce permissions
-        const permCodes = new Set(new PermissionService(this.db).getEffectivePermissions(manager.id, manager.role_id));
-
-        // Manager must have either ALL_ACCESS, MANAGER_APPROVAL, or the specific required permission
-        const hasApprovalAuthority =
-            permCodes.has('ALL_ACCESS') ||
-            permCodes.has('MANAGER_APPROVAL') ||
-            (requiredPermission ? permCodes.has(requiredPermission) : false);
-
-        // Fallback: if no requiredPermission is passed, also accept legacy broad permissions
-        const hasLegacyAuthority = !requiredPermission && (
-            permCodes.has(PERMISSIONS.POS_VOID) ||
-            permCodes.has(PERMISSIONS.POS_DISCOUNT) ||
-            permCodes.has(PERMISSIONS.POS_CLOSE_SESSION) ||
-            permCodes.has(PERMISSIONS.POS_RETURNS)
-        );
-
-        if (!hasApprovalAuthority && !hasLegacyAuthority) {
+        const permissionService = new PermissionService(this.db);
+        const approvalPermissions: PermissionCode[] = [PERMISSIONS.MANAGER_APPROVAL];
+        if (requiredPermission) approvalPermissions.push(requiredPermission);
+        if (!permissionService.hasAnyPermission(manager.id, manager.role_id, approvalPermissions)) {
             throw new Error('هذا المستخدم لا يملك صلاحية الموافقة على هذه العملية.');
         }
 
@@ -183,7 +170,7 @@ export class PolicyService {
                 if (!input.managerUsername) {
                     throw new Error(`يوجد فرق صندوق بقيمة ${cashDifference}. يتطلب موافقة مدير.`);
                 }
-                const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'CLOSE_SESSION_CASH_DIFF', 'POS_SESSION', input.sessionId, input.userId, input.reason, 'POS_SESSION_CLOSE_APPROVE');
+                const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'CLOSE_SESSION_CASH_DIFF', 'POS_SESSION', input.sessionId, input.userId, input.reason, PERMISSIONS.POS_SESSION_CLOSE_APPROVE);
                 closeApprovedBy = approval.managerId;
             }
         }
@@ -198,7 +185,7 @@ export class PolicyService {
                     if (!input.managerUsername) {
                         throw new Error('يوجد طلبات توصيل معلقة. يتطلب موافقة مدير لإغلاق الجلسة.');
                     }
-                    const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'CLOSE_SESSION_PENDING_DELIVERY', 'POS_SESSION', input.sessionId, input.userId, input.reason, 'POS_SESSION_CLOSE_APPROVE');
+                    const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'CLOSE_SESSION_PENDING_DELIVERY', 'POS_SESSION', input.sessionId, input.userId, input.reason, PERMISSIONS.POS_SESSION_CLOSE_APPROVE);
                     closeApprovedBy = approval.managerId;
                 }
             }
@@ -285,7 +272,7 @@ export class PolicyService {
         let approvedBy: number | undefined;
         if (settings.managerRequiredReturnAmount > 0 && input.returnTotal >= settings.managerRequiredReturnAmount) {
             if (!input.managerUsername) throw new Error(`إرجاع مبلغ ${input.returnTotal} يتطلب موافقة مدير.`);
-            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'RETURN_ORDER', 'ORDER', input.originalOrderId, input.userId, input.reason, 'POS_RETURN_APPROVE');
+            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'RETURN_ORDER', 'ORDER', input.originalOrderId, input.userId, input.reason, PERMISSIONS.POS_RETURN_APPROVE);
             approvedBy = approval.managerId;
         }
 
@@ -311,7 +298,7 @@ export class PolicyService {
         let approvedBy: number | undefined;
         if ((input.isPaid && settings.managerRequiredVoidAfterPayment) || input.isPrinted) {
             if (!input.managerUsername) throw new Error('إلغاء هذا الطلب يتطلب موافقة مدير.');
-            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'VOID_ORDER', 'ORDER', input.orderId, input.userId, input.reason, 'POS_ORDER_VOID_APPROVE');
+            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'VOID_ORDER', 'ORDER', input.orderId, input.userId, input.reason, PERMISSIONS.POS_ORDER_VOID_APPROVE);
             approvedBy = approval.managerId;
         }
 
@@ -338,7 +325,7 @@ export class PolicyService {
 
         if (requiresManager) {
             if (!input.managerUsername) throw new Error('قيمة الخصم تتجاوز صلاحياتك وتتطلب موافقة مدير.');
-            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'APPLY_DISCOUNT', 'ORDER', undefined, input.userId, input.reason, 'POS_DISCOUNT_APPROVE');
+            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'APPLY_DISCOUNT', 'ORDER', undefined, input.userId, input.reason, PERMISSIONS.POS_DISCOUNT_APPROVE);
             approvedBy = approval.managerId;
         }
 
@@ -353,7 +340,7 @@ export class PolicyService {
         let approvedBy: number | undefined;
         if (input.reprintCount > 0 && settings.managerRequiredReprint) {
             if (!input.managerUsername) throw new Error('إعادة طباعة هذا الإيصال تتطلب موافقة مدير.');
-            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'REPRINT_RECEIPT', 'ORDER', input.orderId, input.userId, input.reason, 'POS_REPRINT_APPROVE');
+            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'REPRINT_RECEIPT', 'ORDER', input.orderId, input.userId, input.reason, PERMISSIONS.POS_REPRINT_APPROVE);
             approvedBy = approval.managerId;
         }
 

@@ -863,7 +863,7 @@ export class POSService {
                 data.sessionId,
                 userId,
                 reason,
-                'POS_CASH_OUT_APPROVE'
+                PERMISSIONS.POS_CASH_OUT_APPROVE
             );
             approvedBy = approval.managerId;
         }
