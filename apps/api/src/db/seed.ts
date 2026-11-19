@@ -9,6 +9,7 @@ import { isProduction } from "../config/security";
 import { DEFAULT_PRINT_TEMPLATES } from "../config/defaultPrintTemplates";
 import { seedInventoryStockFromProducts } from "./seed-inventory-stock";
 import { SYRIAN_RESTAURANT_COA } from "./migrations/0070_syrian_restaurant_chart_of_accounts";
+import { assertStrongPassword } from "../security/passwordPolicy";
 
 const DEFAULT_ADMIN_HASH =
   "$2b$10$e.3HgANwqDX5o8Rv7WqxpOXPJFjEvF5TFko8SooiEW4ASlVV8rFSS";
@@ -57,19 +58,16 @@ export function seedDatabase(db: Database): void {
       existingAdmin &&
       LEGACY_DEFAULT_ADMIN_HASHES.includes(existingAdmin.password_hash)
     ) {
-      // throw new Error('Production cannot run with the default admin/admin123 credentials.');
-      console.warn(
-        "Warning: Running in production with default admin credentials.",
-      );
+      db.prepare(`
+        UPDATE users
+        SET must_change_password = 1,
+            token_version = COALESCE(token_version, 0) + 1
+        WHERE id = ?
+      `).run(existingAdmin.id);
     }
 
     const bootstrapPassword = process.env.DMS_BOOTSTRAP_ADMIN_PASSWORD;
-    if (!existingAdmin && isProduction() && !bootstrapPassword) {
-      // throw new Error('DMS_BOOTSTRAP_ADMIN_PASSWORD is required to create the initial production admin user.');
-      console.warn(
-        "Warning: Creating initial admin without DMS_BOOTSTRAP_ADMIN_PASSWORD.",
-      );
-    }
+    if (!existingAdmin && isProduction() && bootstrapPassword) assertStrongPassword(bootstrapPassword);
 
     insertUser.run({
       username: "admin",

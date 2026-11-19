@@ -4,6 +4,7 @@ import { getDB } from '../database';
 import { getJwtSecret, getRefreshSecret, getRecoveryCode } from '../config/security';
 import { AuditService } from './audit';
 import { PermissionService } from './permissionService';
+import { assertStrongPassword } from '../security/passwordPolicy';
 
 const SECRET_KEY = getJwtSecret();
 const REFRESH_SECRET_KEY = getRefreshSecret();
@@ -71,12 +72,7 @@ export class AuthService {
     }
 
     static async changePassword(userId: number, currentPassword: string, newPassword: string) {
-        if (!newPassword || newPassword.length < 8) {
-            throw new Error('New password must be at least 8 characters.');
-        }
-        if (newPassword === 'admin123') {
-            throw new Error('The default admin password cannot be reused.');
-        }
+        assertStrongPassword(newPassword);
         const db = getDB();
         const user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as (User & { password_hash: string }) | undefined;
         if (!user) {
@@ -181,12 +177,7 @@ export class AuthService {
     }
 
     static async resetPassword(username: string, recoveryCode: string, newPassword: string) {
-        if (!newPassword || newPassword.length < 8) {
-            throw new Error('كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل.');
-        }
-        if (newPassword === 'admin123') {
-            throw new Error('لا يمكن استخدام كلمة المرور الافتراضية.');
-        }
+        assertStrongPassword(newPassword);
 
         const db = getDB();
         const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username) as (User & { password_hash: string }) | undefined;

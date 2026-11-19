@@ -13,7 +13,7 @@ const UserPermissionBodySchema = z.object({
 
 const UserMutationSchema = z.object({
     username: z.string().trim().min(3).max(80),
-    password: z.string().min(8).max(128).optional(),
+    password: z.string().min(1).max(128).optional(),
     role_id: z.string().trim().min(1).max(80),
     branch_id: z.number().int().positive().nullable().optional(),
     settings: z.record(z.unknown()).optional(),

@@ -41,6 +41,13 @@ test('user and permission mutations are atomic and preserve the last active admi
     assert.equal(db.prepare('SELECT is_active FROM users WHERE id = ?').get(admin.id).is_active, 1);
 
     const countBefore = db.prepare('SELECT COUNT(*) AS count FROM users').get().count;
+    assert.throws(() => users.createUser({
+        username: 'weak-password-user',
+        password: 'password1',
+        role_id: 'cashier'
+    }), { code: 'PASSWORD_WEAK', statusCode: 422 });
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM users').get().count, countBefore);
+
     assert.throws(
         () => users.createUser({
             username: 'atomic-create',

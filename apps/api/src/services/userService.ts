@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs';
 import { PermissionService } from './permissionService';
 import { PERMISSIONS } from '../config/permissions';
 import { AppError } from '../errors/errorContract';
+import { assertStrongPassword } from '../security/passwordPolicy';
 
 export interface UserMutationActor {
     userId: number;
@@ -50,6 +51,7 @@ export class UserService {
 
     createUser(data: UserDTO, actor?: UserMutationActor) {
         if (!data.password) throw new AppError('USER_PASSWORD_REQUIRED', 422);
+        assertStrongPassword(data.password);
         this.assertRoleExists(data.role_id);
         this.assertRoleManagementAllowed(actor, data.role_id, data.permissions, false, true);
         const passwordHash = bcrypt.hashSync(data.password, 10);
@@ -86,6 +88,7 @@ export class UserService {
         const roleChanged = nextRoleId !== existing.role_id;
         const activeChanged = nextIsActive !== Number(existing.is_active ?? 1);
         const passwordChanged = Boolean(data.password);
+        if (data.password) assertStrongPassword(data.password);
         const shouldRevokeTokens = roleChanged || activeChanged || passwordChanged;
 
         const permissionsChangeRequested = data.permissions !== undefined

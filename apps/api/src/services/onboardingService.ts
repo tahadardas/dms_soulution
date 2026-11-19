@@ -1,5 +1,6 @@
 import type { Database } from 'better-sqlite3';
 import bcrypt from 'bcryptjs';
+import { assertStrongPassword } from '../security/passwordPolicy';
 import crypto from 'node:crypto';
 import { InventoryService } from './inventoryService';
 import { PrintingService } from './printingService';
@@ -335,9 +336,8 @@ export class OnboardingService {
         const existing = storedOwnerId
             ? this.db.prepare('SELECT * FROM users WHERE id = ?').get(storedOwnerId) as any
             : this.db.prepare('SELECT * FROM users WHERE username = ?').get(username) as any;
-        if (!existing && password.length < 8) throw new Error('كلمة المرور يجب أن تكون 8 أحرف على الأقل.');
-        if (password && password.length < 8) throw new Error('كلمة المرور يجب أن تكون 8 أحرف على الأقل.');
-        if (password === LEGACY_PASSWORD) throw new Error('لا يمكن استخدام كلمة المرور الافتراضية.');
+        if (!existing && !password) throw new Error('كلمة المرور مطلوبة.');
+        if (password) assertStrongPassword(password);
 
         const settings = { ...this.parseJson(existing?.settings), displayName };
         let ownerId: number;

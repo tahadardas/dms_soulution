@@ -15,7 +15,7 @@ const RefreshSchema = z.object({
 
 const ChangePasswordSchema = z.object({
     currentPassword: z.string().min(1),
-    newPassword: z.string().min(8)
+    newPassword: z.string().min(1).max(128)
 });
 
 const ForgotPasswordSchema = z.object({
@@ -26,7 +26,7 @@ const ForgotPasswordSchema = z.object({
 const ResetPasswordSchema = z.object({
     username: z.string().min(1, 'اسم المستخدم مطلوب.'),
     recoveryCode: z.string().min(1, 'رمز الاسترجاع مطلوب.'),
-    newPassword: z.string().min(8, 'كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل.')
+    newPassword: z.string().min(1).max(128)
 });
 
 const LOGIN_WINDOW_MS = 60_000;

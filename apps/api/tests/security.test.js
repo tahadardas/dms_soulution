@@ -20,6 +20,11 @@ test('default admin login is marked for password change and can change password'
     const login = await AuthService.login('admin', 'admin123');
     assert.equal(login.user.mustChangePassword, true);
 
+    await assert.rejects(
+        () => AuthService.changePassword(login.user.id, 'admin123', 'weakpassword1'),
+        { code: 'PASSWORD_WEAK', statusCode: 422 }
+    );
+
     const changed = await AuthService.changePassword(login.user.id, 'admin123', 'StrongerPassword123!');
     assert.equal(changed.user.mustChangePassword, false);
     await assert.rejects(() => AuthService.login('admin', 'admin123'), /Invalid credentials/);
