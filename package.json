@@ -17,6 +17,7 @@
     "test:e2e:sales": "playwright test -c playwright.sales.config.js",
     "test:e2e:accessibility": "playwright test -c playwright.accessibility.config.js",
     "verify:package": "node scripts/verify-package.js",
+    "check:sensitive": "node scripts/check-sensitive-files.js",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
     "check:i18n": "node scripts/check-i18n.js",
