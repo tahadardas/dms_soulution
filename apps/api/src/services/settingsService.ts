@@ -10,6 +10,18 @@ import {
   ThemeSettingsSchema,
 } from "@dms/shared/src/schemas/settings";
 
+export const SETTINGS_CATEGORIES = [
+  "business",
+  "accounting",
+  "costing",
+  "inventory",
+  "pos",
+  "printing",
+  "theme",
+  "navigation",
+] as const;
+export type SettingsCategory = (typeof SETTINGS_CATEGORIES)[number];
+
 export class SettingsService {
   private db: DatabaseType;
 
@@ -61,17 +73,7 @@ export class SettingsService {
    */
   updateSettings(category: string, data: any, userId: number): void {
     // Validate if category is valid
-    const validCategories = [
-      "business",
-      "accounting",
-      "costing",
-      "inventory",
-      "pos",
-      "printing",
-      "theme",
-      "navigation",
-    ];
-    if (!validCategories.includes(category)) {
+    if (!(SETTINGS_CATEGORIES as readonly string[]).includes(category)) {
       throw new Error(`Invalid settings category: ${category}`);
     }
 
