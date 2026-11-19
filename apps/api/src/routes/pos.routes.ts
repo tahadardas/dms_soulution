@@ -78,6 +78,10 @@ const CloseSessionBodySchema = z.object({
     reason: optionalTextSchema
 }).strict();
 
+const StationStatusQuerySchema = z.object({
+    stationId: z.string().trim().min(1).max(200)
+}).strict();
+
 const ReturnBodySchema = z.object({
     userId: optionalNumberSchema,
     orderId: idSchema,
@@ -197,6 +201,14 @@ export async function posRoutes(fastify: FastifyInstance) {
         const strictStation = (request.query as any).strictStation === 'true' || Boolean(stationId);
         const session = service.getActiveSession(userId, stationId, strictStation);
         return session || null;
+    });
+
+    fastify.get('/pos/sessions/station-status', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SALE)]
+    }, async (request, reply) => {
+        const parsed = StationStatusQuerySchema.safeParse(request.query);
+        if (!parsed.success) return sendAppError(reply, parsed.error, 422);
+        return service.getStationStatus(request.user!.userId, parsed.data.stationId);
     });
 
     fastify.post('/pos/sessions/close', {

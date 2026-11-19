@@ -41,7 +41,7 @@ import '../components/pos-layout/POSLayoutBuilder.css';
 
 export const POSPage: React.FC = () => {
     const {
-        session, cart, addToCart, submitOrder, openSession, closeSession,
+        session, stationConflict, cart, addToCart, submitOrder, openSession, closeSession,
         lastOrder, updateItemNote, setTable, setOrderType
     } = usePOS();
     const { formatCurrency } = useCurrencyFormatter();
@@ -721,6 +721,7 @@ export const POSPage: React.FC = () => {
                     onOpeningCashChange={setOpeningCash}
                     onOpen={handleOpenSession}
                     isOpening={isOpening}
+                    stationConflict={stationConflict}
                 />
             </div>
         );

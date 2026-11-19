@@ -10,13 +10,15 @@ interface POSSessionStartProps {
     onOpeningCashChange: (value: string) => void;
     onOpen: () => void;
     isOpening: boolean;
+    stationConflict?: { userName?: string; startedAt?: string; manageable: boolean } | null;
 }
 
 export const POSSessionStart: React.FC<POSSessionStartProps> = ({
     openingCash,
     onOpeningCashChange,
     onOpen,
-    isOpening
+    isOpening,
+    stationConflict
 }) => {
     const { t } = useTranslation();
 
@@ -30,6 +32,21 @@ export const POSSessionStart: React.FC<POSSessionStartProps> = ({
                     <h1>{t('pos.startSession')}</h1>
                     <p>{t('pos.sessionStartHint')}</p>
                 </div>
+                {stationConflict && (
+                    <div role="alert" className="pos-session-start__conflict">
+                        <strong>{t('pos.stationOccupiedTitle')}</strong>
+                        <span>
+                            {stationConflict.userName
+                                ? t('pos.stationOccupiedBy', { name: stationConflict.userName })
+                                : t('pos.stationOccupiedHidden')}
+                        </span>
+                        <small>
+                            {stationConflict.manageable
+                                ? t('pos.stationOccupiedManagerHint')
+                                : t('pos.stationOccupiedCashierHint')}
+                        </small>
+                    </div>
+                )}
                 <div className="pos-operation-field">
                     <label htmlFor="pos-opening-cash">{t('pos.openingCash')}</label>
                     <div className="pos-session-start__input">
@@ -54,6 +71,7 @@ export const POSSessionStart: React.FC<POSSessionStartProps> = ({
                         className="pos-session-start__submit"
                         onClick={onOpen}
                         isLoading={isOpening}
+                        disabled={Boolean(stationConflict)}
                     >
                         {t('pos.startSession')}
                     </Button>

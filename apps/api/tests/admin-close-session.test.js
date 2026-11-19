@@ -54,6 +54,15 @@ test('administrator closes any session, even a large cash difference or their ow
             { code: 'SESSION_OWNERSHIP_REQUIRED', statusCode: 403 }
         );
         assert.deepEqual(pos.listAllOpenSessions(attackerId), []);
+
+        const concurrent = pos.openSession({ userId: admin.id, branchId: 1, openingCash: 25, stationId: 'CONCURRENT-CLOSE' });
+        const attempts = await Promise.allSettled([
+            pos.closeSession({ sessionId: concurrent.id, closingCash: 25, userId: admin.id }),
+            pos.closeSession({ sessionId: concurrent.id, closingCash: 25, userId: admin.id })
+        ]);
+        assert.equal(attempts.filter(result => result.status === 'fulfilled').length, 1);
+        assert.equal(attempts.filter(result => result.status === 'rejected').length, 1);
+        assert.equal(db.prepare('SELECT status FROM pos_sessions WHERE id = ?').get(concurrent.id).status, 'CLOSED');
     } finally {
         db.close();
     }

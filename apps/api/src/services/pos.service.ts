@@ -717,6 +717,37 @@ export class POSService {
         return this.db.prepare(sql).get(...params);
     }
 
+    getStationStatus(userId: number, stationId: string) {
+        const actor = this.getActiveUserAccess(userId);
+        const occupied = this.db.prepare(`
+            SELECT s.id, s.user_id, s.branch_id, s.start_time, s.station_id, u.username AS user_name
+            FROM pos_sessions s
+            JOIN users u ON u.id = s.user_id
+            WHERE s.station_id = ? AND s.status = 'OPEN'
+            ORDER BY s.start_time DESC
+            LIMIT 1
+        `).get(stationId) as any;
+        if (!occupied) return { state: 'AVAILABLE' as const, stationId };
+        if (Number(occupied.user_id) === Number(actor.id)) {
+            return { state: 'OWN_SESSION' as const, stationId, session: occupied };
+        }
+        const sameBranch = Number(occupied.branch_id || 0) === Number(actor.branch_id || 0);
+        const mayManage = new PermissionService(this.db).hasPermission(
+            actor.id,
+            actor.role_id,
+            PERMISSIONS.POS_SESSION_ADMIN_CLOSE
+        );
+        return {
+            state: 'OCCUPIED_BY_OTHER' as const,
+            stationId,
+            occupiedBy: sameBranch || actor.role_id === 'admin'
+                ? { userName: occupied.user_name, startedAt: occupied.start_time }
+                : null,
+            manageable: mayManage && (sameBranch || actor.role_id === 'admin'),
+            sessionId: mayManage && (sameBranch || actor.role_id === 'admin') ? occupied.id : null
+        };
+    }
+
     getSessionStats(sessionId: string, actorUserId?: number) {
         if (actorUserId !== undefined) {
             this.requireSessionAccess(sessionId, actorUserId, PERMISSIONS.POS_SESSION_VIEW_ALL, false);

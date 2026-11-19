@@ -76,8 +76,15 @@ export interface POSSession {
     status: 'OPEN' | 'CLOSED';
 }
 
+export interface POSStationConflict {
+    userName?: string;
+    startedAt?: string;
+    manageable: boolean;
+}
+
 interface POSContextType {
     session: POSSession | null;
+    stationConflict: POSStationConflict | null;
     cart: CartItem[];
     activeTable: string | null;
     activeTableId: number | null;
@@ -148,6 +155,7 @@ const POSContext = createContext<POSContextType | undefined>(undefined);
 
 export const POSProvider = ({ children }: { children: ReactNode }) => {
     const [session, setSession] = useState<POSSession | null>(null);
+    const [stationConflict, setStationConflict] = useState<POSStationConflict | null>(null);
     const [cart, setCart] = useState<CartItem[]>([]);
     const [activeTable, setActiveTable] = useState<string | null>(null);
     const [activeTableId, setActiveTableId] = useState<number | null>(null);
@@ -280,10 +288,21 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             setSession(null);
             return;
         }
-        api<{ id: string; status: POSSession['status'] } | null>(withQuery('/pos/sessions/active', { stationId, strictStation: 'true' }))
+        api<any>(withQuery('/pos/sessions/station-status', { stationId }))
             .then((data) => {
-                if (mounted && data?.id) {
-                    setSession({ id: data.id, status: data.status || 'OPEN' });
+                if (!mounted) return;
+                if (data?.state === 'OWN_SESSION' && data.session?.id) {
+                    setSession({ id: data.session.id, status: 'OPEN' });
+                    setStationConflict(null);
+                } else if (data?.state === 'OCCUPIED_BY_OTHER') {
+                    setSession(null);
+                    setStationConflict({
+                        userName: data.occupiedBy?.userName,
+                        startedAt: data.occupiedBy?.startedAt,
+                        manageable: Boolean(data.manageable)
+                    });
+                } else {
+                    setStationConflict(null);
                 }
             })
             .catch(() => {
@@ -447,14 +466,23 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             });
             if (data?.id) {
                 setSession({ id: data.id, status: 'OPEN' });
+                setStationConflict(null);
             }
         } catch (err: any) {
             // The API now answers with a code (the free-text message is not exposed).
             if (err?.code === 'SESSION_ALREADY_OPEN' || String(err?.message || '').includes('open session')) {
-                const active = await api<{ id: string; status: POSSession['status'] } | null>(withQuery('/pos/sessions/active', { stationId, strictStation: 'true' }));
-                if (active?.id) {
-                    setSession({ id: active.id, status: active.status || 'OPEN' });
+                const status = await api<any>(withQuery('/pos/sessions/station-status', { stationId }));
+                if (status?.state === 'OWN_SESSION' && status.session?.id) {
+                    setSession({ id: status.session.id, status: 'OPEN' });
+                    setStationConflict(null);
                     return;
+                }
+                if (status?.state === 'OCCUPIED_BY_OTHER') {
+                    setStationConflict({
+                        userName: status.occupiedBy?.userName,
+                        startedAt: status.occupiedBy?.startedAt,
+                        manageable: Boolean(status.manageable)
+                    });
                 }
             }
             throw err;
@@ -741,6 +769,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     return (
         <POSContext.Provider value={{
             session,
+            stationConflict,
             cart,
             activeTable,
             activeTableId,
