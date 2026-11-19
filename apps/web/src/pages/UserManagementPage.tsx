@@ -159,20 +159,14 @@ const UserManagementPage: React.FC = () => {
                 username: formData.username.trim(), role_id: formData.role_id,
                 branch_id: formData.branch_id === '' ? null : Number(formData.branch_id),
                 is_active: formData.is_active,
+                permissions: formData.custom_permissions ? formData.permissions : null,
                 ...(formData.password.trim() ? { password: formData.password } : {})
             };
-            let userId = editingUser?.id;
             if (editingUser) {
                 await api(`/users/${editingUser.id}`, { method: 'PUT', body: JSON.stringify(payload) });
             } else {
-                const created = await api<{ id: number }>('/users', { method: 'POST', body: JSON.stringify(payload) });
-                userId = Number(created.id);
+                await api<{ id: number }>('/users', { method: 'POST', body: JSON.stringify(payload) });
             }
-            if (!userId) throw new Error('تعذر تحديد المستخدم بعد الحفظ.');
-            await api(`/users/${userId}/permissions`, {
-                method: 'PUT',
-                body: JSON.stringify({ permissions: formData.custom_permissions ? formData.permissions : null })
-            });
             toast.success(editingUser ? t('toast.users.updated') : t('toast.users.created'));
             setIsModalOpen(false);
             await fetchData();

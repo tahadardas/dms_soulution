@@ -1,5 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const Fastify = require('fastify');
+const jwt = require('jsonwebtoken');
 
 process.env.DMS_DB_PATH = ':memory:';
 
@@ -8,6 +10,9 @@ const { UserService } = require('../src/services/userService');
 const { PermissionService } = require('../src/services/permissionService');
 const { AuthService } = require('../src/services/auth');
 const { InvoiceService } = require('../src/services/invoiceService');
+const userRoutes = require('../src/routes/user.routes').default;
+const { registerErrorHandling } = require('../src/errors/errorContract');
+const { getJwtSecret } = require('../src/config/security');
 
 test('custom user permissions are exact, enforced, and returned at login', async () => {
     const db = getDB();
@@ -27,6 +32,53 @@ test('custom user permissions are exact, enforced, and returned at login', async
     resetDB();
 });
 
+test('user and permission mutations are atomic and preserve the last active administrator', () => {
+    const db = getDB();
+    const users = new UserService(db);
+    const admin = db.prepare("SELECT id, role_id FROM users WHERE username = 'admin'").get();
+
+    assert.throws(() => users.updateUser(admin.id, { is_active: false }), { code: 'LAST_ACTIVE_ADMIN_REQUIRED' });
+    assert.equal(db.prepare('SELECT is_active FROM users WHERE id = ?').get(admin.id).is_active, 1);
+
+    const countBefore = db.prepare('SELECT COUNT(*) AS count FROM users').get().count;
+    assert.throws(
+        () => users.createUser({
+            username: 'atomic-create',
+            password: 'StrongPass123!',
+            role_id: 'cashier',
+            permissions: ['UNKNOWN.Permission']
+        }),
+        { code: 'UNKNOWN_PERMISSION' }
+    );
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM users').get().count, countBefore);
+
+    const created = users.createUser({
+        username: 'atomic-update',
+        password: 'StrongPass123!',
+        role_id: 'cashier'
+    });
+    assert.throws(
+        () => users.updateUser(Number(created.id), {
+            username: 'must-rollback',
+            permissions: ['UNKNOWN.Permission']
+        }),
+        { code: 'UNKNOWN_PERMISSION' }
+    );
+    assert.equal(
+        db.prepare('SELECT username FROM users WHERE id = ?').get(Number(created.id)).username,
+        'atomic-update'
+    );
+
+    assert.throws(
+        () => users.updateUser(Number(created.id), { role_id: 'supervisor' }, {
+            userId: Number(created.id),
+            roleId: 'cashier'
+        }),
+        { code: 'SELF_ACCOUNT_MUTATION_FORBIDDEN' }
+    );
+    resetDB();
+});
+
 test('customer search returns every matching Arabic name with distinguishing details', () => {
     const db = getDB();
     const invoices = new InvoiceService(db);
@@ -39,4 +91,56 @@ test('customer search returns every matching Arabic name with distinguishing det
     assert.equal(matches.length, 3);
     assert.deepEqual(matches.map(row => row.phone).sort(), ['0991111111', '0992222222', '0993333333']);
     resetDB();
+});
+
+test('users API saves profile and permissions in one request and returns stable security errors', async () => {
+    resetDB();
+    const db = getDB();
+    const admin = db.prepare("SELECT id, username, role_id, branch_id, token_version FROM users WHERE username = 'admin'").get();
+    db.prepare('UPDATE users SET must_change_password = 0 WHERE id = ?').run(admin.id);
+    const token = jwt.sign({
+        userId: admin.id,
+        username: admin.username,
+        role: admin.role_id,
+        branchId: admin.branch_id,
+        mustChangePassword: false,
+        tokenVersion: Number(admin.token_version || 0)
+    }, getJwtSecret(), { expiresIn: '5m' });
+    const headers = { authorization: `Bearer ${token}` };
+    const app = Fastify({ logger: false });
+    registerErrorHandling(app);
+    await app.register(userRoutes);
+    try {
+        const createdResponse = await app.inject({
+            method: 'POST',
+            url: '/users',
+            headers,
+            payload: {
+                username: 'api-atomic-user',
+                password: 'StrongPass123!',
+                role_id: 'cashier',
+                branch_id: 1,
+                is_active: true,
+                permissions: ['POS.Sale', 'POS.CashOut']
+            }
+        });
+        assert.equal(createdResponse.statusCode, 200, createdResponse.body);
+        const createdId = Number(createdResponse.json().id);
+        const permissionService = new PermissionService(db);
+        assert.deepEqual(permissionService.getEffectivePermissions(createdId, 'cashier'), ['POS.CashOut', 'POS.Sale']);
+
+        const selfDeactivate = await app.inject({
+            method: 'PUT',
+            url: `/users/${admin.id}`,
+            headers,
+            payload: { is_active: false }
+        });
+        assert.equal(selfDeactivate.statusCode, 403);
+        assert.equal(selfDeactivate.json().code, 'SELF_ACCOUNT_MUTATION_FORBIDDEN');
+        assert.equal(typeof selfDeactivate.json().requestId, 'string');
+    } finally {
+        await app.close();
+        db.close();
+        resetDB();
+    }
 });

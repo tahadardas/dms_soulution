@@ -1,5 +1,6 @@
 import type { Database } from 'better-sqlite3';
 import { PERMISSIONS } from '../config/permissions';
+import { AppError } from '../errors/errorContract';
 
 export type PermissionEffect = 'ALLOW' | 'DENY';
 
@@ -80,13 +81,12 @@ export class PermissionService {
     }
 
     hasAnyPermission(userId: number, roleId: string, permissionCodes: string[]): boolean {
-        if (roleId === 'admin') return true;
         return permissionCodes.some(code => this.hasPermission(userId, roleId, code));
     }
 
     replaceWithExactPermissions(userId: number, roleId: string, permissions: string[] | null): void {
         if (roleId === 'admin' && permissions !== null) {
-            throw new Error('لا يمكن تقييد حساب المدير الكامل بصلاحيات مخصصة.');
+            throw new AppError('ADMIN_CUSTOM_PERMISSIONS_FORBIDDEN', 409);
         }
 
         const unique = Array.from(new Set(permissions || []));
@@ -96,7 +96,7 @@ export class PermissionService {
                 SELECT code FROM permissions WHERE code IN (${placeholders})
             `).all(...unique) as Array<{ code: string }>;
             if (validRows.length !== unique.length) {
-                throw new Error('تتضمن القائمة صلاحية غير معروفة.');
+                throw new AppError('UNKNOWN_PERMISSION', 422);
             }
         }
 
