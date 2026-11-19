@@ -6,6 +6,11 @@ import { CreatePOSOrderSchema } from '@dms/shared';
 import { withQuery } from '../lib/query';
 import { NetworkError } from '../lib/api';
 import {
+    clearCustomerDerivedContacts,
+    contactsFromCustomer,
+    type SelectedPOSCustomer
+} from '../pages/pos-components/posCustomerState';
+import {
     saveOrderOffline,
     saveAddItemsOffline,
     generateClientOrderUuid,
@@ -81,7 +86,8 @@ interface POSContextType {
     paymentMode: 'PAY_NOW' | 'PAY_LATER';
     paymentMethod: 'CASH' | 'CARD' | 'TRANSFER' | 'CREDIT';
     customerId: number | null;
-    setCustomerId: (id: number | null) => void;
+    selectedCustomer: SelectedPOSCustomer | null;
+    selectCustomer: (customer: SelectedPOSCustomer | null) => void;
     deliveryInfo: {
         customerName?: string;
         customerPhone?: string;
@@ -150,6 +156,8 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     const [paymentMode, setPaymentMode] = useState<'PAY_NOW' | 'PAY_LATER'>('PAY_NOW');
     const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CARD' | 'TRANSFER' | 'CREDIT'>('CASH');
     const [customerId, setCustomerId] = useState<number | null>(null);
+    const [selectedCustomer, setSelectedCustomer] = useState<SelectedPOSCustomer | null>(null);
+    const selectedCustomerRef = useRef<SelectedPOSCustomer | null>(null);
     const [deliveryInfo, setDeliveryInfoState] = useState<POSContextType['deliveryInfo']>({});
     const [pickupInfo, setPickupInfoState] = useState<POSContextType['pickupInfo']>({});
     const [discount, setDiscountState] = useState<{ amount: number; type: 'PERCENTAGE' | 'FIXED' }>({ amount: 0, type: 'PERCENTAGE' });
@@ -183,6 +191,29 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     const [bestDiscount, setBestDiscount] = useState<any | null>(null);
     const autoApplyDisabledRef = useRef(false);
     const prevCustomerIdRef = useRef<number | null>(null);
+
+    const selectCustomer = useCallback((customer: SelectedPOSCustomer | null) => {
+        const previousCustomer = selectedCustomerRef.current;
+        if (!customer && previousCustomer) {
+            setDeliveryInfoState(previous => clearCustomerDerivedContacts(previous, previousCustomer));
+            setPickupInfoState(previous => {
+                const cleared = clearCustomerDerivedContacts(previous, previousCustomer);
+                return { customerName: cleared.customerName, customerPhone: cleared.customerPhone };
+            });
+        }
+        selectedCustomerRef.current = customer;
+        setSelectedCustomer(customer);
+        setCustomerId(customer?.id ?? null);
+        if (customer) {
+            const contacts = contactsFromCustomer(customer);
+            setDeliveryInfoState(previous => ({ ...previous, ...contacts }));
+            setPickupInfoState(previous => ({
+                ...previous,
+                customerName: contacts.customerName,
+                customerPhone: contacts.customerPhone
+            }));
+        }
+    }, []);
 
     useEffect(() => {
         let mounted = true;
@@ -462,6 +493,8 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         setPaymentMode('PAY_NOW');
         setPaymentMethod('CASH');
         setCustomerId(null);
+        selectedCustomerRef.current = null;
+        setSelectedCustomer(null);
         setDeliveryInfoState({});
         setPickupInfoState({});
         setDiscountState({ amount: 0, type: 'PERCENTAGE' });
@@ -629,13 +662,17 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             paymentMode,
             paymentMethod,
             customerName: orderType === 'DELIVERY'
-                ? (deliveryInfo.customerName || pickupInfo.customerName)
-                : (pickupInfo.customerName || deliveryInfo.customerName),
+                ? deliveryInfo.customerName
+                : orderType === 'PHONE_PICKUP'
+                    ? pickupInfo.customerName
+                    : selectedCustomer?.name,
             customerPhone: orderType === 'DELIVERY'
-                ? (deliveryInfo.customerPhone || pickupInfo.customerPhone)
-                : (pickupInfo.customerPhone || deliveryInfo.customerPhone),
+                ? deliveryInfo.customerPhone
+                : orderType === 'PHONE_PICKUP'
+                    ? pickupInfo.customerPhone
+                    : selectedCustomer?.phone || undefined,
             deliveryPersonName: deliveryInfo.personName,
-            deliveryPhone: deliveryInfo.phone,
+            deliveryPhone: deliveryInfo.customerPhone,
             deliveryAddress: deliveryInfo.address,
             deliveryNotes: deliveryInfo.notes,
             deliveryCourierId: deliveryInfo.courierId,
@@ -736,7 +773,8 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             tipsAmount,
             setTipsAmount,
             customerId,
-            setCustomerId,
+            selectedCustomer,
+            selectCustomer,
             openSession,
             closeSession,
             submitOrder,

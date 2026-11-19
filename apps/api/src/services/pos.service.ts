@@ -1482,6 +1482,7 @@ export class POSService {
             const linkedCustomer = data.customerId
                 ? this.db.prepare('SELECT name, phone, address FROM customers WHERE id = ?').get(data.customerId) as { name?: string; phone?: string; address?: string } | undefined
                 : undefined;
+            if (data.customerId && !linkedCustomer) throw new AppError('CUSTOMER_NOT_FOUND', 404);
             const customerNameSnapshot = this.trimmedText(data.customerName)
                 || this.trimmedText(linkedCustomer?.name)
                 || null;
