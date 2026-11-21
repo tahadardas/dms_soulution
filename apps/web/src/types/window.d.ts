@@ -131,6 +131,7 @@ export interface ElectronAPI {
     exportLocalDiagnostics: () => Promise<{ success: boolean; canceled: boolean; fileName?: string }>;
     onUpdateStatus: (callback: (state: DesktopUpdateState) => void) => () => void;
     restartApp: () => Promise<{ success: boolean }>;
+    openWhatsApp: (url: string) => Promise<{ success: boolean; deliveryState: 'NOT_SENT' }>;
 }
 
 declare global {

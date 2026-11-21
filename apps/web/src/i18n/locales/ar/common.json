@@ -952,6 +952,12 @@
         "selfPermissionMutationForbidden": "لا يمكنك تعديل صلاحيات حسابك بنفسك.",
         "userNotFound": "المستخدم غير موجود. حدّث قائمة المستخدمين.",
         "userPasswordRequired": "كلمة المرور مطلوبة عند إنشاء مستخدم جديد.",
+        "whatsappDisabled": "تأكيد واتساب غير مفعل. يمكن للمدير تفعيله من إعدادات نقطة البيع.",
+        "whatsappPhoneRequired": "لا يوجد رقم هاتف محفوظ لهذا الطلب. أضف الرقم للزبون أو للطلب.",
+        "whatsappPhoneInvalid": "رقم الهاتف غير صالح لواتساب. تحقق من رمز الدولة والرقم.",
+        "orderBranchForbidden": "لا يمكنك إرسال تأكيد لطلب من فرع آخر.",
+        "orderOwnershipRequired": "لا يمكنك فتح تأكيد لطلب جلسة موظف آخر.",
+        "popupBlocked": "منع المتصفح فتح واتساب. اسمح بالنوافذ المنبثقة لهذا الموقع.",
         "userBranchRequired": "حسابك غير مرتبط بفرع. اطلب من المدير تحديد فرع للمستخدم من إدارة المستخدمين.",
         "userBranchMismatch": "لا يمكنك فتح جلسة في فرع غير فرع حسابك. اطلب من المدير مراجعة فرع المستخدم.",
         "userInactive": "حساب المستخدم غير موجود أو موقوف. راجع المدير.",
@@ -1684,7 +1690,8 @@
       "pendingDelivery": "طلبات معلقة",
       "addons": "الإضافات السعرية",
       "cashIn": "إدخال نقد",
-      "cashOut": "إخراج نقد"
+      "cashOut": "إخراج نقد",
+      "whatsappConfirmation": "تأكيد واتساب"
     },
     "categories": {
       "loading": "جاري تحميل التصنيفات..."
@@ -2531,6 +2538,7 @@
       "negativeStock": "تحكم في سياسة البيع عند نفاد الكمية المتوفرة.",
       "negativeStockPosBehavior": "عند التفعيل يمكن إتمام البيع برصيد سالب؛ تظهر البطاقة بهالة حمراء للرصيد السالب وخضراء لغير السالب.",
       "posOps": "عمليات نقاط البيع",
+      "whatsappManual": "يفتح واتساب برسالة تأكيد جاهزة بعد حفظ الطلب، دون أن يعتمد حفظ الطلب على الرسالة.",
       "postingPolicies": "سياسات الترحيل",
       "printingDefaults": "إعدادات الطباعة الافتراضية",
       "printingAuto": "تحكم بما يُطبع تلقائياً بعد حفظ الطلب.",
@@ -2572,6 +2580,9 @@
       "allowManualJournal": "السماح بقيود اليومية اليدوية",
       "allowNegativeStock": "السماح بالمخزون السالب",
       "allowReturns": "السماح بالمرتجعات",
+      "whatsappManualEnabled": "إظهار زر تأكيد واتساب",
+      "whatsappCountryCode": "رمز الدولة الافتراضي",
+      "whatsappTemplate": "نص رسالة التأكيد",
       "autoCalculateUnitCost": "حساب تكلفة الوحدة تلقائياً",
       "autoDeductStock": "خصم المخزون تلقائياً",
       "autoPrintKOT": "طباعة تذكرة المطبخ تلقائياً",
@@ -2614,6 +2625,9 @@
       "tipsEnabled": "تفعيل الإكراميات",
       "unitConversionPolicy": "سياسة تحويل الوحدات",
       "zReportTemplate": "قالب تقرير Z"
+    },
+    "hints": {
+      "whatsappNotSent": "فتح واتساب لا يعني أن الرسالة أُرسلت؛ يجب على الموظف مراجعتها وإرسالها يدوياً. الحقول المتاحة: business_name وorder_number وcustomer_name."
     },
     "loading": "جاري تحميل الإعدادات...",
     "options": {
@@ -2880,6 +2894,7 @@
       "inventoryCosting": "تكلفة المخزون",
       "negativeStock": "المخزون السالب",
       "posOps": "عمليات نقاط البيع",
+      "whatsappManual": "تأكيد واتساب اليدوي",
       "postingPolicies": "سياسات الترحيل",
       "printingDefaults": "إعدادات الطباعة الافتراضية",
       "printingAuto": "الطباعة التلقائية",
@@ -3134,7 +3149,8 @@
       "returnProcessed": "تمت معالجة المرتجع.",
       "sessionClosed": "تم إغلاق الجلسة.",
       "sessionOpened": "تم فتح الجلسة.",
-      "settingsSaved": "تم حفظ الإعدادات."
+      "settingsSaved": "تم حفظ الإعدادات.",
+      "whatsappOpenedNotSent": "تم فتح واتساب. لم تُسجل الرسالة كمرسلة حتى ترسلها يدوياً."
     },
     "printJobs": {
       "processingStarted": "تم بدء المعالجة.",

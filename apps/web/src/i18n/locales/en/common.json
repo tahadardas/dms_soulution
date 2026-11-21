@@ -643,6 +643,12 @@
         "selfPermissionMutationForbidden": "You cannot change your own permissions.",
         "userNotFound": "The user was not found. Refresh the user list.",
         "userPasswordRequired": "A password is required when creating a new user.",
+        "whatsappDisabled": "WhatsApp confirmation is disabled. A manager can enable it in POS settings.",
+        "whatsappPhoneRequired": "This order has no saved phone number. Add a phone number to the customer or order.",
+        "whatsappPhoneInvalid": "The phone number is invalid for WhatsApp. Check the country code and number.",
+        "orderBranchForbidden": "You cannot send a confirmation for an order from another branch.",
+        "orderOwnershipRequired": "You cannot open a confirmation for another employee's session order.",
+        "popupBlocked": "The browser blocked WhatsApp. Allow popups for this site and try again.",
         "userBranchRequired": "Your account is not linked to a branch. Ask a manager to assign a branch in user management.",
         "userBranchMismatch": "You cannot open a shift in a branch other than your own. Ask a manager to review your branch.",
         "userInactive": "The user account does not exist or is disabled. Contact a manager.",
@@ -1684,7 +1690,8 @@
       "pendingDelivery": "Pending Orders",
       "addons": "Priced Add-ons",
       "cashIn": "Cash In",
-      "cashOut": "Cash Out"
+      "cashOut": "Cash Out",
+      "whatsappConfirmation": "WhatsApp Confirmation"
     },
     "categories": {
       "loading": "Loading categories..."
@@ -2531,6 +2538,7 @@
       "negativeStock": "Control whether sales may continue after available inventory is exhausted.",
       "negativeStockPosBehavior": "When enabled, sales may create a negative balance. POS cards use a red halo for negative stock and a green halo for non-negative stock.",
       "posOps": "POS Ops",
+      "whatsappManual": "Opens WhatsApp with a prepared confirmation after the order is saved. Order saving never depends on the message.",
       "postingPolicies": "Posting Policies",
       "printingDefaults": "Printing Defaults",
       "printingAuto": "Control what prints automatically after an order is saved.",
@@ -2572,6 +2580,9 @@
       "allowManualJournal": "Allow Manual Journals",
       "allowNegativeStock": "Allow Negative Stock",
       "allowReturns": "Allow Returns",
+      "whatsappManualEnabled": "Show WhatsApp confirmation button",
+      "whatsappCountryCode": "Default country code",
+      "whatsappTemplate": "Confirmation message template",
       "autoCalculateUnitCost": "Auto Calculate Unit Cost",
       "autoDeductStock": "Auto Deduct Stock",
       "autoPrintKOT": "Auto Print KOT",
@@ -2614,6 +2625,9 @@
       "tipsEnabled": "Enable Tips",
       "unitConversionPolicy": "Unit Conversion Policy",
       "zReportTemplate": "Z Report Template"
+    },
+    "hints": {
+      "whatsappNotSent": "Opening WhatsApp does not mean the message was sent; the employee must review and send it manually. Available fields: business_name, order_number, and customer_name."
     },
     "loading": "Loading Settings...",
     "options": {
@@ -2880,6 +2894,7 @@
       "inventoryCosting": "Inventory Costing",
       "negativeStock": "Negative Stock",
       "posOps": "POS Ops",
+      "whatsappManual": "Manual WhatsApp Confirmation",
       "postingPolicies": "Posting Policies",
       "printingDefaults": "Printing Defaults",
       "printingAuto": "Automatic Printing",
@@ -3134,7 +3149,8 @@
       "returnProcessed": "Return processed.",
       "sessionClosed": "Session closed.",
       "sessionOpened": "Session opened.",
-      "settingsSaved": "Settings saved."
+      "settingsSaved": "Settings saved.",
+      "whatsappOpenedNotSent": "WhatsApp was opened. The message is not recorded as sent until you send it manually."
     },
     "printJobs": {
       "processingStarted": "Processing started.",

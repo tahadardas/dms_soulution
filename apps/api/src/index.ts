@@ -31,6 +31,7 @@ import { posLayoutRoutes } from './routes/posLayout.routes';
 import { onboardingRoutes } from './routes/onboarding.routes';
 import { posAddonRoutes } from './routes/posAddon.routes';
 import { lanRoutes } from './routes/lan.routes';
+import { notificationRoutes } from './routes/notification.routes';
 import { CORS_METHODS, getCorsOrigins } from './config/security';
 import { resolveDbPath } from './db/connection';
 import { resolveUploadsDirectory } from './config/storagePaths';
@@ -96,6 +97,7 @@ const registerRoutes = async (instance: FastifyInstance) => {
     instance.register(onboardingRoutes);
     instance.register(posAddonRoutes);
     instance.register(lanRoutes);
+    instance.register(notificationRoutes);
     instance.register(printingRoutes, { prefix: '/printing' });
 };
 

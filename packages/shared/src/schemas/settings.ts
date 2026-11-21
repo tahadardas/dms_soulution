@@ -61,6 +61,14 @@ export const POSSettingsSchema = z.object({
   returnReasonRequired: z.boolean().default(true),
   refundWindowMinutes: z.number().optional(),
 
+  // Optional manual WhatsApp confirmation. Opening wa.me never means that a
+  // message was sent, and saving an order never depends on this setting.
+  whatsappManualEnabled: z.boolean().default(false),
+  whatsappDefaultCountryCode: z.string().regex(/^\d{1,4}$/).default("963"),
+  whatsappConfirmationTemplate: z.string().trim().min(1).max(500).default(
+    "مرحباً {{customer_name}}، تم استلام طلبك رقم {{order_number}} من {{business_name}}.",
+  ),
+
   // Accounting Control Policies
   cashDifferenceToleranceAmount: z.number().default(0),
   cashDifferenceRequiresManager: z.boolean().default(true),

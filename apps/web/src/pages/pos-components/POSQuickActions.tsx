@@ -4,6 +4,7 @@ import {
     ArrowUpFromLine,
     BarChart3,
     ChefHat,
+    MessageCircle,
     Printer,
     PackagePlus,
     RotateCcw,
@@ -22,6 +23,8 @@ interface POSQuickActionsProps {
     onSendKitchen: () => void;
     onCashIn: () => void;
     onCashOut: () => void;
+    onWhatsApp?: () => void;
+    whatsappEnabled?: boolean;
     isSubmitting: boolean;
     lastOrder: any;
     hasPendingCart?: boolean;
@@ -38,6 +41,8 @@ export const POSQuickActions: React.FC<POSQuickActionsProps> = ({
     onSendKitchen,
     onCashIn,
     onCashOut,
+    onWhatsApp,
+    whatsappEnabled = false,
     isSubmitting,
     lastOrder,
     hasPendingCart = false,
@@ -78,6 +83,12 @@ export const POSQuickActions: React.FC<POSQuickActionsProps> = ({
                         <button type="button" className="pos-actions__btn" onClick={onOpenAddons}>
                             <PackagePlus aria-hidden="true" />
                             {t('pos.toolbar.addons', 'الإضافات السعرية')}
+                        </button>
+                    )}
+                    {whatsappEnabled && onWhatsApp && lastOrder && !String(lastOrder.orderId || '').startsWith('offline-') && (
+                        <button type="button" className="pos-actions__btn" onClick={onWhatsApp} disabled={isSubmitting}>
+                            <MessageCircle aria-hidden="true" />
+                            {t('pos.toolbar.whatsappConfirmation')}
                         </button>
                     )}
                 </div>

@@ -104,7 +104,12 @@ const CODE_KEYS: Record<string, string> = {
     SELF_DELETE_FORBIDDEN: 'errors.api.codes.selfDeleteForbidden',
     SELF_PERMISSION_MUTATION_FORBIDDEN: 'errors.api.codes.selfPermissionMutationForbidden',
     USER_NOT_FOUND: 'errors.api.codes.userNotFound',
-    USER_PASSWORD_REQUIRED: 'errors.api.codes.userPasswordRequired'
+    USER_PASSWORD_REQUIRED: 'errors.api.codes.userPasswordRequired',
+    WHATSAPP_DISABLED: 'errors.api.codes.whatsappDisabled',
+    WHATSAPP_PHONE_REQUIRED: 'errors.api.codes.whatsappPhoneRequired',
+    WHATSAPP_PHONE_INVALID: 'errors.api.codes.whatsappPhoneInvalid',
+    ORDER_BRANCH_FORBIDDEN: 'errors.api.codes.orderBranchForbidden',
+    ORDER_OWNERSHIP_REQUIRED: 'errors.api.codes.orderOwnershipRequired'
 };
 
 const FIELD_KEYS: Record<string, string> = {

@@ -46,6 +46,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         return () => ipcRenderer.removeListener('updates:statusChanged', listener);
     },
     restartApp: () => ipcRenderer.invoke('app:restart'),
+    openWhatsApp: (url: string) => ipcRenderer.invoke('external:openWhatsApp', url),
     // ESC/POS Direct Print Engine (TYSSO USB & Xprinter LAN)
     printEscPos: (idempotencyKey: string, printerId: string, payload: any, options?: any) =>
         ipcRenderer.invoke('printers:escpos:submit', { idempotencyKey, printerId, payload, options }),

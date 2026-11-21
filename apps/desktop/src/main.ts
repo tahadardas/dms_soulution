@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, ipcMain, shell } from 'electron';
 import path from 'path';
 import Store from 'electron-store';
 import crypto from 'crypto';
@@ -557,6 +557,15 @@ ipcMain.handle('app:restart', () => {
         app.exit(0);
     }, 250);
     return { success: true };
+});
+
+ipcMain.handle('external:openWhatsApp', async (_event, rawUrl: string) => {
+    const url = new URL(String(rawUrl || ''));
+    if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== 'wa.me') {
+        throw new Error('External URL is not an approved WhatsApp link');
+    }
+    await shell.openExternal(url.toString(), { activate: true });
+    return { success: true, deliveryState: 'NOT_SENT' };
 });
 
 ipcMain.handle('get-language', () => {

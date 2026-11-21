@@ -66,6 +66,7 @@ export const POSPage: React.FC = () => {
     const [drawerReportOpen, setDrawerReportOpen] = useState(false);
     const [isOpening, setIsOpening] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);
+    const [whatsappManualEnabled, setWhatsappManualEnabled] = useState(false);
     const [isClosing, setIsClosing] = useState(false);
     const [lineNoteModalOpen, setLineNoteModalOpen] = useState(false);
     const [lineNoteItem, setLineNoteItem] = useState<CartItem | null>(null);
@@ -200,10 +201,11 @@ export const POSPage: React.FC = () => {
 
     useEffect(() => {
         let mounted = true;
-        const loadShortcuts = () => api<{ shortcuts?: Partial<typeof posShortcuts> }>('/settings/pos')
+        const loadShortcuts = () => api<{ shortcuts?: Partial<typeof posShortcuts>; whatsappManualEnabled?: boolean }>('/settings/pos')
             .then(settings => {
-                if (!mounted || !settings?.shortcuts) return;
-                setPosShortcuts(current => ({ ...current, ...settings.shortcuts }));
+                if (!mounted) return;
+                if (settings?.shortcuts) setPosShortcuts(current => ({ ...current, ...settings.shortcuts }));
+                setWhatsappManualEnabled(settings?.whatsappManualEnabled === true);
             })
             .catch(() => undefined);
         void loadShortcuts();
@@ -228,6 +230,24 @@ export const POSPage: React.FC = () => {
     const refreshInventory = useCallback(() => {
         setInventoryRevision(current => current + 1);
     }, []);
+
+    const handleWhatsAppConfirmation = useCallback(async () => {
+        if (!lastOrder?.orderId || String(lastOrder.orderId).startsWith('offline-')) return;
+        try {
+            const result = await api<{ url: string; deliveryState: 'NOT_SENT' }>(
+                `/notifications/whatsapp/manual-link/${encodeURIComponent(lastOrder.orderId)}`
+            );
+            if (window.electronAPI?.openWhatsApp) {
+                await window.electronAPI.openWhatsApp(result.url);
+            } else {
+                const opened = window.open(result.url, '_blank', 'noopener,noreferrer');
+                if (!opened) throw new Error(t('errors.api.codes.popupBlocked'));
+            }
+            toast.info(t('toast.pos.whatsappOpenedNotSent'));
+        } catch (error: any) {
+            toast.error(error?.message || t('errors.api.codes.generic'));
+        }
+    }, [api, lastOrder, t, toast]);
 
     const handleInventoryOperationCompleted = useCallback(() => {
         void loadStats();
@@ -813,6 +833,8 @@ export const POSPage: React.FC = () => {
                     onSendKitchen={handleSendKitchen}
                     onCashIn={() => openCashMovement('CASH_IN')}
                     onCashOut={() => openCashMovement('CASH_OUT')}
+                    onWhatsApp={handleWhatsAppConfirmation}
+                    whatsappEnabled={whatsappManualEnabled}
                     isSubmitting={isSubmitting}
                     lastOrder={lastOrder}
                     hasPendingCart={cart.length > 0}
