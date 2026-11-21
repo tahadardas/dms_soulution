@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, safeStorage, shell } from 'electron';
 import path from 'path';
 import Store from 'electron-store';
 import crypto from 'crypto';
@@ -6,6 +6,24 @@ import os from 'os';
 import { spawn, ChildProcess } from 'child_process';
 import fs from 'fs';
 import { PrintEngine, profileRegistry, FilePrintJobStore, ElectronReceiptRenderer } from './pos-print-engine';
+import type { RuntimeConfig, StationType } from '@dms/shared';
+import { normalizeLanServerUrl } from '@dms/shared';
+import {
+    decideRuntimeStartup,
+    getClientInstallationId,
+    loadRuntimeConfig,
+    requestRuntimeModeSelection,
+    resolveRuntimeApiUrl,
+    saveRuntimeConfig,
+    validateRuntimeServer
+} from './runtimeConfig';
+import {
+    configurePrivateLanFirewall,
+    disableHostRuntime,
+    installHostStartupTask,
+    queryHostStartupTask,
+    startDetachedHostRuntime
+} from './hostRuntime';
 
 const store = new Store();
 let printPollingTimer: NodeJS.Timeout | null = null;
@@ -13,6 +31,10 @@ let printPollingBusy = false;
 let apiProcess: ChildProcess | null = null;
 const posPrintEngine = new PrintEngine(new FilePrintJobStore());
 posPrintEngine.recoverPendingJobs().catch(() => {});
+const isDev = !app.isPackaged;
+const isDebugEnabled = process.env.DMS_DEBUG === 'true';
+const apiPort = 4780;
+const isHostServiceProcess = process.argv.includes('--dms-host-service');
 
 type PrintPollingOptions = {
     apiUrl?: string;
@@ -40,28 +62,11 @@ const resolveRendererPath = () => {
 };
 
 const getApiUrl = () => {
-    const defaultProdUrl = `http://127.0.0.1:${apiPort}`;
-    
-    if (app.isPackaged) {
-        return defaultProdUrl;
-    }
-    
-    // In development (dev):
-    const storedApiUrl = store.get('apiUrl') as string | undefined;
-    if (storedApiUrl) {
-        const storedStr = String(storedApiUrl);
-        if (storedStr.includes('127.0.0.1:4780') || storedStr.includes('localhost:4780')) {
-            store.set('apiUrl', 'http://localhost:3000');
-        }
-    }
-    
-    const devUrl = (process.env.DMS_API_URL || store.get('apiUrl', 'http://localhost:3000')) as string;
-    return devUrl;
+    const configuredPort = runtimeConfig?.installationMode === 'HOST'
+        ? Number(store.get('hostPort', apiPort) || apiPort)
+        : apiPort;
+    return resolveRuntimeApiUrl(runtimeConfig, isDev, configuredPort);
 };
-
-const isDev = !app.isPackaged;
-const isDebugEnabled = process.env.DMS_DEBUG === 'true';
-const apiPort = 4780;
 
 if (!isDev) {
     // In production on Windows, GUI apps don't have stdout/stderr handles by default.
@@ -81,6 +86,14 @@ const getProductionPaths = () => {
         config: path.join(baseDir, 'config'),
         db: path.join(baseDir, 'data', 'dms.db')
     };
+};
+
+let runtimeConfig: RuntimeConfig = loadRuntimeConfig(store, {
+    isDev,
+    legacyDbPath: process.env.DMS_DB_PATH || getProductionPaths().db
+});
+let connectionState: { status: string; message?: string; checkedAt?: string } = {
+    status: runtimeConfig.networkSetupCompleted ? 'STARTING' : 'UNCONFIGURED'
 };
 
 const ensureDirectoryStructure = () => {
@@ -128,7 +141,7 @@ const loadOrCreateProductionSecrets = (): ProductionSecrets => {
     return secrets;
 };
 
-const startApiProcess = (): Promise<void> => {
+const startApiProcess = (options: { hostMode?: boolean } = {}): Promise<void> => {
     return new Promise((resolve, reject) => {
         if (isDev) {
             resolve();
@@ -136,6 +149,9 @@ const startApiProcess = (): Promise<void> => {
         }
 
         ensureDirectoryStructure();
+        const selectedPort = options.hostMode
+            ? Number(store.get('hostPort', apiPort) || apiPort)
+            : apiPort;
         const paths = getProductionPaths();
         const secrets = loadOrCreateProductionSecrets();
         
@@ -149,8 +165,8 @@ const startApiProcess = (): Promise<void> => {
         apiProcess = spawn(process.execPath, [apiPath], {
             env: {
                 ...process.env,
-                DMS_PORT: String(apiPort),
-                DMS_HOST: '127.0.0.1',
+                DMS_PORT: String(selectedPort),
+                DMS_HOST: options.hostMode ? '0.0.0.0' : '127.0.0.1',
                 DMS_DB_PATH: paths.db,
                 DMS_UPLOADS_DIR: path.join(paths.data, 'uploads'),
                 DMS_BACKUP_DIR: paths.backups,
@@ -162,8 +178,15 @@ const startApiProcess = (): Promise<void> => {
                 ELECTRON_RUN_AS_NODE: '1',
                 JWT_SECRET: secrets.jwtSecret,
                 REFRESH_SECRET: secrets.refreshSecret,
-                DMS_CORS_ORIGINS: 'http://127.0.0.1:4780',
-                DMS_DESKTOP: 'true'
+                DMS_CORS_ORIGINS: options.hostMode
+                    ? `dms-app://bundle,http://127.0.0.1:${selectedPort},http://localhost:${selectedPort}`
+                    : `http://127.0.0.1:${selectedPort}`,
+                DMS_DESKTOP: 'true',
+                DMS_APP_VERSION: app.getVersion(),
+                DMS_INSTALLATION_MODE: options.hostMode ? 'HOST' : 'SINGLE_PC',
+                DMS_SERVE_WEB: options.hostMode ? 'true' : 'false',
+                DMS_ENABLE_LEGACY_ROOT_ROUTES: 'false',
+                DMS_WEB_DIST: path.join(process.resourcesPath, 'web-dist')
             },
             stdio: ['ignore', 'pipe', 'pipe']
         });
@@ -184,7 +207,7 @@ const startApiProcess = (): Promise<void> => {
         const checkHealth = async () => {
             if (resolved) return;
             try {
-                const res = await fetch(`http://127.0.0.1:${apiPort}/api/health`);
+                const res = await fetch(`http://127.0.0.1:${selectedPort}/api/health`);
                 if (res.ok) {
                     resolved = true;
                     console.log('API Health Check: Success');
@@ -257,12 +280,18 @@ const getDeviceInfo = () => ({
     name: (store.get('deviceName', os.hostname()) as string) || os.hostname(),
     apiUrl: getApiUrl(),
     platform: process.platform,
-    hostname: os.hostname()
+    hostname: os.hostname(),
+    runtimeConfig
 });
 
-const buildHeaders = (accessToken?: string, contentType = 'application/json'): Record<string, string> => {
+const buildHeaders = (
+    accessToken?: string,
+    contentType = 'application/json',
+    agentCredential?: string
+): Record<string, string> => {
     const headers: Record<string, string> = { 'Content-Type': contentType };
-    if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+    if (agentCredential) headers.Authorization = `DMS-Agent ${agentCredential}`;
+    else if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
     return headers;
 };
 
@@ -284,7 +313,7 @@ const buildApiUrl = (apiUrl: string, pathName: string): string => {
 const apiFetch = async <T>(
     apiUrl: string,
     pathName: string,
-    options: { method?: string; accessToken?: string; body?: unknown } = {}
+    options: { method?: string; accessToken?: string; agentCredential?: string; body?: unknown } = {}
 ): Promise<T> => {
     const method = options.method || 'GET';
     const isPostOrPut = ['POST', 'PUT', 'PATCH'].includes(method);
@@ -294,7 +323,7 @@ const apiFetch = async <T>(
 
     const response = await fetch(buildApiUrl(apiUrl, pathName), {
         method,
-        headers: buildHeaders(options.accessToken),
+        headers: buildHeaders(options.accessToken, 'application/json', options.agentCredential),
         body: body !== undefined ? JSON.stringify(body) : undefined
     });
     const text = await response.text();
@@ -303,6 +332,176 @@ const apiFetch = async <T>(
         throw new Error(data?.error || data?.message || `Request failed: ${response.status}`);
     }
     return data as T;
+};
+
+type RuntimeServerInfo = {
+    product: string;
+    serverName: string;
+    installationId: string;
+    installationMode: string;
+    version: string;
+    apiCompatibility: number;
+    onboardingCompleted: boolean;
+    onboardingVersion: number;
+    maintenanceMode: boolean;
+    transportSecurity: 'TLS' | 'LAN_HTTP';
+    serverUrl: string;
+};
+
+type PairWorkstationResult = {
+    credential: string;
+    workstation: {
+        id: string;
+        stationType: StationType;
+        branchId: number | null;
+    };
+    serverInstallationId: string;
+    credentialExpiresAt: string;
+};
+
+const withTimeout = async <T>(promise: Promise<T>, timeoutMs = 8_000): Promise<T> => {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+        return await Promise.race([
+            promise,
+            new Promise<T>((_resolve, reject) => {
+                timer = setTimeout(() => reject(new Error('انتهت مهلة الاتصال بالخادم. تحقق من العنوان والشبكة.')), timeoutMs);
+            })
+        ]);
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+};
+
+const testRuntimeServer = async (
+    rawServerUrl: string,
+    expectedInstallationId?: string | null
+): Promise<RuntimeServerInfo> => {
+    const serverUrl = normalizeLanServerUrl(rawServerUrl);
+    const [health, info] = await withTimeout(Promise.all([
+        apiFetch<{ status?: string }>(serverUrl, '/health'),
+        apiFetch<Omit<RuntimeServerInfo, 'serverUrl'>>(serverUrl, '/server-info')
+    ]));
+    validateRuntimeServer(health.status, info, expectedInstallationId);
+    return { ...info, serverUrl };
+};
+
+const updateConnectionState = async (config = runtimeConfig) => {
+    if (!config.networkSetupCompleted) {
+        connectionState = { status: 'UNCONFIGURED' };
+        return connectionState;
+    }
+    try {
+        await testRuntimeServer(getApiUrl(), config.serverInstallationId);
+        connectionState = { status: 'CONNECTED', checkedAt: new Date().toISOString() };
+    } catch (error: any) {
+        connectionState = {
+            status: 'DISCONNECTED',
+            message: String(error?.message || 'تعذر الاتصال بخادم DMS.'),
+            checkedAt: new Date().toISOString()
+        };
+    }
+    return connectionState;
+};
+
+const setAgentCredential = (credential: string | null) => {
+    if (!credential) {
+        store.delete('workstationCredentialEncrypted');
+        return;
+    }
+    if (safeStorage.isEncryptionAvailable()) {
+        store.set('workstationCredentialEncrypted', `safe:${safeStorage.encryptString(credential).toString('base64')}`);
+        return;
+    }
+    if (app.isPackaged) {
+        throw new Error('تعذر حماية اعتماد المحطة بواسطة Windows. أعد تسجيل الدخول إلى Windows ثم حاول مجددًا.');
+    }
+    store.set('workstationCredentialEncrypted', `dev:${Buffer.from(credential, 'utf8').toString('base64')}`);
+};
+
+const getAgentCredential = (): string | null => {
+    const stored = String(store.get('workstationCredentialEncrypted', '') || '');
+    if (!stored) return null;
+    try {
+        if (stored.startsWith('safe:')) {
+            return safeStorage.decryptString(Buffer.from(stored.slice(5), 'base64'));
+        }
+        if (!app.isPackaged && stored.startsWith('dev:')) {
+            return Buffer.from(stored.slice(4), 'base64').toString('utf8');
+        }
+    } catch {
+        return null;
+    }
+    return null;
+};
+
+const createRuntimeSafetyBackup = (): string | null => {
+    const paths = getProductionPaths();
+    if (!fs.existsSync(paths.db)) return null;
+    fs.mkdirSync(paths.backups, { recursive: true });
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const backupPath = path.join(paths.backups, `before-runtime-mode-${timestamp}.db`);
+    fs.copyFileSync(paths.db, backupPath, fs.constants.COPYFILE_EXCL);
+    for (const suffix of ['-wal', '-shm']) {
+        const source = `${paths.db}${suffix}`;
+        if (fs.existsSync(source)) fs.copyFileSync(source, `${backupPath}${suffix}`, fs.constants.COPYFILE_EXCL);
+    }
+    return backupPath;
+};
+
+const writeHostRuntimeConfig = (port: number) => {
+    const paths = getProductionPaths();
+    fs.mkdirSync(paths.config, { recursive: true });
+    const target = path.join(paths.config, 'host-runtime.json');
+    const temporary = `${target}.${process.pid}.${crypto.randomUUID()}.tmp`;
+    fs.writeFileSync(temporary, JSON.stringify({
+        installationMode: 'HOST',
+        port,
+        version: app.getVersion(),
+        updatedAt: new Date().toISOString()
+    }, null, 2), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    fs.renameSync(temporary, target);
+};
+
+const runtimeScriptPath = (fileName: string) => app.isPackaged
+    ? path.join(process.resourcesPath, 'runtime-scripts', fileName)
+    : path.join(__dirname, '..', 'scripts', fileName);
+
+const waitForLocalHost = async (attempts = 20): Promise<void> => {
+    const selectedPort = Number(store.get('hostPort', apiPort) || apiPort);
+    let lastError: unknown;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+        try {
+            await testRuntimeServer(`http://127.0.0.1:${selectedPort}`);
+            return;
+        } catch (error) {
+            lastError = error;
+            await new Promise(resolve => setTimeout(resolve, 500));
+        }
+    }
+    throw lastError instanceof Error ? lastError : new Error('تعذر تشغيل خدمة HOST.');
+};
+
+const ensureHostRuntime = async (): Promise<void> => {
+    const selectedPort = Number(store.get('hostPort', apiPort) || apiPort);
+    try {
+        await testRuntimeServer(`http://127.0.0.1:${selectedPort}`);
+        return;
+    } catch {
+        // Continue with service recovery below.
+    }
+    if (!app.isPackaged) return;
+    const task = await queryHostStartupTask();
+    if (!task.installed) {
+        await installHostStartupTask(process.execPath);
+    }
+    try {
+        await waitForLocalHost(12);
+        return;
+    } catch {
+        startDetachedHostRuntime(process.execPath);
+        await waitForLocalHost();
+    }
 };
 
 const loadPrintHtml = async (html: string, deviceName: string) => {
@@ -372,6 +571,20 @@ const registerAndHeartbeat = async (options: Required<Pick<PrintPollingOptions, 
     const device = getDeviceInfo();
     const deviceName = options.deviceName || device.name;
     store.set('deviceName', deviceName);
+    const agentCredential = runtimeConfig.installationMode === 'WORKSTATION'
+        ? getAgentCredential() || undefined
+        : undefined;
+    if (runtimeConfig.installationMode === 'WORKSTATION' && !agentCredential) {
+        throw new Error('اعتماد محطة العمل غير متوفر. أعد ربط المحطة بالخادم.');
+    }
+    if (agentCredential) {
+        await apiFetch(options.apiUrl, '/lan/agent/heartbeat', {
+            method: 'POST',
+            agentCredential,
+            body: { capabilities: { localPrinting: true, desktopVersion: app.getVersion() } }
+        });
+        return;
+    }
     await apiFetch(options.apiUrl, '/printing/workstations/register', {
         method: 'POST',
         accessToken: options.accessToken,
@@ -391,16 +604,20 @@ const pollPrintJobs = async (options: Required<Pick<PrintPollingOptions, 'apiUrl
         if (printPollingBusy) return;
         printPollingBusy = true;
         const deviceKey = getDeviceKey();
+        const agentCredential = runtimeConfig.installationMode === 'WORKSTATION'
+            ? getAgentCredential() || undefined
+            : undefined;
 
         try {
             await apiFetch(options.apiUrl, `/printing/workstations/${encodeURIComponent(deviceKey)}/heartbeat`, {
                 method: 'POST',
-                accessToken: options.accessToken
+                accessToken: options.accessToken,
+                agentCredential
             });
             const response = await apiFetch<{ items: PendingPrintJob[] }>(
                 options.apiUrl,
                 `/printing/jobs/pending-local?deviceKey=${encodeURIComponent(deviceKey)}`,
-                { accessToken: options.accessToken }
+                { accessToken: options.accessToken, agentCredential }
             );
 
             for (const job of response.items || []) {
@@ -408,6 +625,7 @@ const pollPrintJobs = async (options: Required<Pick<PrintPollingOptions, 'apiUrl
                     const lockedJob = await apiFetch<PendingPrintJob>(options.apiUrl, `/printing/jobs/${job.id}/lock`, {
                         method: 'POST',
                         accessToken: options.accessToken,
+                        agentCredential,
                         body: { deviceKey }
                     });
                     const mergedJob = { ...job, ...lockedJob };
@@ -415,12 +633,14 @@ const pollPrintJobs = async (options: Required<Pick<PrintPollingOptions, 'apiUrl
                     await apiFetch(options.apiUrl, `/printing/jobs/${job.id}/complete`, {
                         method: 'POST',
                         accessToken: options.accessToken,
+                        agentCredential,
                         body: { deviceKey }
                     });
                 } catch (error: any) {
                     await apiFetch(options.apiUrl, `/printing/jobs/${job.id}/fail`, {
                         method: 'POST',
                         accessToken: options.accessToken,
+                        agentCredential,
                         body: {
                             deviceKey,
                             errorMessage: String(error?.message || error)
@@ -519,6 +739,8 @@ ipcMain.handle('get-config', () => {
         kioskMode: store.get('kioskMode', false),
         language: store.get('language', 'ar'),
         deviceKey: getDeviceKey(),
+        runtimeConfig,
+        connectionState
     };
 });
 
@@ -540,9 +762,159 @@ ipcMain.handle('save-config', (event, config) => {
     event.sender.send('config-updated', {
         apiUrl: nextApiUrl,
         kioskMode: config.kioskMode,
-        language: store.get('language', 'en')
+        language: store.get('language', 'en'),
+        runtimeConfig,
+        connectionState
     });
     return { success: true };
+});
+
+ipcMain.handle('runtime:testServer', async (_event, serverUrl: string) => {
+    const server = await testRuntimeServer(serverUrl);
+    connectionState = { status: 'CONNECTED', checkedAt: new Date().toISOString() };
+    return server;
+});
+
+ipcMain.handle('runtime:pairWorkstation', async (_event, input: {
+    serverUrl?: string;
+    pairingCode?: string;
+    stationName?: string;
+    stationType?: StationType;
+}) => {
+    if (app.isPackaged && !safeStorage.isEncryptionAvailable()) {
+        throw new Error('تعذر حماية اعتماد المحطة بواسطة Windows. أعد تسجيل الدخول إلى Windows ثم حاول مجددًا.');
+    }
+    const server = await testRuntimeServer(String(input?.serverUrl || ''));
+    const stationName = String(input?.stationName || '').trim().slice(0, 120);
+    const pairingCode = String(input?.pairingCode || '').replace(/\D/g, '');
+    if (!stationName) throw new Error('اسم محطة العمل مطلوب.');
+    if (!/^\d{6}$/.test(pairingCode)) throw new Error('رمز الربط يجب أن يتكون من 6 أرقام.');
+
+    const pair = await apiFetch<PairWorkstationResult>(server.serverUrl, '/lan/pair', {
+        method: 'POST',
+        body: {
+            code: pairingCode,
+            clientInstallationId: getClientInstallationId(store),
+            deviceKey: getDeviceKey(),
+            displayName: stationName,
+            capabilities: {
+                desktopVersion: app.getVersion(),
+                platform: process.platform,
+                requestedStationType: input?.stationType || 'POS'
+            }
+        }
+    });
+    if (pair.serverInstallationId !== server.installationId) {
+        throw new Error('تم رفض الربط لأن هوية الخادم تغيرت أثناء الاقتران.');
+    }
+
+    setAgentCredential(pair.credential);
+    try {
+        runtimeConfig = saveRuntimeConfig(store, {
+            installationMode: 'WORKSTATION',
+            serverUrl: server.serverUrl,
+            serverInstallationId: pair.serverInstallationId,
+            stationId: pair.workstation.id,
+            stationName,
+            stationType: pair.workstation.stationType,
+            branchId: pair.workstation.branchId,
+            networkSetupCompleted: true
+        });
+    } catch (error) {
+        setAgentCredential(null);
+        throw error;
+    }
+    connectionState = { status: 'CONNECTED', checkedAt: new Date().toISOString() };
+    return { runtime: runtimeConfig, server };
+});
+
+ipcMain.handle('runtime:configureLocal', async (_event, input: {
+    installationMode?: 'SINGLE_PC' | 'HOST';
+    stationName?: string;
+    stationType?: StationType;
+    confirmDataMigration?: boolean;
+    configureFirewall?: boolean;
+    hostPort?: number;
+}) => {
+    const installationMode = input?.installationMode;
+    if (installationMode !== 'SINGLE_PC' && installationMode !== 'HOST') {
+        throw new Error('وضع التشغيل المحلي غير صالح.');
+    }
+    const selectedPort = Number(input?.hostPort || apiPort);
+    if (!Number.isInteger(selectedPort) || selectedPort < 1024 || selectedPort > 65535) {
+        throw new Error('منفذ HOST يجب أن يكون بين 1024 و65535.');
+    }
+    if (installationMode === 'HOST' && !input?.confirmDataMigration) {
+        throw new Error('يجب تأكيد إنشاء النسخة الاحتياطية قبل تفعيل HOST.');
+    }
+
+    const nextRuntimeConfig: RuntimeConfig = {
+        installationMode,
+        serverUrl: null,
+        serverInstallationId: null,
+        stationId: null,
+        stationName: String(input?.stationName || os.hostname()).trim().slice(0, 120) || os.hostname(),
+        stationType: input?.stationType || 'MULTI',
+        branchId: null,
+        networkSetupCompleted: true
+    };
+    let backupPath: string | null = null;
+    if (installationMode === 'HOST') {
+        backupPath = createRuntimeSafetyBackup();
+        if (app.isPackaged) {
+            writeHostRuntimeConfig(selectedPort);
+            const firewallScript = runtimeScriptPath('configure-lan-host.ps1');
+            await configurePrivateLanFirewall(firewallScript, process.execPath, selectedPort, Boolean(input.configureFirewall));
+        }
+        store.set('hostPort', selectedPort);
+    }
+
+    setAgentCredential(null);
+    runtimeConfig = saveRuntimeConfig(store, nextRuntimeConfig);
+    if (installationMode === 'HOST' && app.isPackaged) {
+        // The scheduled task starts immediately. Persist HOST first so no
+        // second process can ever observe the device as SINGLE_PC.
+        await installHostStartupTask(process.execPath);
+    }
+    connectionState = { status: 'STARTING', checkedAt: new Date().toISOString() };
+    return { success: true, runtime: runtimeConfig, backupPath, requiresRestart: true };
+});
+
+ipcMain.handle('runtime:getStatus', async () => ({
+    runtime: runtimeConfig,
+    connection: await updateConnectionState(),
+    hostTask: runtimeConfig.installationMode === 'HOST' && app.isPackaged
+        ? await queryHostStartupTask()
+        : { installed: false, running: false, mechanism: app.isPackaged ? 'not-configured' : 'development' }
+}));
+
+ipcMain.handle('runtime:requestModeSelection', () => {
+    runtimeConfig = requestRuntimeModeSelection(store);
+    connectionState = { status: 'UNCONFIGURED' };
+    return { success: true, runtime: runtimeConfig, requiresRestart: true };
+});
+
+ipcMain.handle('runtime:switchToSingle', async (_event, input: { confirmed?: boolean }) => {
+    if (!input?.confirmed) throw new Error('يجب تأكيد التحويل إلى وضع الجهاز الواحد.');
+    let backupPath: string | null = null;
+    if (runtimeConfig.installationMode === 'HOST' && app.isPackaged) {
+        const selectedPort = Number(store.get('hostPort', apiPort) || apiPort);
+        await disableHostRuntime(process.execPath, runtimeScriptPath('configure-lan-host.ps1'), selectedPort);
+        backupPath = createRuntimeSafetyBackup();
+    }
+    setAgentCredential(null);
+    runtimeConfig = saveRuntimeConfig(store, {
+        installationMode: 'SINGLE_PC',
+        serverUrl: null,
+        serverInstallationId: null,
+        stationId: null,
+        stationName: os.hostname(),
+        stationType: 'MULTI',
+        branchId: null,
+        networkSetupCompleted: true
+    });
+    connectionState = { status: 'STARTING', checkedAt: new Date().toISOString() };
+    return { success: true, runtime: runtimeConfig, backupPath, requiresRestart: true };
 });
 
 ipcMain.handle('device:getInfo', () => getDeviceInfo());
@@ -723,13 +1095,29 @@ ipcMain.handle('printers:escpos:updateProfile', async (_event, params: any = {})
 });
 
 app.whenReady().then(async () => {
+    const startupAction = decideRuntimeStartup(runtimeConfig, isHostServiceProcess);
     try {
-        await startApiProcess();
+        if (startupAction === 'START_SINGLE_PC_API') {
+            await startApiProcess();
+        } else if (startupAction === 'START_HOST_API') {
+            await startApiProcess({ hostMode: true });
+            connectionState = { status: 'CONNECTED', checkedAt: new Date().toISOString() };
+            return;
+        } else if (startupAction === 'ENSURE_HOST_SERVICE') {
+            await ensureHostRuntime();
+        } else if (startupAction === 'CONNECT_WORKSTATION') {
+            await testRuntimeServer(getApiUrl(), runtimeConfig.serverInstallationId);
+        }
+        await updateConnectionState();
         createWindow();
     } catch (err) {
         console.error('Startup failed:', err);
-        // show error dialog or specialized window
-        createWindow(); // still create window but it might show connection error
+        connectionState = {
+            status: 'DISCONNECTED',
+            message: err instanceof Error ? err.message : String(err),
+            checkedAt: new Date().toISOString()
+        };
+        if (!isHostServiceProcess) createWindow();
     }
 
     app.on('activate', () => {

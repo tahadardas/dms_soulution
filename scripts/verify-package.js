@@ -64,6 +64,18 @@ assertContent('Desktop runtime contains isolated Host and Client policies', path
   /DMS-Agent/,
   /serverInstallationId/
 ]);
+assertContent('Desktop main process wires the complete LAN setup contract', path.join(apps, 'desktop', 'src', 'main.ts'), [
+  /runtime:testServer/,
+  /runtime:pairWorkstation/,
+  /runtime:configureLocal/,
+  /runtime:getStatus/,
+  /runtime:requestModeSelection/,
+  /runtime:switchToSingle/,
+  /decideRuntimeStartup\(runtimeConfig, isHostServiceProcess\)/,
+  /safeStorage\.encryptString/,
+  /DMS-Agent/,
+  /\/lan\/pair/
+]);
 assertContent('Upgraded Single PC installs receive the one-time LAN role selector', path.join(apps, 'desktop', 'src', 'runtimeConfig.ts'), [
   /lanModeSelectionVersion/,
   /modeSelectionVersion < LAN_MODE_SELECTION_VERSION/,
