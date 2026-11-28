@@ -1,13 +1,14 @@
 import { FastifyInstance } from 'fastify';
 import z from 'zod';
 import { InvoiceService } from '../services/invoiceService';
+import { AccessScopeService } from '../services/accessScopeService';
 import { getDB } from '../database';
 import { authenticate } from '../middleware/auth';
 import { requireAnyPermission, requirePermission } from '../middleware/rbac';
 import { auditAction } from '../middleware/audit';
 import { PERMISSIONS } from '../config/permissions';
 import { parseBody } from './validation';
-import { sendAppError } from '../errors/errorContract';
+import { AppError, sendAppError } from '../errors/errorContract';
 
 const optionalTextSchema = z.preprocess(
     value => value === null ? undefined : value,
@@ -33,6 +34,12 @@ const PartyCreateSchema = z.object({
 const PartyUpdateSchema = PartyCreateSchema.omit({ opening_balance: true }).partial().extend({
     is_active: optionalNumberSchema
 }).strip();
+
+const POSCustomerCreateSchema = z.object({
+    name: z.string().trim().min(1).max(200),
+    phone: z.string().trim().min(1).max(40).regex(/\p{Nd}/u),
+    address: z.string().trim().min(1).max(500)
+}).strict();
 
 const PartyPaymentSchema = z.object({
     branch_id: idNumberSchema,
@@ -78,7 +85,6 @@ const PurchaseInvoiceSchema = z.object({
 const SalesInvoiceSchema = z.object({
     customer_id: idNumberSchema,
     branch_id: idNumberSchema,
-    // Kept optional for backward compatibility; the service always allocates it.
     invoice_number: optionalTextSchema,
     date: z.string().min(1),
     lines: z.array(InvoiceLineSchema).min(1),
@@ -93,6 +99,13 @@ const ReversalReasonSchema = z.object({
 export async function invoiceRoutes(fastify: FastifyInstance) {
     const db = getDB();
     const service = new InvoiceService(db);
+    const accessScope = new AccessScopeService(db);
+
+    const handleError = (reply: any, err: unknown, fallbackStatus = 400) => {
+        if (err instanceof AppError) return sendAppError(reply, err);
+        const msg = err instanceof Error ? err.message : String(err);
+        return reply.status(fallbackStatus).send({ error: msg });
+    };
 
     // --- Suppliers ---
 
@@ -124,10 +137,11 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
     fastify.get('/customers', {
         preHandler: [authenticate, requireAnyPermission([PERMISSIONS.INV_SALES_INV, PERMISSIONS.POS_SALE])]
     }, async (request) => {
-        const query = request.query as { search?: string; pageSize?: string };
+        const query = request.query as { search?: string; pageSize?: string; activeOnly?: string };
         const items = service.listCustomers({
             search: query.search,
-            pageSize: query.pageSize ? Number(query.pageSize) : undefined
+            pageSize: query.pageSize ? Number(query.pageSize) : undefined,
+            activeOnly: query.activeOnly === 'true'
         });
         return { items, count: items.length };
     });
@@ -154,11 +168,28 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         if (!body) return;
         try {
             return service.createCustomer(body, {
-                branchId: request.user?.branchId ?? null,
+                branchId: accessScope.resolveRequiredBranch(request.user!.userId),
                 userId: request.user?.userId ?? null
             });
         } catch (err: any) {
-            reply.status(400).send({ error: err.message });
+            return handleError(reply, err);
+        }
+    });
+
+    fastify.post('/pos/customers', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SALE), auditAction('Customer.Create')]
+    }, async (request, reply) => {
+        const body = parseBody(POSCustomerCreateSchema, request.body, reply);
+        if (!body) return;
+        try {
+            const customer = service.createCustomer(body);
+            return reply.code(201).send({
+                ...body,
+                id: customer.id,
+                receivable_account_id: customer.receivable_account_id
+            });
+        } catch (error) {
+            return sendAppError(reply, error);
         }
     });
 
@@ -171,7 +202,7 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         try {
             return service.updateCustomer(Number(id), body);
         } catch (err: any) {
-            reply.status(400).send({ error: err.message });
+            return handleError(reply, err);
         }
     });
 
@@ -179,16 +210,18 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_SALES_INV), auditAction('CustomerReceipt.Record')]
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
-        const userId = (request as any).user?.userId;
+        const userId = request.user!.userId;
         const body = parseBody(PartyPaymentSchema, request.body, reply);
         if (!body) return;
         try {
+            const scopedBranchId = accessScope.resolveRequiredBranch(userId, body.branch_id);
             return service.recordCustomerReceipt({
                 ...body,
+                branch_id: scopedBranchId,
                 customer_id: Number(id)
             }, userId);
         } catch (err: any) {
-            reply.status(400).send({ error: err.message });
+            return handleError(reply, err);
         }
     });
 
@@ -198,12 +231,14 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         const { id } = request.params as { id: string };
         const query = request.query as any;
         try {
+            const branchId = accessScope.resolveBranch(request.user!.userId, query.branchId);
             return service.getCustomerStatement(Number(id), {
                 startDate: query.startDate,
-                endDate: query.endDate
+                endDate: query.endDate,
+                branchId
             });
         } catch (err: any) {
-            reply.status(400).send({ error: err.message });
+            return handleError(reply, err);
         }
     });
 
@@ -214,11 +249,11 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         if (!body) return;
         try {
             return service.createSupplier(body, {
-                branchId: request.user?.branchId ?? null,
+                branchId: accessScope.resolveRequiredBranch(request.user!.userId),
                 userId: request.user?.userId ?? null
             });
         } catch (err: any) {
-            reply.status(400).send({ error: err.message });
+            return handleError(reply, err);
         }
     });
 
@@ -231,7 +266,7 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         try {
             return service.updateSupplier(Number(id), body);
         } catch (err: any) {
-            reply.status(400).send({ error: err.message });
+            return handleError(reply, err);
         }
     });
 
@@ -239,16 +274,18 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_PURCHASE), auditAction('SupplierPayment.Record')]
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
-        const userId = (request as any).user?.userId;
+        const userId = request.user!.userId;
         const body = parseBody(PartyPaymentSchema, request.body, reply);
         if (!body) return;
         try {
+            const scopedBranchId = accessScope.resolveRequiredBranch(userId, body.branch_id);
             return service.recordSupplierPayment({
                 ...body,
+                branch_id: scopedBranchId,
                 supplier_id: Number(id)
             }, userId);
         } catch (err: any) {
-            reply.status(400).send({ error: err.message });
+            return handleError(reply, err);
         }
     });
 
@@ -258,12 +295,14 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         const { id } = request.params as { id: string };
         const query = request.query as any;
         try {
+            const branchId = accessScope.resolveBranch(request.user!.userId, query.branchId);
             return service.getSupplierStatement(Number(id), {
                 startDate: query.startDate,
-                endDate: query.endDate
+                endDate: query.endDate,
+                branchId
             });
         } catch (err: any) {
-            reply.status(400).send({ error: err.message });
+            return handleError(reply, err);
         }
     });
 
@@ -271,28 +310,46 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
 
     fastify.get('/purchase-invoices', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_PURCHASE)]
-    }, async (request) => {
-        const query = request.query as any;
-        return { items: service.listPurchaseInvoices(query) };
+    }, async (request, reply) => {
+        try {
+            const query = request.query as any;
+            const branchId = accessScope.resolveBranch(request.user!.userId, query.branchId);
+            const filters = {
+                supplierId: query.supplierId ? Number(query.supplierId) : undefined,
+                branchId,
+                status: query.status,
+                search: query.search,
+                page: query.page ? Number(query.page) : undefined,
+                pageSize: query.pageSize ? Number(query.pageSize) : undefined
+            };
+            if (query.page !== undefined || query.pageSize !== undefined || query.search) {
+                return service.listPurchaseInvoicesPage(filters);
+            }
+            return { items: service.listPurchaseInvoices(filters) };
+        } catch (err) {
+            return handleError(reply, err);
+        }
     });
 
     fastify.get('/purchase-invoices/:id', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_PURCHASE)]
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
-        const invoice = service.getPurchaseInvoice(id);
+        const invoice = service.getPurchaseInvoice(id) as any;
         if (!invoice) return sendAppError(reply, new Error('Invoice not found'), 404);
+        accessScope.assertBranchAccess(request.user!.userId, invoice.branch_id);
         return invoice;
     });
 
     fastify.post('/purchase-invoices', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_PURCHASE), auditAction('PurchaseInvoice.Create')]
     }, async (request, reply) => {
-        const userId = (request as any).user?.userId;
+        const userId = request.user!.userId;
         const body = parseBody(PurchaseInvoiceSchema, request.body, reply);
         if (!body) return;
         try {
-            return service.createPurchaseInvoice(body, userId);
+            const branchId = accessScope.resolveRequiredBranch(userId, body.branch_id);
+            return service.createPurchaseInvoice({ ...body, branch_id: branchId }, userId);
         } catch (err: any) {
             return sendAppError(reply, err, 400);
         }
@@ -305,7 +362,11 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         const body = parseBody(PurchaseInvoiceSchema, request.body, reply);
         if (!body) return;
         try {
-            return service.updatePurchaseInvoice(id, body);
+            const existing = service.getPurchaseInvoice(id) as any;
+            if (!existing) return sendAppError(reply, new Error('Invoice not found'), 404);
+            accessScope.assertBranchAccess(request.user!.userId, existing.branch_id);
+            const branchId = accessScope.resolveRequiredBranch(request.user!.userId, body.branch_id);
+            return service.updatePurchaseInvoice(id, { ...body, branch_id: branchId });
         } catch (err: any) {
             return sendAppError(reply, err, 400);
         }
@@ -315,8 +376,11 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_PURCHASE), auditAction('PurchaseInvoice.Post')]
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
-        const userId = (request as any).user?.userId;
+        const userId = request.user!.userId;
         try {
+            const existing = service.getPurchaseInvoice(id) as any;
+            if (!existing) return sendAppError(reply, new Error('Invoice not found'), 404);
+            accessScope.assertBranchAccess(userId, existing.branch_id);
             return service.postPurchaseInvoice(id, userId);
         } catch (err: any) {
             return sendAppError(reply, err, 400);
@@ -327,10 +391,13 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_PURCHASE), auditAction('PurchaseInvoice.Return')]
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
-        const userId = (request as any).user?.userId;
+        const userId = request.user!.userId;
         const body = parseBody(ReversalReasonSchema, request.body, reply);
         if (!body) return;
         try {
+            const existing = service.getPurchaseInvoice(id) as any;
+            if (!existing) return sendAppError(reply, new Error('Invoice not found'), 404);
+            accessScope.assertBranchAccess(userId, existing.branch_id);
             return service.reversePostedPurchaseInvoice(id, userId, body?.reason);
         } catch (err: any) {
             return sendAppError(reply, err, 400);
@@ -341,38 +408,46 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
 
     fastify.get('/sales-invoices', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_SALES_INV)]
-    }, async (request) => {
-        const query = request.query as any;
-        if (query.page !== undefined || query.pageSize !== undefined || query.search || query.sortBy) {
-            const result = service.listSalesInvoicesPage(query);
+    }, async (request, reply) => {
+        try {
+            const query = request.query as any;
+            const branchId = accessScope.resolveBranch(request.user!.userId, query.branchId);
+            const scopedQuery = { ...query, branchId };
+            if (query.page !== undefined || query.pageSize !== undefined || query.search || query.sortBy) {
+                const result = service.listSalesInvoicesPage(scopedQuery);
+                return {
+                    ...result,
+                    summary: service.getSalesInvoiceSummary(scopedQuery)
+                };
+            }
             return {
-                ...result,
-                summary: service.getSalesInvoiceSummary(query)
+                items: service.listSalesInvoices(scopedQuery),
+                summary: service.getSalesInvoiceSummary(scopedQuery)
             };
+        } catch (err) {
+            return handleError(reply, err);
         }
-        return {
-            items: service.listSalesInvoices(query),
-            summary: service.getSalesInvoiceSummary(query)
-        };
     });
 
     fastify.get('/sales-invoices/:id', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_SALES_INV)]
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
-        const invoice = service.getSalesInvoice(id);
+        const invoice = service.getSalesInvoice(id) as any;
         if (!invoice) return sendAppError(reply, new Error('Invoice not found'), 404);
+        accessScope.assertBranchAccess(request.user!.userId, invoice.branch_id);
         return invoice;
     });
 
     fastify.post('/sales-invoices', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_SALES_INV), auditAction('SalesInvoice.Create')]
     }, async (request, reply) => {
-        const userId = (request as any).user?.userId;
+        const userId = request.user!.userId;
         const body = parseBody(SalesInvoiceSchema, request.body, reply);
         if (!body) return;
         try {
-            return service.createSalesInvoice(body, userId);
+            const branchId = accessScope.resolveRequiredBranch(userId, body.branch_id);
+            return service.createSalesInvoice({ ...body, branch_id: branchId }, userId);
         } catch (err: unknown) {
             return sendAppError(reply, err, 400);
         }
@@ -385,7 +460,11 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         const body = parseBody(SalesInvoiceSchema, request.body, reply);
         if (!body) return;
         try {
-            return service.updateSalesInvoice(id, body);
+            const existing = service.getSalesInvoice(id) as any;
+            if (!existing) return sendAppError(reply, new Error('Invoice not found'), 404);
+            accessScope.assertBranchAccess(request.user!.userId, existing.branch_id);
+            const branchId = accessScope.resolveRequiredBranch(request.user!.userId, body.branch_id);
+            return service.updateSalesInvoice(id, { ...body, branch_id: branchId });
         } catch (err: unknown) {
             return sendAppError(reply, err, 400);
         }
@@ -395,8 +474,11 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_SALES_INV), auditAction('SalesInvoice.Post')]
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
-        const userId = (request as any).user?.userId;
+        const userId = request.user!.userId;
         try {
+            const existing = service.getSalesInvoice(id) as any;
+            if (!existing) return sendAppError(reply, new Error('Invoice not found'), 404);
+            accessScope.assertBranchAccess(userId, existing.branch_id);
             return service.postSalesInvoice(id, userId);
         } catch (err: unknown) {
             return sendAppError(reply, err, 400);
@@ -407,10 +489,13 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_SALES_INV), auditAction('SalesInvoice.Payment')]
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
-        const userId = (request as any).user?.userId;
+        const userId = request.user!.userId;
         const body = parseBody(InvoicePaymentSchema, request.body, reply);
         if (!body) return;
         try {
+            const existing = service.getSalesInvoice(id) as any;
+            if (!existing) return sendAppError(reply, new Error('Invoice not found'), 404);
+            accessScope.assertBranchAccess(userId, existing.branch_id);
             return service.recordSalesInvoicePayment(id, body, userId);
         } catch (err: unknown) {
             return sendAppError(reply, err, 400);
@@ -421,10 +506,13 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_SALES_INV), auditAction('SalesInvoice.Return')]
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
-        const userId = (request as any).user?.userId;
+        const userId = request.user!.userId;
         const body = parseBody(ReversalReasonSchema, request.body, reply);
         if (!body) return;
         try {
+            const existing = service.getSalesInvoice(id) as any;
+            if (!existing) return sendAppError(reply, new Error('Invoice not found'), 404);
+            accessScope.assertBranchAccess(userId, existing.branch_id);
             return service.reversePostedSalesInvoice(id, userId, body?.reason);
         } catch (err: unknown) {
             return sendAppError(reply, err, 400);

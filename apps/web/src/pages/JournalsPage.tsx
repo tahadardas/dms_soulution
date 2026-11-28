@@ -44,6 +44,10 @@ export const JournalsPage: React.FC = () => {
     });
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState('');
+    const [page, setPage] = useState(1);
+    const [pageSize, setPageSize] = useState(25);
+    const [pageInfo, setPageInfo] = useState({ page: 1, pageSize: 25, total: 0, pageCount: 1 });
+    const [summary, setSummary] = useState({ drafts: 0, posted: 0, unbalanced: 0, totalDebit: 0, totalCredit: 0 });
 
     useEffect(() => {
         const handler = setTimeout(() => {
@@ -62,43 +66,30 @@ export const JournalsPage: React.FC = () => {
             params.set('endDate', toRangeIso(range.endDate, true));
             if (statusFilter !== 'all') params.set('status', statusFilter);
             if (debouncedSearch) params.set('search', debouncedSearch);
-            const data = await api<{ items: JournalEntry[] }>(`/accounting/entries?${params.toString()}`);
+            params.set('page', String(page));
+            params.set('pageSize', String(pageSize));
+            const data = await api<{
+                items: JournalEntry[];
+                summary: typeof summary;
+                pagination: typeof pageInfo;
+            }>(`/accounting/entries?${params.toString()}`);
             setEntries(data.items || []);
+            setSummary(data.summary || { drafts: 0, posted: 0, unbalanced: 0, totalDebit: 0, totalCredit: 0 });
+            setPageInfo(data.pagination || { page, pageSize, total: 0, pageCount: 1 });
         } catch (err: any) {
             setError(err?.message || t('errors.journals.loadFailed'));
         } finally {
             setIsLoading(false);
         }
-    }, [api, debouncedSearch, range, statusFilter, t]);
+    }, [api, debouncedSearch, page, pageSize, range, statusFilter, t]);
 
     useEffect(() => {
         loadEntries();
     }, [loadEntries]);
 
-    const summary = useMemo(() => {
-        let drafts = 0;
-        let posted = 0;
-        let unbalanced = 0;
-        entries.forEach((entry) => {
-            const debit = entry.total_debit || 0;
-            const credit = entry.total_credit || 0;
-            if (entry.posted) {
-                posted += 1;
-            } else {
-                drafts += 1;
-            }
-            if (Math.abs(debit - credit) > 0.001) {
-                unbalanced += 1;
-            }
-        });
-        return { drafts, posted, unbalanced };
-    }, [entries]);
-
-    const tableTotals = useMemo(() => {
-        const debit = entries.reduce((sum, e) => sum + (e.total_debit || 0), 0);
-        const credit = entries.reduce((sum, e) => sum + (e.total_credit || 0), 0);
-        return { debit, credit };
-    }, [entries]);
+    useEffect(() => {
+        setPage(1);
+    }, [debouncedSearch, range.startDate, range.endDate, statusFilter]);
 
     const locale = i18n.language === 'ar' ? 'ar' : 'en-US';
     const formatDate = useCallback((value: string) => {
@@ -183,15 +174,15 @@ export const JournalsPage: React.FC = () => {
             <tr>
                 <td colSpan={3}>{t('common.total', 'المجموع العام')}</td>
                 <td className="numeric font-financial">
-                    {tableTotals.debit.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    {summary.totalDebit.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </td>
                 <td className="numeric font-financial">
-                    {tableTotals.credit.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    {summary.totalCredit.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </td>
                 <td></td>
             </tr>
         );
-    }, [entries.length, locale, t, tableTotals.credit, tableTotals.debit]);
+    }, [entries.length, locale, summary.totalCredit, summary.totalDebit, t]);
 
     return (
         <div className="journals-page">
@@ -282,6 +273,35 @@ export const JournalsPage: React.FC = () => {
                         footer={tableFooter}
                         density="compact"
                     />
+                    <div className="journals-page__pagination" aria-label={t('common.pagination.label', 'ترقيم الصفحات')}>
+                        <Select
+                            aria-label={t('common.pagination.pageSize', 'عدد السجلات في الصفحة')}
+                            value={String(pageSize)}
+                            onChange={(event) => {
+                                setPageSize(Number(event.target.value));
+                                setPage(1);
+                            }}
+                        >
+                            <option value="25">25</option>
+                            <option value="50">50</option>
+                            <option value="100">100</option>
+                        </Select>
+                        <span>
+                            {t('common.pagination.pageOf', {
+                                current: pageInfo.page,
+                                total: pageInfo.pageCount,
+                                defaultValue: `الصفحة ${pageInfo.page} من ${pageInfo.pageCount}`
+                            })}
+                            {' · '}
+                            {t('common.pagination.totalRecords', { total: pageInfo.total, defaultValue: `${pageInfo.total} سجل` })}
+                        </span>
+                        <Button variant="secondary" size="sm" disabled={page <= 1} onClick={() => setPage(current => Math.max(1, current - 1))}>
+                            {t('common.previous', 'السابق')}
+                        </Button>
+                        <Button variant="secondary" size="sm" disabled={page >= pageInfo.pageCount} onClick={() => setPage(current => Math.min(pageInfo.pageCount, current + 1))}>
+                            {t('common.next', 'التالي')}
+                        </Button>
+                    </div>
                     {!isLoading && entries.length === 0 && (
                         <div className="journals-page__empty">{t('journals.empty')}</div>
                     )}

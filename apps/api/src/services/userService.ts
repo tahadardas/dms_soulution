@@ -37,7 +37,55 @@ export class UserService {
             FROM users 
             ORDER BY created_at DESC
         `).all() as any[];
-        return users.map(user => this.withPermissionState(user));
+        if (users.length === 0) return [];
+
+        const roleIds = Array.from(new Set(users.map(user => String(user.role_id))));
+        const userIds = users.map(user => Number(user.id));
+        const rolePlaceholders = roleIds.map(() => '?').join(', ');
+        const userPlaceholders = userIds.map(() => '?').join(', ');
+        const roleRows = this.db.prepare(`
+            SELECT role_id, permission_code
+            FROM role_permissions
+            WHERE role_id IN (${rolePlaceholders})
+            ORDER BY permission_code
+        `).all(...roleIds) as Array<{ role_id: string; permission_code: string }>;
+        const overrideRows = this.db.prepare(`
+            SELECT user_id, permission_code, effect
+            FROM user_permission_overrides
+            WHERE user_id IN (${userPlaceholders})
+            ORDER BY permission_code
+        `).all(...userIds) as Array<{ user_id: number; permission_code: string; effect: 'ALLOW' | 'DENY' }>;
+
+        const permissionsByRole = new Map<string, Set<string>>();
+        for (const row of roleRows) {
+            const permissions = permissionsByRole.get(row.role_id) || new Set<string>();
+            permissions.add(row.permission_code);
+            permissionsByRole.set(row.role_id, permissions);
+        }
+        const overridesByUser = new Map<number, typeof overrideRows>();
+        for (const row of overrideRows) {
+            const overrides = overridesByUser.get(Number(row.user_id)) || [];
+            overrides.push(row);
+            overridesByUser.set(Number(row.user_id), overrides);
+        }
+        const allPermissions = Object.values(PERMISSIONS).sort();
+
+        return users.map(user => {
+            const overrides = overridesByUser.get(Number(user.id)) || [];
+            const effective = user.role_id === 'admin' && Number(user.is_active ?? 1) === 1
+                ? allPermissions
+                : Array.from(overrides.reduce((permissions, override) => {
+                    if (override.effect === 'ALLOW') permissions.add(override.permission_code);
+                    else permissions.delete(override.permission_code);
+                    return permissions;
+                }, new Set(permissionsByRole.get(String(user.role_id)) || []))).sort();
+            return {
+                ...user,
+                settings: this.parseSettings(user.settings),
+                effective_permissions: effective,
+                has_custom_permissions: overrides.length > 0
+            };
+        });
     }
 
     getUser(id: number) {
@@ -143,10 +191,18 @@ export class UserService {
 
     listRoles() {
         const roles = this.db.prepare('SELECT id, name, description FROM roles ORDER BY name').all() as any[];
-        return roles.map(role => ({
-            ...role,
-            permissions: this.permissions.getRolePermissions(role.id)
-        }));
+        const permissionRows = this.db.prepare(`
+            SELECT role_id, permission_code
+            FROM role_permissions
+            ORDER BY role_id, permission_code
+        `).all() as Array<{ role_id: string; permission_code: string }>;
+        const permissionsByRole = new Map<string, string[]>();
+        for (const row of permissionRows) {
+            const permissions = permissionsByRole.get(row.role_id) || [];
+            permissions.push(row.permission_code);
+            permissionsByRole.set(row.role_id, permissions);
+        }
+        return roles.map(role => ({ ...role, permissions: permissionsByRole.get(String(role.id)) || [] }));
     }
 
     listPermissions() {

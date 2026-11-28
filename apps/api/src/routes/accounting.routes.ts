@@ -2,12 +2,14 @@ import { FastifyInstance } from 'fastify';
 import z from 'zod';
 import { AccountingService } from '../services/accountingService';
 import { FinancialStatementService } from '../services/financialStatementService';
+import { AccessScopeService } from '../services/accessScopeService';
 import { getDB } from '../database';
 import { authenticate } from '../middleware/auth';
 import { requireAnyPermission, requirePermission } from '../middleware/rbac';
 import { auditAction } from '../middleware/audit';
 import { PERMISSIONS } from '../config/permissions';
 import { parseBody } from './validation';
+import { AppError, sendAppError } from '../errors/errorContract';
 
 const optionalTextSchema = z.preprocess(
     value => value === null ? undefined : value,
@@ -69,6 +71,7 @@ const JournalEntryBodySchema = z.object({
     description: z.string().min(1),
     source_type: SourceTypeSchema.optional().default('MANUAL'),
     source_id: optionalTextSchema,
+    branch_id: nullableNumberSchema,
     allowUnbalanced: z.coerce.boolean().optional(),
     unbalancedReason: optionalTextSchema,
     unbalanced_reason: optionalTextSchema,
@@ -87,6 +90,13 @@ export async function accountingRoutes(fastify: FastifyInstance) {
     const db = getDB();
     const accountingService = new AccountingService(db);
     const statementService = new FinancialStatementService(db);
+    const accessScope = new AccessScopeService(db);
+
+    const handleRouteError = (reply: any, error: unknown, fallbackStatus = 400) => {
+        if (error instanceof AppError) return sendAppError(reply, error);
+        const msg = error instanceof Error ? error.message : String(error);
+        return reply.status(fallbackStatus).send({ error: msg });
+    };
 
     fastify.post('/accounting/accounts', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.ACC_EDIT_COA)]
@@ -94,25 +104,43 @@ export async function accountingRoutes(fastify: FastifyInstance) {
         const body = parseBody(AccountCreateSchema, request.body, reply);
         if (!body) return;
         try {
+            const scopedBranchId = body.branch_id === null || body.branch_id === undefined
+                ? null
+                : accessScope.resolveBranch(request.user!.userId, body.branch_id) ?? null;
             return accountingService.createAccount({
                 code: body.code,
                 name: body.name,
                 type: body.type,
                 parent_id: body.parent_id ?? null,
                 is_active: body.is_active ?? 1,
-                branch_id: body.branch_id ?? null
+                branch_id: scopedBranchId
             });
         } catch (error: any) {
-            reply.status(400).send({ error: error.message });
+            return handleRouteError(reply, error);
         }
     });
 
     fastify.get('/accounting/accounts', {
         preHandler: [authenticate, requireAnyPermission([PERMISSIONS.ACC_VIEW_COA, PERMISSIONS.ACC_CREATE_JOURNAL])]
-    }, async (request) => {
+    }, async (request, reply) => {
         const query = request.query as any;
-        const branchId = query.branchId !== undefined ? Number(query.branchId) : undefined;
-        return { items: accountingService.listAccounts(query.search, Number.isNaN(branchId) ? undefined : branchId) };
+        try {
+            const scope = accessScope.resolveUserScope(request.user!.userId);
+            const requestedBranch = query.branchId !== undefined ? Number(query.branchId) : undefined;
+            const resolvedBranch = accessScope.resolveBranch(
+                request.user!.userId,
+                Number.isNaN(requestedBranch) ? undefined : requestedBranch
+            );
+            return {
+                items: accountingService.listAccounts(
+                    query.search,
+                    scope.isAdmin ? resolvedBranch : undefined,
+                    { balanceBranchId: resolvedBranch ?? null }
+                )
+            };
+        } catch (error: any) {
+            return handleRouteError(reply, error);
+        }
     });
 
     fastify.put('/accounting/accounts/:id', {
@@ -130,7 +158,7 @@ export async function accountingRoutes(fastify: FastifyInstance) {
                 is_active: body.is_active ?? 1
             });
         } catch (error: any) {
-            reply.status(400).send({ error: error.message });
+            return handleRouteError(reply, error);
         }
     });
 
@@ -141,7 +169,7 @@ export async function accountingRoutes(fastify: FastifyInstance) {
         try {
             return accountingService.deleteAccount(Number(id));
         } catch (error: any) {
-            reply.status(400).send({ error: error.message });
+            return handleRouteError(reply, error);
         }
     });
 
@@ -151,25 +179,27 @@ export async function accountingRoutes(fastify: FastifyInstance) {
         const body = parseBody(JournalEntryBodySchema, request.body, reply);
         if (!body) return;
         try {
-            const user = request.user;
+            const user = request.user!;
             if (!body.lines || body.lines.length < 2) {
                 reply.status(400).send({ error: 'At least two lines are required.' });
                 return;
             }
+            const branchId = accessScope.resolveRequiredBranch(user.userId, body.branch_id);
             const entry = accountingService.createJournalEntry({
                 date: body.date,
                 description: body.description,
                 source_type: body.source_type || 'MANUAL',
                 source_id: body.source_id,
-                branch_id: user?.branchId ?? null,
+                branch_id: branchId,
                 lines: body.lines
             }, {
                 allowUnbalanced: Boolean(body.allowUnbalanced),
-                unbalancedReason: body.unbalancedReason ?? body.unbalanced_reason
+                unbalancedReason: body.unbalancedReason ?? body.unbalanced_reason,
+                createdBy: user.userId
             });
             return entry;
         } catch (error: any) {
-            reply.status(400).send({ error: error.message });
+            return handleRouteError(reply, error);
         }
     });
 
@@ -179,78 +209,94 @@ export async function accountingRoutes(fastify: FastifyInstance) {
         const body = parseBody(OpeningBalanceBodySchema, request.body, reply);
         if (!body) return;
         try {
+            const branchId = accessScope.resolveRequiredBranch(request.user!.userId);
             return accountingService.createOpeningBalanceEntry({
                 date: body.date,
                 description: body.description,
-                branchId: request.user?.branchId ?? null,
+                branchId,
                 createdBy: request.user?.userId ?? null,
                 lines: body.lines
             });
         } catch (error: any) {
-            reply.status(400).send({ error: error.message });
+            return handleRouteError(reply, error);
         }
     });
 
     fastify.get('/accounting/opening-balances', {
         preHandler: [authenticate, requireAnyPermission([PERMISSIONS.ACC_VIEW_REPORTS, PERMISSIONS.ACC_CREATE_JOURNAL])]
-    }, async (request) => {
+    }, async (request, reply) => {
         const query = request.query as { branchId?: string };
-        const requestedBranchId = query.branchId === undefined ? request.user?.branchId : Number(query.branchId);
-        return {
-            items: accountingService.listOpeningBalanceEntries(
-                requestedBranchId === null || requestedBranchId === undefined || Number.isNaN(Number(requestedBranchId))
-                    ? undefined
-                    : Number(requestedBranchId)
-            )
-        };
+        try {
+            const branchId = accessScope.resolveBranch(request.user!.userId, query.branchId);
+            return {
+                items: accountingService.listOpeningBalanceEntries(branchId)
+            };
+        } catch (error: any) {
+            return handleRouteError(reply, error);
+        }
     });
 
     fastify.post('/accounting/entries/:id/post', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.ACC_POST_JOURNAL), auditAction('Accounting.PostEntry')]
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
-        const user = request.user;
+        const user = request.user!;
         try {
-            accountingService.postEntry(id, user?.userId);
+            const existing = db.prepare('SELECT id, branch_id FROM journal_entries WHERE id = ?').get(id) as { id: string; branch_id: number | null } | undefined;
+            if (!existing) return reply.status(404).send({ error: 'Entry not found' });
+            accessScope.assertBranchAccess(user.userId, existing.branch_id);
+            accountingService.postEntry(id, user.userId);
             return { success: true };
         } catch (error: any) {
-            reply.status(400).send({ error: error.message });
+            return handleRouteError(reply, error);
         }
     });
 
     fastify.get('/accounting/reports/trial-balance', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.ACC_VIEW_REPORTS)]
-    }, async (request) => {
+    }, async (request, reply) => {
         const query = request.query as any;
-        const branchId = query.branchId !== undefined ? Number(query.branchId) : undefined;
-        return accountingService.getTrialBalance({
-            startDate: query.startDate,
-            endDate: query.endDate,
-            branchId: Number.isNaN(branchId) ? undefined : branchId
-        });
+        try {
+            const branchId = accessScope.resolveBranch(request.user!.userId, query.branchId);
+            return accountingService.getTrialBalance({
+                startDate: query.startDate,
+                endDate: query.endDate,
+                branchId
+            });
+        } catch (error: any) {
+            return handleRouteError(reply, error);
+        }
     });
 
     fastify.get('/accounting/reports/income-statement', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.ACC_VIEW_REPORTS)]
-    }, async (request) => {
+    }, async (request, reply) => {
         const query = request.query as any;
-        const branchId = query.branchId !== undefined ? Number(query.branchId) : undefined;
-        return statementService.getIncomeStatement({
-            startDate: query.startDate,
-            endDate: query.endDate,
-            branchId: Number.isNaN(branchId) ? undefined : branchId
-        });
+        try {
+            const branchId = accessScope.resolveBranch(request.user!.userId, query.branchId);
+            return statementService.getIncomeStatement({
+                startDate: query.startDate,
+                endDate: query.endDate,
+                branchId
+            });
+        } catch (error: any) {
+            return handleRouteError(reply, error);
+        }
     });
 
     fastify.get('/accounting/reports/balance-sheet', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.ACC_VIEW_REPORTS)]
-    }, async (request) => {
+    }, async (request, reply) => {
         const query = request.query as any;
-        const branchId = query.branchId !== undefined ? Number(query.branchId) : undefined;
-        return statementService.getBalanceSheet({
-            asOfDate: query.asOfDate || query.endDate,
-            branchId: Number.isNaN(branchId) ? undefined : branchId
-        });
+        try {
+            const branchId = accessScope.resolveBranch(request.user!.userId, query.branchId);
+            return statementService.getBalanceSheet({
+                asOfDate: query.asOfDate || query.endDate,
+                branchId
+            });
+        } catch (error: any) {
+            return handleRouteError(reply, error);
+        }
     });
 
     fastify.get('/accounting/reports/ledger', {
@@ -262,48 +308,57 @@ export async function accountingRoutes(fastify: FastifyInstance) {
             reply.status(400).send({ error: 'accountId is required.' });
             return;
         }
-        const branchId = query.branchId !== undefined ? Number(query.branchId) : undefined;
         try {
+            const branchId = accessScope.resolveBranch(request.user!.userId, query.branchId);
             return accountingService.getLedgerReport({
                 accountId,
                 startDate: query.startDate,
                 endDate: query.endDate,
-                branchId: Number.isNaN(branchId) ? undefined : branchId,
+                branchId,
                 sourceType: query.sourceType,
                 partyType: query.partyType,
                 partyId: query.partyId ? Number(query.partyId) : undefined
             });
         } catch (error: any) {
-            reply.status(400).send({ error: error.message });
+            return handleRouteError(reply, error);
         }
     });
 
     fastify.get('/accounting/entries', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.ACC_VIEW_REPORTS)]
-    }, async (request) => {
+    }, async (request, reply) => {
         const query = request.query as any;
-        const branchId = query.branchId !== undefined ? Number(query.branchId) : undefined;
-        return {
-            items: accountingService.listJournalEntries({
+        try {
+            const branchId = accessScope.resolveBranch(request.user!.userId, query.branchId);
+            return accountingService.listJournalEntriesPage({
                 status: query.status === 'draft' || query.status === 'posted' ? query.status : undefined,
                 startDate: query.startDate,
                 endDate: query.endDate,
                 search: query.search,
-                branchId: Number.isNaN(branchId) ? undefined : branchId
-            })
-        };
+                branchId,
+                page: query.page ? Number(query.page) : undefined,
+                pageSize: query.pageSize ? Number(query.pageSize) : undefined
+            });
+        } catch (error: any) {
+            return handleRouteError(reply, error);
+        }
     });
 
     fastify.get('/accounting/entries/:id', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.ACC_VIEW_REPORTS)]
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
-        const entry = accountingService.getJournalEntry(id);
-        if (!entry) {
-            reply.status(404).send({ error: 'Entry not found' });
-            return;
+        try {
+            const entry = accountingService.getJournalEntry(id);
+            if (!entry) {
+                reply.status(404).send({ error: 'Entry not found' });
+                return;
+            }
+            accessScope.assertBranchAccess(request.user!.userId, entry.branch_id ?? null);
+            return entry;
+        } catch (error: any) {
+            return handleRouteError(reply, error);
         }
-        return entry;
     });
 
     fastify.put('/accounting/entries/:id', {
@@ -317,6 +372,9 @@ export async function accountingRoutes(fastify: FastifyInstance) {
                 reply.status(400).send({ error: 'At least two lines are required.' });
                 return;
             }
+            const existing = db.prepare('SELECT id, branch_id FROM journal_entries WHERE id = ?').get(id) as { id: string; branch_id: number | null } | undefined;
+            if (!existing) return reply.status(404).send({ error: 'Entry not found' });
+            accessScope.assertBranchAccess(request.user!.userId, existing.branch_id);
             return accountingService.updateJournalEntry(id, {
                 date: body.date,
                 description: body.description,
@@ -324,7 +382,7 @@ export async function accountingRoutes(fastify: FastifyInstance) {
                 unbalancedReason: body.unbalancedReason ?? body.unbalanced_reason
             });
         } catch (error: any) {
-            reply.status(400).send({ error: error.message });
+            return handleRouteError(reply, error);
         }
     });
 
@@ -332,12 +390,15 @@ export async function accountingRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.ACC_REVERSE_JOURNAL), auditAction('Accounting.ReverseEntry')]
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
-        const user = request.user;
+        const user = request.user!;
         try {
-            const reversal = accountingService.reverseEntry(id, user?.userId);
+            const existing = db.prepare('SELECT id, branch_id FROM journal_entries WHERE id = ?').get(id) as { id: string; branch_id: number | null } | undefined;
+            if (!existing) return reply.status(404).send({ error: 'Entry not found' });
+            accessScope.assertBranchAccess(user.userId, existing.branch_id);
+            const reversal = accountingService.reverseEntry(id, user.userId);
             return { id: reversal.id };
         } catch (error: any) {
-            reply.status(400).send({ error: error.message });
+            return handleRouteError(reply, error);
         }
     });
 }

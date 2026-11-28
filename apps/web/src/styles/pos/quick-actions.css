@@ -110,7 +110,7 @@
 }
 
 .pos-actions__shortcut {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--pos-text-tertiary);
   background: var(--pos-bg);

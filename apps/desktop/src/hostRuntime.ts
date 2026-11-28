@@ -16,6 +16,39 @@ const xmlEscape = (value: string): string => value
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;');
 
+export const buildHostTaskInstallerPowerShellScript = (xmlPath: string, executablePath: string): string => {
+    const taskName = HOST_TASK_NAME.replace(/'/g, "''");
+    const escapedXmlPath = xmlPath.replace(/'/g, "''");
+    const escapedExecutablePath = executablePath.replace(/'/g, "''");
+    return [
+        `$ErrorActionPreference = 'Stop'`,
+        // An installer upgrade can replace the executable while the SYSTEM
+        // task still runs the previous API in memory. End only our owned task
+        // before replacing it so the new binary runs migrations immediately.
+        `$null = & schtasks.exe /End /TN '${taskName}' 2>$null`,
+        `Start-Sleep -Milliseconds 750`,
+        `$lockPath = 'C:\\DMS\\data\\dms.db.server.lock'`,
+        `$targetExecutable = [System.IO.Path]::GetFullPath('${escapedExecutablePath}')`,
+        `if (Test-Path -LiteralPath $lockPath -PathType Leaf) {`,
+        `  $lockOwner = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json`,
+        `  $ownerPid = [int]$lockOwner.pid`,
+        `  $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$ownerPid" -ErrorAction SilentlyContinue`,
+        `  if ($owner) {`,
+        `    $ownerExecutable = [System.IO.Path]::GetFullPath([string]$owner.ExecutablePath)`,
+        `    $ownedCommand = [string]$owner.CommandLine -match 'host-bootstrap\\.cjs|--dms-host-service'`,
+        `    if ($ownerExecutable -ne $targetExecutable -or -not $ownedCommand) { throw 'Refusing to stop a process not owned by DMS HOST.' }`,
+        `    Stop-Process -Id $ownerPid -Force`,
+        `    for ($attempt = 0; $attempt -lt 40 -and (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue); $attempt++) { Start-Sleep -Milliseconds 250 }`,
+        `    if (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue) { throw 'DMS HOST process did not stop within 10 seconds.' }`,
+        `  }`,
+        `}`,
+        `& schtasks.exe /Create /F /TN '${taskName}' /XML '${escapedXmlPath}'`,
+        `if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`,
+        `& schtasks.exe /Run /TN '${taskName}'`,
+        `exit $LASTEXITCODE`
+    ].join('\r\n');
+};
+
 export const installHostStartupTask = async (executablePath: string) => {
     if (process.platform !== 'win32') {
         return { installed: false, mechanism: 'unsupported', message: 'Windows Task Scheduler is available on Windows only.' };
@@ -44,13 +77,7 @@ export const installHostStartupTask = async (executablePath: string) => {
     const xmlPath = path.join(tempDirectory, 'host-task.xml');
     const installerPath = path.join(tempDirectory, 'install-host-task.ps1');
     fs.writeFileSync(xmlPath, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(taskXml, 'utf16le')]));
-    fs.writeFileSync(installerPath, [
-        `$ErrorActionPreference = 'Stop'`,
-        `& schtasks.exe /Create /F /TN '${HOST_TASK_NAME.replace(/'/g, "''")}' /XML '${xmlPath.replace(/'/g, "''")}'`,
-        `if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`,
-        `& schtasks.exe /Run /TN '${HOST_TASK_NAME.replace(/'/g, "''")}'`,
-        `exit $LASTEXITCODE`
-    ].join('\r\n'));
+    fs.writeFileSync(installerPath, buildHostTaskInstallerPowerShellScript(xmlPath, executablePath));
     try {
         const elevatedScript = [
             `$ErrorActionPreference = 'Stop'`,

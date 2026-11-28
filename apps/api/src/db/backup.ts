@@ -1,4 +1,5 @@
 import type { Database } from 'better-sqlite3';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { resolveBackupDirectory } from '../config/storagePaths';
@@ -77,12 +78,17 @@ export function createBackupBeforeMigration(db: Database, dbPath: string): Backu
 
     const backupDir = resolveBackupDirectory(path.join(path.dirname(dbPath), 'backups'));
     fs.mkdirSync(backupDir, { recursive: true });
-    const backupPath = path.join(backupDir, `dms-before-migration-${timestamp()}.db`);
-    db.pragma('wal_checkpoint(FULL)');
-    fs.copyFileSync(dbPath, backupPath, fs.constants.COPYFILE_EXCL);
+    let backupPath = path.join(backupDir, `dms-before-migration-${timestamp()}.db`);
+    if (fs.existsSync(backupPath)) {
+        backupPath = path.join(backupDir, `dms-before-migration-${timestamp()}-${crypto.randomUUID().slice(0, 8)}.db`);
+    }
+    const tempPath = path.join(backupDir, `.dms-before-migration-${timestamp()}-${crypto.randomUUID()}.db.tmp`);
     try {
-        assertBackupIntegrity(db, backupPath);
+        db.prepare('VACUUM INTO ?').run(tempPath);
+        assertBackupIntegrity(db, tempPath);
+        fs.renameSync(tempPath, backupPath);
     } catch (error) {
+        fs.rmSync(tempPath, { force: true });
         fs.rmSync(backupPath, { force: true });
         throw new Error('The pre-update database backup could not be verified. Migration was cancelled.', { cause: error });
     }

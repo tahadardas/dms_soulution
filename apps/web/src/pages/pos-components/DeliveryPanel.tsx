@@ -3,6 +3,7 @@ import { Input } from '@dms/ui';
 import { useTranslation } from 'react-i18next';
 import { usePOS } from '../../context/POSContext';
 import { CourierSelector } from './CourierSelector';
+import { DeliveryCustomerField } from './DeliveryCustomerField';
 import './DeliveryPanel.css';
 
 export const DeliveryPanel: React.FC = () => {
@@ -22,14 +23,10 @@ export const DeliveryPanel: React.FC = () => {
             </h3>
 
             <div className="delivery-panel__grid">
-                <Input
-                    label={t('pos.delivery.customerName', 'اسم الزبون')}
-                    placeholder={t('pos.delivery.customerNamePlaceholder', 'أدخل اسم الزبون')}
-                    value={deliveryInfo.customerName || ''}
-                    onChange={(e) => setDeliveryInfo({ customerName: e.target.value })}
-                />
+                <DeliveryCustomerField />
                 <Input
                     label={t('pos.delivery.customerPhone', 'رقم الهاتف')}
+                    type="tel"
                     placeholder="09xxxxxxxx"
                     value={deliveryInfo.customerPhone || ''}
                     onChange={(e) => setDeliveryInfo({ customerPhone: e.target.value })}

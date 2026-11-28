@@ -165,7 +165,10 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
         setLoading(true);
         setFormError('');
         try {
-            await api('/pos/returns', {
+            const result = await api<{
+                printJobs?: Array<{ id: string; type: string }>;
+                printErrors?: Array<{ type: string; message: string }>;
+            }>('/pos/returns', {
                 method: 'POST',
                 body: JSON.stringify({
                     orderId: returnOrder.id,
@@ -175,6 +178,11 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
                 })
             });
             toast.success(t('toast.pos.returnProcessed'));
+            if (Array.isArray(result.printErrors) && result.printErrors.length > 0) {
+                toast.warning(t('toast.pos.returnProcessedPrintFailed', {
+                    reason: result.printErrors[0]?.message || t('errors.pos.receiptPrintFailed')
+                }));
+            }
             clearDraft();
             setView('history');
             await loadReturns();
@@ -258,13 +266,13 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
                             <tbody>
                                 {returns.map((ret) => (
                                     <tr key={ret.id}>
-                                        <td><strong>{ret.order_number || '—'}</strong></td>
-                                        <td>{ret.reason}</td>
-                                        <td className="pos-activity-table__money pos-activity-table__money--negative">
+                                        <td data-label={t('pos.returnsDrawer.orderNumber')}><strong>{ret.order_number || '—'}</strong></td>
+                                        <td data-label={t('pos.returnsDrawer.reason')}>{ret.reason}</td>
+                                        <td data-label={t('pos.returnsDrawer.refund')} className="pos-activity-table__money pos-activity-table__money--negative">
                                             -{formatCurrency(ret.total_refund)}
                                         </td>
-                                        <td className="pos-activity-table__muted">{ret.cashier_name || '—'}</td>
-                                        <td className="pos-activity-table__muted">
+                                        <td data-label={t('pos.returnsDrawer.cashier')} className="pos-activity-table__muted">{ret.cashier_name || '—'}</td>
+                                        <td data-label={t('pos.returnsDrawer.date')} className="pos-activity-table__muted">
                                             {parseServerDate(ret.created_at).toLocaleString()}
                                         </td>
                                     </tr>

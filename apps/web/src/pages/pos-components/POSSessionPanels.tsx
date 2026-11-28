@@ -11,6 +11,7 @@ interface POSSessionStartProps {
     onOpen: () => void;
     isOpening: boolean;
     stationConflict?: { userName?: string; startedAt?: string; manageable: boolean } | null;
+    error?: string;
 }
 
 export const POSSessionStart: React.FC<POSSessionStartProps> = ({
@@ -18,7 +19,8 @@ export const POSSessionStart: React.FC<POSSessionStartProps> = ({
     onOpeningCashChange,
     onOpen,
     isOpening,
-    stationConflict
+    stationConflict,
+    error
 }) => {
     const { t } = useTranslation();
 
@@ -47,6 +49,13 @@ export const POSSessionStart: React.FC<POSSessionStartProps> = ({
                         </small>
                     </div>
                 )}
+                {error && (
+                    <div role="alert" aria-live="polite" className="pos-session-start__conflict">
+                        <strong>{t('errors.pos.openFailed')}</strong>
+                        <span>{error}</span>
+                    </div>
+                )}
+                <form onSubmit={(event) => { event.preventDefault(); onOpen(); }}>
                 <div className="pos-operation-field">
                     <label htmlFor="pos-opening-cash">{t('pos.openingCash')}</label>
                     <div className="pos-session-start__input">
@@ -66,7 +75,7 @@ export const POSSessionStart: React.FC<POSSessionStartProps> = ({
                 </div>
                 <PermissionGate perm={PERMISSIONS.POS_SALE} tooltip={t('errors.pos.noOpenPermission')}>
                     <Button
-                        type="button"
+                        type="submit"
                         size="lg"
                         className="pos-session-start__submit"
                         onClick={onOpen}
@@ -76,6 +85,7 @@ export const POSSessionStart: React.FC<POSSessionStartProps> = ({
                         {t('pos.startSession')}
                     </Button>
                 </PermissionGate>
+                </form>
                 <div className="pos-session-start__safety">
                     <ShieldCheck aria-hidden="true" />
                     <span>{t('pos.sessionStartSafety')}</span>

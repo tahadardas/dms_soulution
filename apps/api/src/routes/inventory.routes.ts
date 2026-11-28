@@ -10,6 +10,8 @@ import { auditAction } from '../middleware/audit';
 import { PERMISSIONS } from '../config/permissions';
 import { resolveUploadsDirectory } from '../config/storagePaths';
 import { StocktakeService } from '../services/stocktakeService';
+import { AccessScopeService } from '../services/accessScopeService';
+import { AppError, sendAppError } from '../errors/errorContract';
 import { z } from 'zod';
 
 type AuthenticatedUserContext = {
@@ -56,8 +58,14 @@ export const stocktakeStartSchema = z.object({
 }).strict();
 
 export async function inventoryRoutes(fastify: FastifyInstance) {
-    const inventoryService = new InventoryService(getDB());
-    const stocktakeService = new StocktakeService(getDB());
+    const db = getDB();
+    const inventoryService = new InventoryService(db);
+    const stocktakeService = new StocktakeService(db);
+    const accessScope = new AccessScopeService(db);
+    const sendScopedError = (reply: any, error: unknown) => {
+        if (error instanceof AppError) return sendAppError(reply, error);
+        return reply.code(400).send({ error: getErrorMessage(error) });
+    };
 
     // Strict numerics: z.number() rejects numeric strings, NaN and Infinity —
     // nothing coerces silently to 0, and actual counts can never be negative.
@@ -85,26 +93,36 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
     }, async (request, reply) => {
         try {
             const query = request.query as { branchId?: string; search?: string };
-            const branchId = Number(query.branchId || request.user?.branchId || 0);
-            if (!branchId) return reply.code(400).send({ error: 'الفرع مطلوب.' });
+            const branchId = accessScope.resolveRequiredBranch(request.user!.userId, query.branchId);
             return stocktakeService.listCandidates(branchId, query.search || '');
         } catch (error: any) {
-            return reply.code(400).send({ error: error.message });
+            return sendScopedError(reply, error);
         }
     });
 
     fastify.get('/inventory/stocktakes', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_ADJUST)]
-    }, async (request) => {
-        const query = request.query as { branchId?: string; limit?: string };
-        return stocktakeService.list(query.branchId ? Number(query.branchId) : undefined, Math.min(200, Math.max(1, Number(query.limit || 50))));
+    }, async (request, reply) => {
+        try {
+            const query = request.query as { branchId?: string; limit?: string };
+            const branchId = accessScope.resolveBranch(request.user!.userId, query.branchId);
+            return stocktakeService.list(branchId, Math.min(200, Math.max(1, Number(query.limit || 50))));
+        } catch (error: any) {
+            return sendScopedError(reply, error);
+        }
     });
 
     fastify.get('/inventory/stocktakes/:id', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_ADJUST)]
     }, async (request, reply) => {
-        const result = stocktakeService.get((request.params as { id: string }).id);
-        return result || reply.code(404).send({ error: 'عملية الجرد غير موجودة.' });
+        try {
+            const result = stocktakeService.get((request.params as { id: string }).id) as any;
+            if (!result) return reply.code(404).send({ error: 'عملية الجرد غير موجودة.' });
+            accessScope.assertBranchAccess(request.user!.userId, result.branch_id);
+            return result;
+        } catch (error: any) {
+            return sendScopedError(reply, error);
+        }
     });
 
     fastify.post('/inventory/stocktakes', {
@@ -112,9 +130,10 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
     }, async (request, reply) => {
         try {
             const body = stocktakeSchema.parse(request.body);
-            return stocktakeService.create({ ...body, createdBy: request.user?.userId ?? null });
+            const branchId = accessScope.resolveRequiredBranch(request.user!.userId, body.branchId);
+            return stocktakeService.create({ ...body, branchId, createdBy: request.user?.userId ?? null });
         } catch (error: any) {
-            return reply.code(400).send({ error: error.message });
+            return sendScopedError(reply, error);
         }
     });
 
@@ -123,9 +142,10 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
     }, async (request, reply) => {
         try {
             const body = stocktakeStartSchema.parse(request.body);
-            return stocktakeService.startCount({ ...body, createdBy: request.user?.userId ?? null });
+            const branchId = accessScope.resolveRequiredBranch(request.user!.userId, body.branchId);
+            return stocktakeService.startCount({ ...body, branchId, createdBy: request.user?.userId ?? null });
         } catch (error: any) {
-            return reply.code(400).send({ error: error.message });
+            return sendScopedError(reply, error);
         }
     });
 
@@ -133,13 +153,17 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_ADJUST), auditAction('Inventory.StocktakeSubmit')]
     }, async (request, reply) => {
         try {
+            const id = (request.params as { id: string }).id;
+            const existing = stocktakeService.get(id) as any;
+            if (!existing) return reply.code(404).send({ error: 'عملية الجرد غير موجودة.' });
+            accessScope.assertBranchAccess(request.user!.userId, existing.branch_id);
             const body = stocktakeSubmitSchema.parse(request.body);
-            return stocktakeService.submit((request.params as { id: string }).id, {
+            return stocktakeService.submit(id, {
                 ...body,
                 userId: request.user?.userId ?? null
             });
         } catch (error: any) {
-            return reply.code(400).send({ error: error.message });
+            return sendScopedError(reply, error);
         }
     });
 
@@ -147,9 +171,13 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_ADJUST), auditAction('Inventory.StocktakeCancel')]
     }, async (request, reply) => {
         try {
-            return stocktakeService.cancel((request.params as { id: string }).id);
+            const id = (request.params as { id: string }).id;
+            const existing = stocktakeService.get(id) as any;
+            if (!existing) return reply.code(404).send({ error: 'عملية الجرد غير موجودة.' });
+            accessScope.assertBranchAccess(request.user!.userId, existing.branch_id);
+            return stocktakeService.cancel(id);
         } catch (error: any) {
-            return reply.code(400).send({ error: error.message });
+            return sendScopedError(reply, error);
         }
     });
 
@@ -170,17 +198,22 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
 
     fastify.get('/inventory/items', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_VIEW)]
-    }, async (request) => {
-        const query = request.query as any;
-        const isActive = query.isActive === undefined ? undefined : ['true', '1', 'yes'].includes(String(query.isActive).toLowerCase());
-        return inventoryService.listInventoryItems({
-            search: query.search || '',
-            categoryId: query.categoryId ? Number(query.categoryId) : undefined,
-            isActive,
-            branchId: query.branchId ? Number(query.branchId) : undefined,
-            page: query.page ? Number(query.page) : 1,
-            pageSize: query.pageSize ? Number(query.pageSize) : 20
-        });
+    }, async (request, reply) => {
+        try {
+            const query = request.query as any;
+            const isActive = query.isActive === undefined ? undefined : ['true', '1', 'yes'].includes(String(query.isActive).toLowerCase());
+            const branchId = accessScope.resolveBranch(request.user!.userId, query.branchId);
+            return inventoryService.listInventoryItems({
+                search: query.search || '',
+                categoryId: query.categoryId ? Number(query.categoryId) : undefined,
+                isActive,
+                branchId,
+                page: query.page ? Number(query.page) : 1,
+                pageSize: query.pageSize ? Number(query.pageSize) : 20
+            });
+        } catch (error: unknown) {
+            return sendScopedError(reply, error);
+        }
     });
 
     fastify.get('/inventory/stock', {
@@ -193,12 +226,13 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
                 reply.status(400).send({ error: 'productId is required.' });
                 return;
             }
+            const branchId = accessScope.resolveRequiredBranch(request.user!.userId, query.branchId ?? query.branch_id);
             return inventoryService.getStockLevel({
-                branchId: toIdInput(query.branchId ?? query.branch_id),
+                branchId,
                 productId: Number(productId)
             });
         } catch (error: unknown) {
-            reply.status(400).send({ error: getErrorMessage(error) });
+            return sendScopedError(reply, error);
         }
     });
 
@@ -579,6 +613,7 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
                 reply.status(400).send({ error: 'Quantity must be greater than zero.' });
                 return;
             }
+            const branchId = accessScope.resolveRequiredBranch(user!.userId, body.branch_id);
             return inventoryService.createMovement({
                 date: body.date || new Date().toISOString(),
                 type: type as 'IN' | 'OUT' | 'ADJUST',
@@ -591,11 +626,11 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
                 entered_quantity: body.entered_quantity !== undefined ? Number(body.entered_quantity) : undefined,
                 description: body.description,
                 reason: body.reason,
-                branch_id: body.branch_id ? Number(body.branch_id) : user?.branchId ?? null,
+                branch_id: branchId,
                 created_by: user?.userId ?? null
             });
         } catch (error: any) {
-            reply.status(400).send({ error: error.message });
+            return sendScopedError(reply, error);
         }
     });
 
@@ -615,8 +650,9 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
                 return;
             }
             const reasonText = String(body.reason);
+            const branchId = accessScope.resolveRequiredBranch(user!.userId!, body.branchId ?? body.branch_id);
             return inventoryService.adjustStock({
-                branchId: toIdInput(body.branchId ?? body.branch_id, user?.branchId ?? null),
+                branchId,
                 productId: Number(body.productId ?? body.product_id),
                 quantityDelta,
                 unitCost: body.unitCost !== undefined && body.unitCost !== null
@@ -633,25 +669,30 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
                 createdBy: user?.userId ?? null
             });
         } catch (error: unknown) {
-            reply.status(400).send({ error: getErrorMessage(error) });
+            return sendScopedError(reply, error);
         }
     });
 
     fastify.get('/inventory/movements', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_VIEW)]
-    }, async (request) => {
-        const query = request.query as any;
-        return inventoryService.listMovements({
-            startDate: query.startDate || query.from,
-            endDate: query.endDate || query.to,
-            type: query.type ? String(query.type).toUpperCase() : undefined,
-            branchId: query.branchId ? Number(query.branchId) : undefined,
-            productId: query.productId ? Number(query.productId) : undefined,
-            page: query.page ? Number(query.page) : 1,
-            pageSize: query.pageSize ? Number(query.pageSize) : 50,
-            sortBy: query.sortBy ? String(query.sortBy) : undefined,
-            sortDir: query.sortDir ? String(query.sortDir) : undefined
-        });
+    }, async (request, reply) => {
+        try {
+            const query = request.query as any;
+            const branchId = accessScope.resolveBranch(request.user!.userId, query.branchId);
+            return inventoryService.listMovements({
+                startDate: query.startDate || query.from,
+                endDate: query.endDate || query.to,
+                type: query.type ? String(query.type).toUpperCase() : undefined,
+                branchId,
+                productId: query.productId ? Number(query.productId) : undefined,
+                page: query.page ? Number(query.page) : 1,
+                pageSize: query.pageSize ? Number(query.pageSize) : 50,
+                sortBy: query.sortBy ? String(query.sortBy) : undefined,
+                sortDir: query.sortDir ? String(query.sortDir) : undefined
+            });
+        } catch (error: unknown) {
+            return sendScopedError(reply, error);
+        }
     });
 
     fastify.post('/inventory/transfers', {
@@ -678,8 +719,9 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
                 productId: Number(item.productId ?? item.product_id),
                 quantity: Number(item.quantity)
             }));
+            const scopedFromBranchId = accessScope.resolveRequiredBranch(user!.userId!, fromBranchId);
             return inventoryService.transferStock({
-                fromBranchId: Number(fromBranchId),
+                fromBranchId: scopedFromBranchId,
                 toBranchId: Number(toBranchId),
                 items,
                 reason: String(reason),
@@ -689,7 +731,7 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
                 createdBy: user?.userId ?? null
             });
         } catch (error: unknown) {
-            reply.status(400).send({ error: getErrorMessage(error) });
+            return sendScopedError(reply, error);
         }
     });
 
@@ -727,25 +769,30 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
                 reply.status(400).send({ error: 'Reason is required for stock settlement' });
                 return;
             }
+            const branchId = accessScope.resolveRequiredBranch(user!.userId!, body.branchId ?? body.branch_id);
             return inventoryService.settleStock({
                 productId: Number(body.product_id ?? body.productId),
-                branchId: toIdInput(body.branchId ?? body.branch_id, user?.branchId ?? null),
+                branchId,
                 actualQuantity,
                 reason: String(body.reason),
                 date: toOptionalString(body.date),
                 createdBy: user?.userId ?? null
             });
         } catch (error: unknown) {
-            reply.status(400).send({ error: getErrorMessage(error) });
+            return sendScopedError(reply, error);
         }
     });
 
     fastify.get('/inventory/alerts/low-stock', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_VIEW)]
-    }, async (request) => {
-        const query = request.query as any;
-        const branchId = query.branchId ? Number(query.branchId) : undefined;
-        const threshold = query.threshold ? Number(query.threshold) : undefined;
-        return inventoryService.getLowStockAlerts(branchId, threshold);
+    }, async (request, reply) => {
+        try {
+            const query = request.query as any;
+            const branchId = accessScope.resolveBranch(request.user!.userId, query.branchId);
+            const threshold = query.threshold ? Number(query.threshold) : undefined;
+            return inventoryService.getLowStockAlerts(branchId, threshold);
+        } catch (error: unknown) {
+            return sendScopedError(reply, error);
+        }
     });
 }

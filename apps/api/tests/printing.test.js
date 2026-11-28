@@ -583,6 +583,7 @@ test('thermal receipt presets keep long Arabic orders readable and KOT payloads 
             deliveryAddress: 'دمشق',
             discountType: 'FIXED',
             discountAmount: 50000,
+            notes: ['بدون بصل للطلب كامل <عاجل>', 'التسليم سريعاً'],
             printNow: false,
             items: productIds.map((productId, index) => ({
                 productId,
@@ -612,6 +613,9 @@ test('thermal receipt presets keep long Arabic orders readable and KOT payloads 
         assert.match(receipt58.content, new RegExp(longArabicName));
         assert.match(receipt58.content, /1\.5 × 1,250,000/);
         assert.match(receipt58.content, /بدون ثوم \+ صوص &lt;خاص&gt;/);
+        assert.match(receipt58.content, /ملاحظات الطلب:/);
+        assert.match(receipt58.content, /بدون بصل للطلب كامل &lt;عاجل&gt;/);
+        assert.match(receipt58.content, /التسليم سريعاً/);
         assert.match(receipt58.content, /الخصم:/);
         assert.match(receipt58.content, /توصيل/);
         assert.match(receipt58.content, /T-12/);
@@ -622,6 +626,8 @@ test('thermal receipt presets keep long Arabic orders readable and KOT payloads 
 
         assert.match(kot.content, new RegExp(longArabicName));
         assert.match(kot.content, /بدون ثوم \+ صوص &lt;خاص&gt;/);
+        assert.match(kot.content, /بدون بصل للطلب كامل &lt;عاجل&gt;/);
+        assert.match(kot.content, /التسليم سريعاً/);
         assert.equal((kot.content.match(/<article/g) || []).length, 20);
         assert.doesNotMatch(kot.content, /1,250,000|الخصم|الإجمالي|طريقة الدفع/);
         for (const forbidden of ['subtotal', 'discount', 'service_charge', 'tips', 'tax', 'total', 'payment_status', 'payment_method', 'currency_code', 'receipt_items']) {
@@ -639,9 +645,52 @@ test('thermal receipt presets keep long Arabic orders readable and KOT payloads 
         assert.match(receipt80.system_key, /receipt\.thermal\.80/);
         assert.match(receipt80.content, /width:72mm/);
         assert.match(receipt80.content, new RegExp(longArabicName));
+        assert.match(receipt80.content, /بدون بصل للطلب كامل &lt;عاجل&gt;/);
+        assert.equal((receipt80.content.match(/بدون بصل للطلب كامل/g) || []).length, 1);
         assert.equal(receipt58.content.includes('هاتف: </div>'), false);
         assert.equal(device58.receipt.paper_width, 58);
         assert.equal(device80.receipt.paper_width, 80);
+    } finally {
+        db.close();
+    }
+});
+
+test('legacy customized receipts receive persisted order notes without rewriting the template', () => {
+    const { db } = createPrintingService();
+    try {
+        const admin = db.prepare("SELECT id FROM users WHERE username = 'admin'").get();
+        const legacyContent = '<div dir="rtl"><b>{{order_number}}</b>{{receipt_items}}<strong>{{total}}</strong></div>';
+        db.prepare("UPDATE print_templates SET is_default = 0 WHERE type = 'RECEIPT'").run();
+        const templateId = Number(db.prepare(`
+            INSERT INTO print_templates (name, type, content, paper_width, is_default, is_active)
+            VALUES ('قالب مخصص قديم', 'RECEIPT', ?, 80, 1, 1)
+        `).run(legacyContent).lastInsertRowid);
+
+        const printingService = new PrintingService(db);
+        printingService.upsertDeviceBinding({
+            deviceKey: 'LEGACY-NOTES-80', workstationName: 'اختبار قالب قديم', branchId: 1,
+            receiptPrinterName: 'Legacy Receipt 80', receiptPaperWidth: 80
+        });
+        const productId = Number(db.prepare(`
+            INSERT INTO products (name, sku, type, price, cost, stock_quantity, min_stock_level)
+            VALUES ('صنف اختبار الملاحظة', 'LEGACY-NOTE-1', 'SERVICE', 1000, 0, 0, 0)
+        `).run().lastInsertRowid);
+        const posService = new POSService(db);
+        const session = posService.openSession({ userId: admin.id, branchId: 1, openingCash: 0, stationId: 'LEGACY-NOTES-80' });
+        const order = posService.createOrder({
+            sessionId: session.id,
+            orderType: 'TAKEAWAY',
+            notes: ['ملاحظة طلب لا يجوز إسقاطها <آمن>'],
+            printNow: false,
+            items: [{ productId, quantity: 1 }]
+        }, admin.id);
+
+        const jobs = posService.printOrder(order.orderId, ['RECEIPT'], 'LEGACY-NOTES-80');
+        const printed = db.prepare('SELECT content FROM print_jobs WHERE id = ?').get(jobs[0].id);
+        const storedTemplate = db.prepare('SELECT content FROM print_templates WHERE id = ?').get(templateId);
+        assert.match(printed.content, /ملاحظات الطلب:/);
+        assert.match(printed.content, /ملاحظة طلب لا يجوز إسقاطها &lt;آمن&gt;/);
+        assert.equal(storedTemplate.content, legacyContent);
     } finally {
         db.close();
     }

@@ -58,6 +58,16 @@ describe('CreatePOSOrderSchema', () => {
 
         expect(result.success).toBe(false);
     });
+
+    it('rejects oversized carts before they reach SQLite or the LAN', () => {
+        const result = CreatePOSOrderSchema.safeParse({
+            ...baseOrder,
+            items: Array.from({ length: 201 }, (_, index) => ({ productId: index + 1, quantity: 1 }))
+        });
+
+        expect(result.success).toBe(false);
+        expect(result.success === false ? result.error.issues[0].path : []).toContain('items');
+    });
 });
 
 describe('POS bill operation schemas', () => {

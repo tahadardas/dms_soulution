@@ -1,141 +1,193 @@
 import { FastifyInstance } from 'fastify';
 import { ReportingService } from '../services/reportingService';
+import { AccessScopeService } from '../services/accessScopeService';
 import { getDB } from '../database';
 import { authenticate } from '../middleware/auth';
 import { requireAnyPermission } from '../middleware/rbac';
 import { PERMISSIONS } from '../config/permissions';
+import { AppError, sendAppError } from '../errors/errorContract';
 
 const reportPermissions = [PERMISSIONS.RPT_VIEW, PERMISSIONS.ACC_VIEW_REPORTS];
 
 export async function reportsRoutes(fastify: FastifyInstance) {
-    const reportingService = new ReportingService(getDB());
+    const db = getDB();
+    const reportingService = new ReportingService(db);
+    const accessScope = new AccessScopeService(db);
+
+    const handleError = (reply: any, error: unknown, status = 400) => {
+        if (error instanceof AppError) return sendAppError(reply, error);
+        const message = error instanceof Error ? error.message : String(error);
+        return reply.status(status).send({ error: message });
+    };
 
     fastify.get('/reports/dashboard', {
         preHandler: [authenticate, requireAnyPermission(reportPermissions)]
-    }, async (request) => {
-        const { startDate, endDate } = request.query as { startDate: string; endDate: string };
-        if (!startDate || !endDate) {
-            const now = new Date();
-            const start = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
-            const end = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString();
-            return reportingService.getDashboardStats(start, end);
+    }, async (request, reply) => {
+        try {
+            const { startDate, endDate, branchId } = request.query as { startDate: string; endDate: string; branchId?: string };
+            const scopedBranchId = accessScope.resolveBranch(request.user!.userId, branchId);
+            if (!startDate || !endDate) {
+                const now = new Date();
+                const start = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
+                const end = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString();
+                return reportingService.getDashboardStats(start, end, scopedBranchId);
+            }
+            return reportingService.getDashboardStats(startDate, endDate, scopedBranchId);
+        } catch (err) {
+            return handleError(reply, err);
         }
-        return reportingService.getDashboardStats(startDate, endDate);
     });
 
     fastify.get('/reports/daily-sales', {
         preHandler: [authenticate, requireAnyPermission(reportPermissions)]
-    }, async (request) => {
-        const { startDate, endDate } = request.query as { startDate: string; endDate: string };
-        return reportingService.getDailySales(startDate || '2020-01-01', endDate || new Date().toISOString());
+    }, async (request, reply) => {
+        try {
+            const { startDate, endDate, branchId } = request.query as { startDate: string; endDate: string; branchId?: string };
+            const scopedBranchId = accessScope.resolveBranch(request.user!.userId, branchId);
+            return reportingService.getDailySales(startDate || '2020-01-01', endDate || new Date().toISOString(), scopedBranchId);
+        } catch (err) {
+            return handleError(reply, err);
+        }
     });
 
     fastify.get('/reports/daily-exceptions', {
         preHandler: [authenticate, requireAnyPermission(reportPermissions)]
-    }, async () => reportingService.getDailyExceptions());
+    }, async (request, reply) => {
+        try {
+            const query = request.query as { branchId?: string };
+            accessScope.resolveBranch(request.user!.userId, query.branchId);
+            return reportingService.getDailyExceptions();
+        } catch (err) {
+            return handleError(reply, err);
+        }
+    });
 
     fastify.get('/reports/sales', {
         preHandler: [authenticate, requireAnyPermission(reportPermissions)]
     }, async (request, reply) => {
-        const { startDate, endDate, branchId, groupBy } = request.query as { startDate: string; endDate: string; branchId?: string; groupBy?: string };
-        if (!startDate || !endDate) {
-            reply.status(400).send({ error: 'startDate and endDate are required' });
-            return;
+        try {
+            const { startDate, endDate, branchId, groupBy } = request.query as { startDate: string; endDate: string; branchId?: string; groupBy?: string };
+            if (!startDate || !endDate) {
+                return reply.status(400).send({ error: 'startDate and endDate are required' });
+            }
+            const scopedBranchId = accessScope.resolveBranch(request.user!.userId, branchId);
+            return reportingService.getSalesReport({
+                startDate,
+                endDate,
+                branchId: scopedBranchId,
+                groupBy
+            });
+        } catch (err) {
+            return handleError(reply, err);
         }
-        return reportingService.getSalesReport({
-            startDate,
-            endDate,
-            branchId: branchId ? Number(branchId) : undefined,
-            groupBy
-        });
     });
 
     fastify.get('/reports/sales/transactions', {
         preHandler: [authenticate, requireAnyPermission(reportPermissions)]
     }, async (request, reply) => {
-        const { startDate, endDate, branchId, groupBy, key } = request.query as {
-            startDate: string;
-            endDate: string;
-            branchId?: string;
-            groupBy?: string;
-            key?: string;
-        };
-        if (!startDate || !endDate || !groupBy || !key) {
-            reply.status(400).send({ error: 'startDate, endDate, groupBy, and key are required' });
-            return;
+        try {
+            const { startDate, endDate, branchId, groupBy, key } = request.query as {
+                startDate: string;
+                endDate: string;
+                branchId?: string;
+                groupBy?: string;
+                key?: string;
+            };
+            if (!startDate || !endDate || !groupBy || !key) {
+                return reply.status(400).send({ error: 'startDate, endDate, groupBy, and key are required' });
+            }
+            const scopedBranchId = accessScope.resolveBranch(request.user!.userId, branchId);
+            return reportingService.getSalesTransactions({
+                startDate,
+                endDate,
+                branchId: scopedBranchId,
+                groupBy,
+                key
+            });
+        } catch (err) {
+            return handleError(reply, err);
         }
-        return reportingService.getSalesTransactions({
-            startDate,
-            endDate,
-            branchId: branchId ? Number(branchId) : undefined,
-            groupBy,
-            key
-        });
     });
 
     fastify.get('/reports/margins', {
         preHandler: [authenticate, requireAnyPermission(reportPermissions)]
     }, async (request, reply) => {
-        const { startDate, endDate, branchId, groupBy } = request.query as { startDate: string; endDate: string; branchId?: string; groupBy?: string };
-        if (!startDate || !endDate) {
-            reply.status(400).send({ error: 'startDate and endDate are required' });
-            return;
+        try {
+            const { startDate, endDate, branchId, groupBy } = request.query as { startDate: string; endDate: string; branchId?: string; groupBy?: string };
+            if (!startDate || !endDate) {
+                return reply.status(400).send({ error: 'startDate and endDate are required' });
+            }
+            const scopedBranchId = accessScope.resolveBranch(request.user!.userId, branchId);
+            return reportingService.getMarginReport({
+                startDate,
+                endDate,
+                branchId: scopedBranchId,
+                groupBy
+            });
+        } catch (err) {
+            return handleError(reply, err);
         }
-        return reportingService.getMarginReport({
-            startDate,
-            endDate,
-            branchId: branchId ? Number(branchId) : undefined,
-            groupBy
-        });
     });
 
     fastify.get('/reports/margins/transactions', {
         preHandler: [authenticate, requireAnyPermission(reportPermissions)]
     }, async (request, reply) => {
-        const { startDate, endDate, branchId, groupBy, key } = request.query as {
-            startDate: string;
-            endDate: string;
-            branchId?: string;
-            groupBy?: string;
-            key?: string;
-        };
-        if (!startDate || !endDate || !groupBy || !key) {
-            reply.status(400).send({ error: 'startDate, endDate, groupBy, and key are required' });
-            return;
+        try {
+            const { startDate, endDate, branchId, groupBy, key } = request.query as {
+                startDate: string;
+                endDate: string;
+                branchId?: string;
+                groupBy?: string;
+                key?: string;
+            };
+            if (!startDate || !endDate || !groupBy || !key) {
+                return reply.status(400).send({ error: 'startDate, endDate, groupBy, and key are required' });
+            }
+            const scopedBranchId = accessScope.resolveBranch(request.user!.userId, branchId);
+            return reportingService.getMarginTransactions({
+                startDate,
+                endDate,
+                branchId: scopedBranchId,
+                groupBy,
+                key
+            });
+        } catch (err) {
+            return handleError(reply, err);
         }
-        return reportingService.getMarginTransactions({
-            startDate,
-            endDate,
-            branchId: branchId ? Number(branchId) : undefined,
-            groupBy,
-            key
-        });
     });
 
     fastify.get('/reports/sessions-z', {
         preHandler: [authenticate, requireAnyPermission(reportPermissions)]
     }, async (request, reply) => {
-        const { startDate, endDate, branchId } = request.query as { startDate: string; endDate: string; branchId?: string };
-        if (!startDate || !endDate) {
-            reply.status(400).send({ error: 'startDate and endDate are required' });
-            return;
+        try {
+            const { startDate, endDate, branchId } = request.query as { startDate: string; endDate: string; branchId?: string };
+            if (!startDate || !endDate) {
+                return reply.status(400).send({ error: 'startDate and endDate are required' });
+            }
+            const scopedBranchId = accessScope.resolveBranch(request.user!.userId, branchId);
+            return reportingService.getSessionsReport({
+                startDate,
+                endDate,
+                branchId: scopedBranchId
+            });
+        } catch (err) {
+            return handleError(reply, err);
         }
-        return reportingService.getSessionsReport({
-            startDate,
-            endDate,
-            branchId: branchId ? Number(branchId) : undefined
-        });
     });
 
     fastify.get('/reports/sessions-z/orders', {
         preHandler: [authenticate, requireAnyPermission(reportPermissions)]
     }, async (request, reply) => {
-        const { sessionId } = request.query as { sessionId?: string };
-        if (!sessionId) {
-            reply.status(400).send({ error: 'sessionId is required' });
-            return;
+        try {
+            const { sessionId } = request.query as { sessionId?: string };
+            if (!sessionId) {
+                return reply.status(400).send({ error: 'sessionId is required' });
+            }
+            accessScope.assertSessionAccess(request.user!.userId, sessionId, { allowViewAllPermission: true });
+            return reportingService.getSessionOrders({ sessionId });
+        } catch (err) {
+            return handleError(reply, err);
         }
-        return reportingService.getSessionOrders({ sessionId });
     });
 
     fastify.get('/reports/sessions-z/:sessionId', {
@@ -143,49 +195,58 @@ export async function reportsRoutes(fastify: FastifyInstance) {
     }, async (request, reply) => {
         const { sessionId } = request.params as { sessionId: string };
         try {
+            accessScope.assertSessionAccess(request.user!.userId, sessionId, { allowViewAllPermission: true });
             return reportingService.getSessionReport({ sessionId });
         } catch (err: any) {
-            reply.status(404).send({ error: err.message });
+            return handleError(reply, err, 404);
         }
     });
 
     fastify.get('/reports/inventory', {
         preHandler: [authenticate, requireAnyPermission(reportPermissions)]
     }, async (request, reply) => {
-        const { startDate, endDate, branchId, groupBy } = request.query as { startDate: string; endDate: string; branchId?: string; groupBy?: string };
-        if (!startDate || !endDate) {
-            reply.status(400).send({ error: 'startDate and endDate are required' });
-            return;
+        try {
+            const { startDate, endDate, branchId, groupBy } = request.query as { startDate: string; endDate: string; branchId?: string; groupBy?: string };
+            if (!startDate || !endDate) {
+                return reply.status(400).send({ error: 'startDate and endDate are required' });
+            }
+            const scopedBranchId = accessScope.resolveBranch(request.user!.userId, branchId);
+            return reportingService.getInventoryMovementsReport({
+                startDate,
+                endDate,
+                branchId: scopedBranchId,
+                groupBy
+            });
+        } catch (err) {
+            return handleError(reply, err);
         }
-        return reportingService.getInventoryMovementsReport({
-            startDate,
-            endDate,
-            branchId: branchId ? Number(branchId) : undefined,
-            groupBy
-        });
     });
 
     fastify.get('/reports/inventory/transactions', {
         preHandler: [authenticate, requireAnyPermission(reportPermissions)]
     }, async (request, reply) => {
-        const { startDate, endDate, branchId, groupBy, key } = request.query as {
-            startDate: string;
-            endDate: string;
-            branchId?: string;
-            groupBy?: string;
-            key?: string;
-        };
-        if (!startDate || !endDate || !groupBy || !key) {
-            reply.status(400).send({ error: 'startDate, endDate, groupBy, and key are required' });
-            return;
+        try {
+            const { startDate, endDate, branchId, groupBy, key } = request.query as {
+                startDate: string;
+                endDate: string;
+                branchId?: string;
+                groupBy?: string;
+                key?: string;
+            };
+            if (!startDate || !endDate || !groupBy || !key) {
+                return reply.status(400).send({ error: 'startDate, endDate, groupBy, and key are required' });
+            }
+            const scopedBranchId = accessScope.resolveBranch(request.user!.userId, branchId);
+            return reportingService.getInventoryMovementTransactions({
+                startDate,
+                endDate,
+                branchId: scopedBranchId,
+                groupBy,
+                key
+            });
+        } catch (err) {
+            return handleError(reply, err);
         }
-        return reportingService.getInventoryMovementTransactions({
-            startDate,
-            endDate,
-            branchId: branchId ? Number(branchId) : undefined,
-            groupBy,
-            key
-        });
     });
 
     fastify.get('/reports/inventory/valuation', {
@@ -193,12 +254,13 @@ export async function reportsRoutes(fastify: FastifyInstance) {
     }, async (request, reply) => {
         const { asOfDate, branchId } = request.query as { asOfDate?: string; branchId?: string };
         try {
+            const scopedBranchId = accessScope.resolveBranch(request.user!.userId, branchId);
             return reportingService.getInventoryValuationReport({
                 asOfDate: asOfDate || new Date().toISOString(),
-                branchId: branchId ? Number(branchId) : undefined
+                branchId: scopedBranchId
             });
         } catch (error: any) {
-            reply.status(400).send({ error: error.message });
+            return handleError(reply, error);
         }
     });
 }

@@ -13,7 +13,7 @@ export const CustomerSelector: React.FC = () => {
     const { customerId, selectedCustomer, selectCustomer } = usePOS();
     const api = useApi();
     
-    const [searchQuery, setSearchQuery] = useState('');
+    const [searchQuery, setSearchQuery] = useState(selectedCustomer?.name ?? '');
     const [suggestions, setSuggestions] = useState<CustomerSuggestion[]>([]);
     const [showSuggestions, setShowSuggestions] = useState(false);
     const [loading, setLoading] = useState(false);
@@ -78,6 +78,10 @@ export const CustomerSelector: React.FC = () => {
             if (selectionRequestRef.current !== requestNumber) return;
             selectCustomer(authoritative);
             setSearchQuery(authoritative.name);
+        } catch {
+            if (selectionRequestRef.current !== requestNumber) return;
+            selectCustomer(customer);
+            setSearchQuery(customer.name);
         } finally {
             if (selectionRequestRef.current === requestNumber) setLoading(false);
         }

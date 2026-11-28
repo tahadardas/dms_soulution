@@ -5,7 +5,7 @@ import crypto from 'crypto';
 import os from 'os';
 import { spawn, ChildProcess } from 'child_process';
 import fs from 'fs';
-import { PrintEngine, profileRegistry, FilePrintJobStore, ElectronReceiptRenderer } from './pos-print-engine';
+import { PrintEngine, profileRegistry, FilePrintJobStore, ElectronReceiptRenderer } from '@dms/pos-print-engine';
 import type { RuntimeConfig, StationType } from '@dms/shared';
 import { normalizeLanServerUrl } from '@dms/shared';
 import {
@@ -467,12 +467,15 @@ const runtimeScriptPath = (fileName: string) => app.isPackaged
     ? path.join(process.resourcesPath, 'runtime-scripts', fileName)
     : path.join(__dirname, '..', 'scripts', fileName);
 
-const waitForLocalHost = async (attempts = 20): Promise<void> => {
+const waitForLocalHost = async (attempts = 20, expectedVersion?: string): Promise<void> => {
     const selectedPort = Number(store.get('hostPort', apiPort) || apiPort);
     let lastError: unknown;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
         try {
-            await testRuntimeServer(`http://127.0.0.1:${selectedPort}`);
+            const server = await testRuntimeServer(`http://127.0.0.1:${selectedPort}`);
+            if (expectedVersion && server.version !== expectedVersion) {
+                throw new Error(`إصدار خدمة HOST (${server.version}) لا يطابق إصدار البرنامج (${expectedVersion}).`);
+            }
             return;
         } catch (error) {
             lastError = error;
@@ -484,30 +487,36 @@ const waitForLocalHost = async (attempts = 20): Promise<void> => {
 
 const ensureHostRuntime = async (): Promise<void> => {
     const selectedPort = Number(store.get('hostPort', apiPort) || apiPort);
+    let requiresUpgradeRestart = false;
     try {
-        await testRuntimeServer(`http://127.0.0.1:${selectedPort}`);
-        return;
+        const server = await testRuntimeServer(`http://127.0.0.1:${selectedPort}`);
+        if (server.version === app.getVersion()) return;
+        requiresUpgradeRestart = true;
     } catch {
         // Continue with service recovery below.
     }
     if (!app.isPackaged) return;
     const task = await queryHostStartupTask();
-    if (!task.installed) {
+    if (!task.installed || requiresUpgradeRestart) {
+        // host-bootstrap reads the advertised version from this protected file.
+        // Persist the installed version before starting the replacement process,
+        // otherwise an upgraded API would still identify as the old build.
+        writeHostRuntimeConfig(selectedPort);
         await installHostStartupTask(process.execPath);
     }
     try {
-        await waitForLocalHost(12);
+        await waitForLocalHost(12, app.getVersion());
         return;
     } catch {
         startDetachedHostRuntime(process.execPath);
-        await waitForLocalHost();
+        await waitForLocalHost(20, app.getVersion());
     }
 };
 
 const loadPrintHtml = async (html: string, deviceName: string) => {
     const printWindow = new BrowserWindow({
         show: false,
-        webPreferences: { nodeIntegration: false, contextIsolation: true }
+        webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true }
     });
 
     try {
@@ -664,6 +673,29 @@ const pollPrintJobs = async (options: Required<Pick<PrintPollingOptions, 'apiUrl
         }
     };
 
+const isAllowedNavigationUrl = (rawUrl: string): boolean => {
+    try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol === 'file:') return true;
+        if (isDev && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) return true;
+        return false;
+    } catch {
+        return false;
+    }
+};
+
+const assertTrustedIpcSender = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): BrowserWindow => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed() || event.senderFrame !== win.webContents.mainFrame) {
+        throw new Error('Untrusted IPC sender');
+    }
+    const frameUrl = event.senderFrame?.url || '';
+    if (frameUrl && !isAllowedNavigationUrl(frameUrl)) {
+        throw new Error('Untrusted IPC origin');
+    }
+    return win;
+};
+
 const applyKioskMode = (win: BrowserWindow, enabled: boolean) => {
     win.setKiosk(enabled);
     win.setFullScreen(enabled);
@@ -684,7 +716,7 @@ function createWindow() {
         webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,
-            sandbox: false,
+            sandbox: true,
             webSecurity: isDev ? false : true,
             nodeIntegrationInSubFrames: false,
             webviewTag: false,
@@ -695,6 +727,11 @@ function createWindow() {
     });
 
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (event, url) => {
+        if (!isAllowedNavigationUrl(url)) {
+            event.preventDefault();
+        }
+    });
 
     const renderer = resolveRendererPath();
     if (renderer.type === 'url') {
@@ -721,11 +758,12 @@ function createWindow() {
     });
 
     // Handle Kiosk toggle
-    ipcMain.on('toggle-kiosk', () => {
-        const current = win.isKiosk();
-        applyKioskMode(win, !current);
+    ipcMain.on('toggle-kiosk', (event) => {
+        const senderWin = assertTrustedIpcSender(event);
+        const current = senderWin.isKiosk();
+        applyKioskMode(senderWin, !current);
         store.set('kioskMode', !current);
-        win.webContents.send('config-updated', {
+        senderWin.webContents.send('config-updated', {
             apiUrl: getApiUrl(),
             kioskMode: !current
         });
@@ -733,7 +771,8 @@ function createWindow() {
 }
 
 // IPC Handlers for Config
-ipcMain.handle('get-config', () => {
+ipcMain.handle('get-config', (event) => {
+    assertTrustedIpcSender(event);
     return {
         apiUrl: getApiUrl(),
         kioskMode: store.get('kioskMode', false),
@@ -745,6 +784,10 @@ ipcMain.handle('get-config', () => {
 });
 
 ipcMain.handle('save-config', (event, config) => {
+    assertTrustedIpcSender(event);
+    if (!config || typeof config !== 'object') {
+        throw new Error('Invalid config payload');
+    }
     const nextApiUrl = app.isPackaged ? getApiUrl() : config.apiUrl;
     if (app.isPackaged) {
         store.delete('apiUrl');
@@ -919,11 +962,16 @@ ipcMain.handle('runtime:switchToSingle', async (_event, input: { confirmed?: boo
 
 ipcMain.handle('device:getInfo', () => getDeviceInfo());
 
-ipcMain.handle('device:setKey', (_event, deviceKey: string) => {
+ipcMain.handle('device:setKey', (event, deviceKey: string) => {
+    assertTrustedIpcSender(event);
+    if (typeof deviceKey !== 'string' || !deviceKey.trim()) {
+        throw new Error('Invalid deviceKey');
+    }
     return { deviceKey: setDeviceKey(deviceKey) };
 });
 
-ipcMain.handle('app:restart', () => {
+ipcMain.handle('app:restart', (event) => {
+    assertTrustedIpcSender(event);
     setTimeout(() => {
         app.relaunch();
         app.exit(0);
@@ -931,7 +979,8 @@ ipcMain.handle('app:restart', () => {
     return { success: true };
 });
 
-ipcMain.handle('external:openWhatsApp', async (_event, rawUrl: string) => {
+ipcMain.handle('external:openWhatsApp', async (event, rawUrl: string) => {
+    assertTrustedIpcSender(event);
     const url = new URL(String(rawUrl || ''));
     if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== 'wa.me') {
         throw new Error('External URL is not an approved WhatsApp link');
@@ -940,11 +989,16 @@ ipcMain.handle('external:openWhatsApp', async (_event, rawUrl: string) => {
     return { success: true, deliveryState: 'NOT_SENT' };
 });
 
-ipcMain.handle('get-language', () => {
+ipcMain.handle('get-language', (event) => {
+    assertTrustedIpcSender(event);
     return store.get('language', 'ar') as string;
 });
 
-ipcMain.handle('save-language', (_event, language: string) => {
+ipcMain.handle('save-language', (event, language: string) => {
+    assertTrustedIpcSender(event);
+    if (language !== 'ar' && language !== 'en') {
+        throw new Error('Invalid language');
+    }
     store.set('language', language);
     return { success: true };
 });
@@ -996,7 +1050,8 @@ ipcMain.handle('printers:print', async (_event, { printerName, data, type }) => 
     }
 });
 
-ipcMain.handle('printJobs:startPolling', async (_event, options: PrintPollingOptions = {}) => {
+ipcMain.handle('printJobs:startPolling', async (event, options: PrintPollingOptions = {}) => {
+    assertTrustedIpcSender(event);
     const apiUrl = options.apiUrl || getApiUrl();
     const intervalMs = Math.max(Number(options.intervalMs || 3000), 1000);
 
@@ -1055,7 +1110,8 @@ ipcMain.handle('save-printer-config', (_event, config) => {
 });
 
 // ESC/POS Direct Print Engine Handlers (TYSSO USB & Xprinter LAN)
-ipcMain.handle('printers:escpos:submit', async (_event, params: any = {}) => {
+ipcMain.handle('printers:escpos:submit', async (event, params: any = {}) => {
+    assertTrustedIpcSender(event);
     try {
         const { idempotencyKey, printerId, payload, options } = params;
         if (!idempotencyKey || !printerId || !payload) {
@@ -1068,7 +1124,8 @@ ipcMain.handle('printers:escpos:submit', async (_event, params: any = {}) => {
     }
 });
 
-ipcMain.handle('printers:escpos:reprint', async (_event, params: any = {}) => {
+ipcMain.handle('printers:escpos:reprint', async (event, params: any = {}) => {
+    assertTrustedIpcSender(event);
     try {
         const { originalJobId, actorId, actorName, reason } = params;
         if (!originalJobId || !reason || !actorName) {

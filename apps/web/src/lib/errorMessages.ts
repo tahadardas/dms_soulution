@@ -155,6 +155,7 @@ export function mapErrorToLocalizedMessage(error: unknown, t: TFunction): string
     }
     if (!(error instanceof ApiError)) return t('errors.api.codes.generic');
 
+    const hasKnownCode = Boolean(CODE_KEYS[error.code]);
     const key = CODE_KEYS[error.code] || statusKey(error.status);
     let message = t(key);
     if (error.code === 'VALIDATION_ERROR' && Array.isArray(error.details)) {
@@ -162,6 +163,11 @@ export function mapErrorToLocalizedMessage(error: unknown, t: TFunction): string
         const field = localizedField(first?.field, t);
         if (field) message = t('errors.api.validationField', { field, reason: message });
     }
-    if (error.requestId) message = `${message}\n${t('errors.api.requestReference', { requestId: error.requestId })}`;
+    // A request reference helps support diagnose server/unknown failures, but is
+    // noise for ordinary business validation and previously produced alarming
+    // stacks of nearly identical red toasts.
+    if (error.requestId && (error.status >= 500 || !hasKnownCode)) {
+        message = `${message}\n${t('errors.api.requestReference', { requestId: error.requestId })}`;
+    }
     return message;
 }

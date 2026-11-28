@@ -272,3 +272,50 @@ test('cashier receipt and kitchen ticket for delivery order include customer nam
         db.close();
     }
 });
+
+test('explicit edit printing queues the corrected receipt and KOT even when automatic printing is disabled', async () => {
+    const db = initDB();
+    try {
+        const admin = db.prepare("SELECT id FROM users WHERE username = 'admin'").get();
+        const printing = new PrintingService(db);
+        const inventory = new InventoryService(db);
+        const settings = new SettingsService(db);
+        const pos = new POSService(db);
+
+        const receipt = createNetworkPrinter(printing, { name: 'Edit Receipt', target: 'CASHIER', ip: '127.0.0.101' });
+        const kitchen = createNetworkPrinter(printing, { name: 'Edit Kitchen', target: 'KITCHEN', ip: '127.0.0.102' });
+        printing.createRoute({ scope_type: 'DEFAULT', job_type: 'RECEIPT', branch_id: 1, printer_id: receipt.id, is_active: true });
+        printing.createRoute({ scope_type: 'DEFAULT', job_type: 'KOT', branch_id: 1, printer_id: kitchen.id, is_active: true });
+        updatePrintingSettings(settings, admin, { receiptAfterSale: 'NONE', kitchenPrintMode: 'NONE' });
+
+        const product = createProduct(db, inventory, { name: 'وجبة تعديل الطلب', sku: 'EDIT-PRINT-1', price: 15 });
+        const session = pos.openSession({ userId: admin.id, branchId: 1, openingCash: 0, stationId: 'EDIT-PRINT' });
+        const original = await pos.submitOrder({
+            sessionId: session.id,
+            orderType: 'TAKEAWAY',
+            paymentMode: 'PAY_NOW',
+            paymentMethod: 'CASH',
+            receiptIntent: 'NONE',
+            kitchenIntent: 'NONE',
+            items: [{ productId: product, quantity: 1 }]
+        }, admin.id);
+
+        const edited = pos.editOrder(original.orderId, {
+            items: [{ productId: product, quantity: 2, note: 'بدون ثوم' }],
+            printNow: true,
+            printTypes: ['RECEIPT', 'KOT']
+        }, admin.id);
+
+        assert.deepEqual(edited.printJobs.map(job => job.type).sort(), ['KOT', 'RECEIPT']);
+        assert.deepEqual(edited.printErrors, []);
+        const correctedJobs = db.prepare('SELECT type, content FROM print_jobs WHERE payload LIKE ? ORDER BY rowid')
+            .all(`%\"order_id\":\"${edited.orderId}\"%`);
+        assert.equal(correctedJobs.length, 2);
+        for (const job of correctedJobs) {
+            assert.match(job.content, /وجبة تعديل الطلب/);
+            assert.match(job.content, /بدون ثوم/);
+        }
+    } finally {
+        db.close();
+    }
+});

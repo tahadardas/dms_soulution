@@ -102,7 +102,7 @@ export const SalesDrawer: React.FC<SalesDrawerProps> = ({
                                 const canReturnOrder = order.status === 'COMPLETED';
                                 return (
                                     <tr key={order.id} className={hasDiscount ? 'pos-activity-row--discount' : ''}>
-                                        <td>
+                                        <td data-label={t('pos.salesDrawer.orderNumber')}>
                                             <strong>{order.order_number}</strong>
                                             {hasDiscount && (
                                                 <span className="pos-sales-discount-badge">
@@ -110,24 +110,24 @@ export const SalesDrawer: React.FC<SalesDrawerProps> = ({
                                                 </span>
                                             )}
                                         </td>
-                                        <td>
+                                        <td data-label={t('pos.salesDrawer.type')}>
                                             <span className="pos-activity-badge">
                                                 {t(`pos.orderType.${order.order_type || 'DINE_IN'}`)}
                                             </span>
                                         </td>
-                                        <td>
+                                        <td data-label={t('pos.salesDrawer.status')}>
                                             <span className={`pos-activity-badge ${canReturnOrder ? 'pos-activity-badge--success' : ''}`}>
                                                 {t(`pos.status.${order.status}`)}
                                             </span>
                                         </td>
-                                        <td className="pos-activity-table__money">{formatCurrency(order.total_amount)}</td>
-                                        <td className="pos-activity-table__muted">
+                                        <td data-label={t('pos.salesDrawer.total')} className="pos-activity-table__money">{formatCurrency(order.total_amount)}</td>
+                                        <td data-label={t('pos.salesDrawer.date')} className="pos-activity-table__muted">
                                             {parseServerDate(order.created_at).toLocaleTimeString(undefined, {
                                                 hour: '2-digit',
                                                 minute: '2-digit'
                                             })}
                                         </td>
-                                        <td>
+                                        <td data-label={t('pos.salesDrawer.actions')}>
                                             <div className="pos-order-actions-inline">
                                                 <Button
                                                     type="button"

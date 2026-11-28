@@ -17,8 +17,30 @@ export class CashReconciliationService {
         if (!session) throw new Error('Session not found');
         const payments = this.db.prepare(`
             SELECT
-                COALESCE(SUM(CASE WHEN p.method = 'CASH' AND p.status = 'COMPLETED' THEN p.amount ELSE 0 END), 0) AS cash_sales,
-                COALESCE(SUM(CASE WHEN p.method = 'CASH' AND p.status = 'REFUNDED' THEN p.amount ELSE 0 END), 0) AS cash_refunds
+                COALESCE(SUM(CASE
+                    WHEN p.method = 'CASH'
+                     AND p.type IN ('PAYMENT', 'DELIVERY_COLLECTION')
+                     AND p.status = 'COMPLETED'
+                    THEN CASE
+                        WHEN COALESCE(p.base_total_amount, 0) > 0 THEN p.base_total_amount
+                        WHEN COALESCE(NULLIF(p.currency_code, ''), 'SYP') = COALESCE(NULLIF(p.base_currency_code, ''), 'SYP')
+                             AND COALESCE(p.exchange_rate, 1) = 1 THEN p.amount
+                        ELSE 0
+                    END
+                    ELSE 0
+                END), 0) AS cash_sales,
+                COALESCE(SUM(CASE
+                    WHEN p.method = 'CASH'
+                     AND p.type = 'REFUND'
+                     AND p.status = 'REFUNDED'
+                    THEN CASE
+                        WHEN COALESCE(p.base_total_amount, 0) > 0 THEN p.base_total_amount
+                        WHEN COALESCE(NULLIF(p.currency_code, ''), 'SYP') = COALESCE(NULLIF(p.base_currency_code, ''), 'SYP')
+                             AND COALESCE(p.exchange_rate, 1) = 1 THEN p.amount
+                        ELSE 0
+                    END
+                    ELSE 0
+                END), 0) AS cash_refunds
             FROM payments p
             LEFT JOIN orders o ON o.id = p.order_id
             WHERE COALESCE(p.session_id, o.session_id) = ?
@@ -42,8 +64,11 @@ export class CashReconciliationService {
         return result;
     }
 
-    getOpenSessions(): CashReconciliation {
-        const sessions = this.db.prepare("SELECT id FROM pos_sessions WHERE status = 'OPEN'").all() as Array<{ id: string }>;
+    getOpenSessions(branchId?: number): CashReconciliation {
+        const sessions = (branchId !== undefined
+            ? this.db.prepare("SELECT id FROM pos_sessions WHERE status = 'OPEN' AND branch_id = ?").all(branchId)
+            : this.db.prepare("SELECT id FROM pos_sessions WHERE status = 'OPEN'").all()
+        ) as Array<{ id: string }>;
         return sessions.reduce<CashReconciliation>((total, session) => {
             const item = this.getSession(session.id);
             return {

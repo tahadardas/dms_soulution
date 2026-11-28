@@ -29,25 +29,34 @@ const ResetPasswordSchema = z.object({
     newPassword: z.string().min(1).max(128)
 });
 
-const LOGIN_WINDOW_MS = 60_000;
+const AUTH_WINDOW_MS = 60_000;
 const MAX_LOGIN_ATTEMPTS = 8;
-const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+const MAX_RECOVERY_ATTEMPTS = 5;
+const MAX_REFRESH_ATTEMPTS = 30;
+const authAttempts = new Map<string, { count: number; resetAt: number }>();
 
-function assertLoginAllowed(key: string): void {
+function assertRateLimitAllowed(key: string, maxAttempts: number): void {
     const now = Date.now();
-    const current = loginAttempts.get(key);
+    const current = authAttempts.get(key);
     if (!current || current.resetAt <= now) {
-        loginAttempts.set(key, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
+        authAttempts.set(key, { count: 1, resetAt: now + AUTH_WINDOW_MS });
         return;
     }
-    if (current.count >= MAX_LOGIN_ATTEMPTS) {
-        throw new Error('Too many login attempts. Please wait before trying again.');
+    if (current.count >= maxAttempts) {
+        const retryAfterSeconds = Math.max(1, Math.ceil((current.resetAt - now) / 1000));
+        const err = new Error('Too many authentication attempts. Please wait before trying again.') as Error & { retryAfterSeconds?: number };
+        err.retryAfterSeconds = retryAfterSeconds;
+        throw err;
     }
     current.count += 1;
 }
 
+function assertLoginAllowed(key: string): void {
+    assertRateLimitAllowed(key, MAX_LOGIN_ATTEMPTS);
+}
+
 function clearLoginAttempts(key: string): void {
-    loginAttempts.delete(key);
+    authAttempts.delete(key);
 }
 
 export async function authRoutes(fastify: FastifyInstance) {
@@ -56,18 +65,21 @@ export async function authRoutes(fastify: FastifyInstance) {
         const attemptKey = `${request.ip}:${body.username.toLowerCase()}`;
 
         try {
+            assertLoginAllowed(`login:ip:${request.ip}`);
             assertLoginAllowed(attemptKey);
-            const result = await AuthService.login(body.username, body.password);
+            const result = await AuthService.login(body.username, body.password, {
+                ipAddress: request.ip,
+                userAgent: typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : undefined
+            });
             clearLoginAttempts(attemptKey);
 
             // Log successful login
-            // We can't really log device safely without more headers, but let's try User-Agent
             const deviceId = (request.headers['user-agent'] as string) || 'unknown';
 
             AuditService.log({
                 userId: result.user.id,
                 action: 'AUTH.LOGIN',
-                branchId: result.user.branch_id, // Note: user.branch_id needed in token payload or fetched
+                branchId: result.user.branch_id,
                 deviceId,
                 details: { ip: request.ip }
             });
@@ -75,20 +87,30 @@ export async function authRoutes(fastify: FastifyInstance) {
             return result;
         } catch (err: any) {
             const message = String(err?.message || '');
-            if (message.includes('Too many login attempts') || message.includes('temporarily locked')) {
-                return reply.code(429).send({ message: err.message });
+            if (err?.retryAfterSeconds || message.includes('Too many') || message.includes('temporarily locked')) {
+                const retryAfterSeconds = Number(err?.retryAfterSeconds || 60);
+                reply.header('Retry-After', String(retryAfterSeconds));
+                return reply.code(429).send({ code: 'RATE_LIMITED', message: err.message, details: { retryAfterSeconds } });
             }
-            return reply.code(401).send({ message: 'Invalid credentials' });
+            return reply.code(401).send({ code: 'UNAUTHORIZED', message: 'Invalid credentials' });
         }
     });
 
     fastify.post('/auth/refresh', async (request, reply) => {
         const body = RefreshSchema.parse(request.body);
         try {
-            const result = await AuthService.refreshToken(body.refreshToken);
+            assertRateLimitAllowed(`refresh:ip:${request.ip}`, MAX_REFRESH_ATTEMPTS);
+            const result = await AuthService.refreshToken(body.refreshToken, {
+                ipAddress: request.ip,
+                userAgent: typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : undefined
+            });
             return result;
-        } catch (err) {
-            return reply.code(401).send({ message: 'Invalid refresh token' });
+        } catch (err: any) {
+            if (err?.retryAfterSeconds) {
+                reply.header('Retry-After', String(err.retryAfterSeconds));
+                return reply.code(429).send({ code: 'RATE_LIMITED', message: err.message, details: { retryAfterSeconds: err.retryAfterSeconds } });
+            }
+            return reply.code(401).send({ code: 'UNAUTHORIZED', message: 'Invalid refresh token' });
         }
     });
 
@@ -110,19 +132,31 @@ export async function authRoutes(fastify: FastifyInstance) {
     fastify.post('/auth/forgot-password', async (request, reply) => {
         const body = ForgotPasswordSchema.parse(request.body);
         try {
+            assertRateLimitAllowed(`recovery:ip:${request.ip}`, MAX_RECOVERY_ATTEMPTS);
+            assertRateLimitAllowed(`recovery:user:${body.username.toLowerCase()}`, MAX_RECOVERY_ATTEMPTS);
             const result = await AuthService.forgotPassword(body.username, body.recoveryCode);
             return result;
         } catch (err: any) {
-            return reply.code(400).send({ message: err.message });
+            if (err?.retryAfterSeconds) {
+                reply.header('Retry-After', String(err.retryAfterSeconds));
+                return reply.code(429).send({ code: 'RATE_LIMITED', message: err.message, details: { retryAfterSeconds: err.retryAfterSeconds } });
+            }
+            return reply.code(400).send({ message: 'بيانات الاسترجاع غير صحيحة.' });
         }
     });
 
     fastify.post('/auth/reset-password', async (request, reply) => {
         const body = ResetPasswordSchema.parse(request.body);
         try {
+            assertRateLimitAllowed(`recovery:ip:${request.ip}`, MAX_RECOVERY_ATTEMPTS);
+            assertRateLimitAllowed(`recovery:user:${body.username.toLowerCase()}`, MAX_RECOVERY_ATTEMPTS);
             const result = await AuthService.resetPassword(body.username, body.recoveryCode, body.newPassword);
             return result;
         } catch (err: any) {
+            if (err?.retryAfterSeconds) {
+                reply.header('Retry-After', String(err.retryAfterSeconds));
+                return reply.code(429).send({ code: 'RATE_LIMITED', message: err.message, details: { retryAfterSeconds: err.retryAfterSeconds } });
+            }
             return reply.code(400).send({ message: err.message });
         }
     });
@@ -133,11 +167,12 @@ export async function authRoutes(fastify: FastifyInstance) {
         if (!request.user?.userId) {
             return reply.code(401).send({ message: 'Unauthorized' });
         }
+        AuthService.logoutSession(request.user.userId, request.user.sid);
         AuditService.log({
             userId: request.user.userId,
             action: 'AUTH.LOGOUT',
             branchId: request.user?.branchId,
-            details: { ip: request.ip }
+            details: { ip: request.ip, sid: request.user.sid || null }
         });
         return { success: true };
     });

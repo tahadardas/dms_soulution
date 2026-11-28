@@ -14,6 +14,7 @@ import {
     subtractMoney,
     sumMoney
 } from '@dms/shared';
+import { normalizePagination, paginationMeta } from '../utils/pagination';
 
 export interface InvoiceLine {
     product_id: number;
@@ -56,6 +57,15 @@ export interface SalesInvoiceListFilters {
     pageSize?: number;
     sortBy?: string;
     sortDir?: 'asc' | 'desc' | string;
+}
+
+export interface PurchaseInvoiceListFilters {
+    supplierId?: number;
+    branchId?: number;
+    status?: string;
+    search?: string;
+    page?: number;
+    pageSize?: number;
 }
 
 export class InvoiceService {
@@ -140,7 +150,8 @@ export class InvoiceService {
         const checks: Array<{ field: string; value?: string }> = [
             { field: 'tax_number', value: data.tax_number },
             { field: 'phone', value: data.phone },
-            { field: 'name', value: name }
+            // Customers with different phone numbers may share a full name.
+            { field: 'name', value: tableName === 'customers' && data.phone?.trim() ? undefined : name }
         ];
         for (const check of checks) {
             const value = String(check.value || '').trim();
@@ -547,11 +558,18 @@ export class InvoiceService {
         })();
     }
 
-    listCustomers(filters: { search?: string; pageSize?: number } = {}) {
+    listCustomers(filters: { search?: string; pageSize?: number; activeOnly?: boolean } = {}) {
         const search = String(filters.search || '').trim();
         const pageSize = Math.min(Math.max(Number(filters.pageSize || 100), 1), 200);
-        const where = search ? 'WHERE c.name LIKE ? OR COALESCE(c.phone, \'\') LIKE ?' : '';
-        const params = search ? [`%${search}%`, `%${search}%`, pageSize] : [pageSize];
+        const conditions: string[] = [];
+        const params: Array<string | number> = [];
+        if (filters.activeOnly) conditions.push('COALESCE(c.is_active, 1) = 1');
+        if (search) {
+            const pattern = `%${search.replace(/[!%_]/g, character => `!${character}`)}%`;
+            conditions.push("(c.name LIKE ? ESCAPE '!' OR COALESCE(c.phone, '') LIKE ? ESCAPE '!')");
+            params.push(pattern, pattern);
+        }
+        const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
         return this.db.prepare(`
             SELECT c.*, a.code as receivable_account_code, a.name as receivable_account_name 
             FROM customers c
@@ -559,7 +577,7 @@ export class InvoiceService {
             ${where}
             ORDER BY c.name COLLATE NOCASE ASC, c.phone ASC, c.id ASC
             LIMIT ?
-        `).all(...params);
+        `).all(...params, pageSize);
     }
 
     getCustomer(id: number) {
@@ -582,8 +600,8 @@ export class InvoiceService {
     }, context: { branchId?: number | null; userId?: number | null; date?: string } = {}) {
         const openingBalance = Number(data.opening_balance || 0);
         if (!Number.isFinite(openingBalance)) throw new Error('الرصيد الافتتاحي غير صحيح.');
-        this.assertNoPartyDuplicate('customers', data);
         return this.db.transaction(() => {
+            this.assertNoPartyDuplicate('customers', data);
             const stmt = this.db.prepare(`
                 INSERT INTO customers (name, phone, email, address, tax_number, currency_code, opening_balance)
                 VALUES (@name, @phone, @email, @address, @tax_number, @currency_code, @opening_balance)
@@ -1694,7 +1712,7 @@ export class InvoiceService {
         })();
     }
 
-    getCustomerStatement(customerId: number, filters: { startDate?: string; endDate?: string } = {}) {
+    getCustomerStatement(customerId: number, filters: { startDate?: string; endDate?: string; branchId?: number } = {}) {
         const customer = this.getCustomer(customerId);
         if (!customer?.receivable_account_id) throw new Error('Customer does not have a linked receivable account');
         return this.getPartyStatement({
@@ -1702,6 +1720,7 @@ export class InvoiceService {
             party: customer,
             startDate: filters.startDate,
             endDate: filters.endDate,
+            branchId: filters.branchId,
             normalSide: 'DEBIT',
             invoiceTypes: ['SALES_INVOICE', 'POS_SALES'],
             paymentTypes: ['CUSTOMER_RECEIPT', 'POS_DELIVERY_COLLECTION'],
@@ -1709,7 +1728,7 @@ export class InvoiceService {
         });
     }
 
-    getSupplierStatement(supplierId: number, filters: { startDate?: string; endDate?: string } = {}) {
+    getSupplierStatement(supplierId: number, filters: { startDate?: string; endDate?: string; branchId?: number } = {}) {
         const supplier = this.getSupplier(supplierId);
         if (!supplier?.payable_account_id) throw new Error('Supplier does not have a linked payable account');
         const statement = this.getPartyStatement({
@@ -1717,6 +1736,7 @@ export class InvoiceService {
             party: supplier,
             startDate: filters.startDate,
             endDate: filters.endDate,
+            branchId: filters.branchId,
             normalSide: 'CREDIT',
             invoiceTypes: ['PURCHASE_INVOICE'],
             paymentTypes: ['SUPPLIER_PAYMENT'],
@@ -1770,6 +1790,7 @@ export class InvoiceService {
         party: any;
         startDate?: string;
         endDate?: string;
+        branchId?: number;
         normalSide: 'DEBIT' | 'CREDIT';
         invoiceTypes: string[];
         paymentTypes: string[];
@@ -1778,15 +1799,35 @@ export class InvoiceService {
         const sign = (debit: number, credit: number) => input.normalSide === 'DEBIT'
             ? debit - credit
             : credit - debit;
+        const baseDebitExpr = `
+            CASE
+                WHEN COALESCE(jl.base_debit, 0) != 0 OR COALESCE(jl.base_credit, 0) != 0 THEN COALESCE(jl.base_debit, 0)
+                WHEN COALESCE(NULLIF(je.currency_code, ''), 'SYP') = COALESCE(NULLIF(je.base_currency_code, ''), 'SYP')
+                     AND COALESCE(je.exchange_rate, 1) = 1 THEN COALESCE(jl.debit, 0)
+                ELSE COALESCE(jl.base_debit, 0)
+            END
+        `;
+        const baseCreditExpr = `
+            CASE
+                WHEN COALESCE(jl.base_debit, 0) != 0 OR COALESCE(jl.base_credit, 0) != 0 THEN COALESCE(jl.base_credit, 0)
+                WHEN COALESCE(NULLIF(je.currency_code, ''), 'SYP') = COALESCE(NULLIF(je.base_currency_code, ''), 'SYP')
+                     AND COALESCE(je.exchange_rate, 1) = 1 THEN COALESCE(jl.credit, 0)
+                ELSE COALESCE(jl.base_credit, 0)
+            END
+        `;
         const openingParams: any[] = [input.accountId];
         const openingClauses = ['jl.account_id = ?', 'je.posted = 1'];
         if (input.startDate) {
             openingClauses.push('date(je.date) < date(?)');
             openingParams.push(input.startDate);
         }
+        if (input.branchId !== undefined) {
+            openingClauses.push('je.branch_id = ?');
+            openingParams.push(input.branchId);
+        }
         const opening = input.startDate
             ? this.db.prepare(`
-                SELECT COALESCE(SUM(jl.debit), 0) as debit, COALESCE(SUM(jl.credit), 0) as credit
+                SELECT COALESCE(SUM(${baseDebitExpr}), 0) as debit, COALESCE(SUM(${baseCreditExpr}), 0) as credit
                 FROM journal_lines jl
                 JOIN journal_entries je ON je.id = jl.entry_id
                 WHERE ${openingClauses.join(' AND ')}
@@ -1803,9 +1844,17 @@ export class InvoiceService {
             clauses.push('date(je.date) <= date(?)');
             params.push(input.endDate);
         }
+        if (input.branchId !== undefined) {
+            clauses.push('je.branch_id = ?');
+            params.push(input.branchId);
+        }
         const rows = this.db.prepare(`
             SELECT je.id as journal_entry_id, je.date, je.description, je.source_type, je.source_id,
-                   jl.debit, jl.credit, jl.description as line_description,
+                   (${baseDebitExpr}) as debit, (${baseCreditExpr}) as credit,
+                   jl.debit as original_debit, jl.credit as original_credit,
+                   COALESCE(jl.currency_code, je.currency_code, 'SYP') as currency_code,
+                   COALESCE(jl.exchange_rate, je.exchange_rate, 1) as exchange_rate,
+                   jl.description as line_description,
                    COALESCE(pi.invoice_number, si.invoice_number, d.document_number) as document_number,
                    d.document_number as internal_document_number,
                    COALESCE(pi.status, si.status, d.status) as document_status,
@@ -1867,14 +1916,69 @@ export class InvoiceService {
         return this.db.prepare('SELECT id FROM accounts WHERE system_role = ?').get(role) as { id: number } | undefined;
     }
 
-    listPurchaseInvoices(filters: { supplierId?: number; branchId?: number; status?: string } = {}) {
+    private buildPurchaseInvoiceWhere(filters: PurchaseInvoiceListFilters = {}) {
         const clauses: string[] = [];
         const params: any[] = [];
-        if (filters.supplierId) { clauses.push('supplier_id = ?'); params.push(filters.supplierId); }
-        if (filters.branchId) { clauses.push('branch_id = ?'); params.push(filters.branchId); }
-        if (filters.status) { clauses.push('status = ?'); params.push(filters.status); }
-        const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-        return this.db.prepare(`SELECT pi.*, s.name as supplier_name FROM purchase_invoices pi JOIN suppliers s ON s.id = pi.supplier_id ${where} ORDER BY pi.date DESC`).all(...params);
+        if (filters.supplierId) { clauses.push('pi.supplier_id = ?'); params.push(Number(filters.supplierId)); }
+        if (filters.branchId) { clauses.push('pi.branch_id = ?'); params.push(Number(filters.branchId)); }
+        if (filters.status) { clauses.push('pi.status = ?'); params.push(String(filters.status).toUpperCase()); }
+        const search = String(filters.search || '').trim();
+        if (search) {
+            clauses.push('(pi.invoice_number LIKE ? OR s.name LIKE ?)');
+            const pattern = `%${search}%`;
+            params.push(pattern, pattern);
+        }
+        return { sql: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', params };
+    }
+
+    listPurchaseInvoices(filters: PurchaseInvoiceListFilters = {}) {
+        const where = this.buildPurchaseInvoiceWhere(filters);
+        return this.db.prepare(`
+            SELECT pi.*, s.name as supplier_name
+            FROM purchase_invoices pi
+            JOIN suppliers s ON s.id = pi.supplier_id
+            ${where.sql}
+            ORDER BY pi.date DESC, pi.created_at DESC
+        `).all(...where.params);
+    }
+
+    listPurchaseInvoicesPage(filters: PurchaseInvoiceListFilters = {}) {
+        const pagination = normalizePagination(filters, { defaultPageSize: 25, maxPageSize: 200 });
+        const where = this.buildPurchaseInvoiceWhere(filters);
+        const items = this.db.prepare(`
+            SELECT pi.*, s.name as supplier_name
+            FROM purchase_invoices pi
+            JOIN suppliers s ON s.id = pi.supplier_id
+            ${where.sql}
+            ORDER BY pi.date DESC, pi.created_at DESC
+            LIMIT ? OFFSET ?
+        `).all(...where.params, pagination.pageSize, pagination.offset);
+        const count = this.db.prepare(`
+            SELECT COUNT(*) AS count
+            FROM purchase_invoices pi
+            JOIN suppliers s ON s.id = pi.supplier_id
+            ${where.sql}
+        `).get(...where.params) as { count: number };
+        const summary = this.db.prepare(`
+            SELECT
+                COALESCE(SUM(CASE WHEN pi.status = 'POSTED'
+                    THEN pi.total_amount + pi.tax_amount + COALESCE(pi.landed_cost_amount, 0)
+                    ELSE 0 END), 0) AS total_purchases,
+                SUM(CASE WHEN pi.status = 'DRAFT' THEN 1 ELSE 0 END) AS draft_count,
+                SUM(CASE WHEN pi.status = 'CANCELLED' THEN 1 ELSE 0 END) AS cancelled_count
+            FROM purchase_invoices pi
+            JOIN suppliers s ON s.id = pi.supplier_id
+            ${where.sql}
+        `).get(...where.params) as { total_purchases: number; draft_count: number; cancelled_count: number };
+        return {
+            items,
+            summary: {
+                totalPurchases: Number(summary?.total_purchases || 0),
+                draftCount: Number(summary?.draft_count || 0),
+                cancelledCount: Number(summary?.cancelled_count || 0)
+            },
+            pagination: paginationMeta(Number(count?.count || 0), pagination)
+        };
     }
 
     private buildSalesInvoiceWhere(filters: SalesInvoiceListFilters = {}, forcePosted = false) {

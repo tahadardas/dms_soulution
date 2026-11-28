@@ -1,8 +1,16 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import Database, { Database as DatabaseType } from 'better-sqlite3';
 import { resolveDbPath, resetDatabaseInstance } from '../db/connection';
 import { resolveBackupDirectory } from '../config/storagePaths';
+import { AppError } from '../errors/errorContract';
+import {
+    enterRestoreLock,
+    exitRestoreLock,
+    markRestartRequired,
+    waitForRestoreDrain
+} from '../runtime/runtimeLifecycle';
 
 export interface BackupInfo {
     filename: string;
@@ -24,11 +32,11 @@ export class BackupService {
             try {
                 const settings = JSON.parse(row.value);
                 backupPath = settings.backupPath;
-            } catch (e) {
-                // ignore
+            } catch {
+                // ignore malformed JSON
             }
         }
-        
+
         if (!backupPath) {
             backupPath = resolveBackupDirectory(path.resolve(process.cwd(), 'backups'));
         }
@@ -60,10 +68,19 @@ export class BackupService {
         try {
             const result = candidate.pragma('integrity_check', { simple: true });
             if (String(result).toLowerCase() !== 'ok') {
-                throw new Error(`SQLite integrity check failed: ${String(result)}`);
+                throw new AppError('BACKUP_INTEGRITY_FAILED', 422, { reason: String(result) });
             }
         } finally {
             candidate.close();
+        }
+    }
+
+    private removeSidecarFiles(dbPath: string): void {
+        for (const suffix of ['-wal', '-shm']) {
+            const sidecar = `${dbPath}${suffix}`;
+            if (fs.existsSync(sidecar)) {
+                fs.rmSync(sidecar, { force: true });
+            }
         }
     }
 
@@ -72,27 +89,32 @@ export class BackupService {
         if (dbPath === ':memory:') {
             throw new Error('Cannot backup an in-memory database');
         }
+        if (!this.db.open) {
+            throw new AppError('RESTORE_RESTART_REQUIRED', 503);
+        }
 
         const backupDir = this.getBackupDir();
         const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
         const backupFileName = `dms-backup-${timestamp}.sqlite`;
         const backupPath = path.join(backupDir, backupFileName);
+        const tempPath = path.join(backupDir, `.${backupFileName}.${crypto.randomUUID()}.tmp`);
 
-        // SQLite 'VACUUM INTO' is the safest way to backup while the DB is open
         try {
-            this.db.prepare(`VACUUM INTO ?`).run(backupPath);
+            await this.db.backup(tempPath);
+            this.assertIntegrity(tempPath);
+            fs.renameSync(tempPath, backupPath);
             return backupFileName;
-        } catch (error: any) {
-            // Fallback to file copy if VACUUM INTO fails (e.g. older sqlite version, though better-sqlite3 is usually new)
-            fs.copyFileSync(dbPath, backupPath);
-            return backupFileName;
+        } catch (error) {
+            fs.rmSync(tempPath, { force: true });
+            fs.rmSync(backupPath, { force: true });
+            throw error;
         }
     }
 
     listBackups(): BackupInfo[] {
         const backupDir = this.getBackupDir();
         const files = fs.readdirSync(backupDir);
-        
+
         return files
             .filter(f => f.endsWith('.sqlite') || f.endsWith('.db'))
             .map(f => {
@@ -119,6 +141,10 @@ export class BackupService {
             throw new Error('Cannot restore to an in-memory database');
         }
 
+        if (!this.db.open) {
+            throw new AppError('RESTORE_RESTART_REQUIRED', 503);
+        }
+
         this.assertIntegrity(backupPath);
 
         const openSession = this.db.prepare(`
@@ -129,35 +155,64 @@ export class BackupService {
         `).get();
 
         if (openSession) {
-            throw new Error('Cannot restore backup while POS sessions are open');
+            throw new AppError('POS_SESSIONS_OPEN', 409, { message: 'Cannot restore backup while POS sessions are open' });
         }
 
-        // Close the database connection before replacing the file
-        resetDatabaseInstance();
+        enterRestoreLock();
+        let connectionClosed = false;
+        const safetyBackupPath = path.join(
+            path.dirname(dbPath),
+            `.restore-safety-${process.pid}-${crypto.randomUUID()}.sqlite`
+        );
+        const stagedRestorePath = `${dbPath}.restore-${crypto.randomUUID()}.tmp`;
 
         try {
-            // Create a temporary copy of the current DB just in case
-            const tempPath = `${dbPath}.tmp`;
-            if (fs.existsSync(dbPath)) {
-                fs.copyFileSync(dbPath, tempPath);
+            await waitForRestoreDrain();
+
+            // Capture a consistent safety snapshot (including WAL committed frames) before closing SQLite.
+            await this.db.backup(safetyBackupPath);
+            this.assertIntegrity(safetyBackupPath);
+
+            // Close SQLite connections before manipulating DB/WAL/SHM files.
+            resetDatabaseInstance();
+            if (this.db.open) {
+                this.db.close();
             }
+            connectionClosed = true;
+            // Keep restore lock active until process restart or rollback finishes.
+            enterRestoreLock();
+
+            // Clear old WAL/SHM after connection close so stale frames are never replayed over restored DB.
+            this.removeSidecarFiles(dbPath);
 
             try {
-                fs.copyFileSync(backupPath, dbPath);
+                fs.copyFileSync(backupPath, stagedRestorePath);
+                this.assertIntegrity(stagedRestorePath);
+                fs.rmSync(dbPath, { force: true });
+                fs.renameSync(stagedRestorePath, dbPath);
                 this.assertIntegrity(dbPath);
-                // Clean up temp copy
-                if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+                fs.rmSync(safetyBackupPath, { force: true });
+                markRestartRequired();
             } catch (err) {
-                // Restore the temp copy if it failed
-                if (fs.existsSync(tempPath)) {
-                    fs.copyFileSync(tempPath, dbPath);
-                    fs.unlinkSync(tempPath);
+                fs.rmSync(stagedRestorePath, { force: true });
+                this.removeSidecarFiles(dbPath);
+                if (fs.existsSync(safetyBackupPath)) {
+                    fs.copyFileSync(safetyBackupPath, dbPath);
+                    this.assertIntegrity(dbPath);
+                    fs.rmSync(safetyBackupPath, { force: true });
                 }
                 throw err;
             }
-        } finally {
-            // Re-open the database (or the process will just exit/restart)
-            // In a real production app, we might want to signal a restart
+        } catch (err) {
+            fs.rmSync(stagedRestorePath, { force: true });
+            fs.rmSync(safetyBackupPath, { force: true });
+            if (!connectionClosed) {
+                exitRestoreLock();
+            } else {
+                // Connection is closed; callers must not continue using the closed connection.
+                markRestartRequired();
+            }
+            throw err;
         }
     }
 
@@ -170,7 +225,6 @@ export class BackupService {
 
     updateBackupConfig(backupPath: string): void {
         const normalizedPath = path.resolve(backupPath);
-        // Ensure path exists
         if (!fs.existsSync(normalizedPath)) {
             fs.mkdirSync(normalizedPath, { recursive: true });
         }
@@ -191,7 +245,7 @@ export class BackupService {
         if (row) {
             try {
                 return JSON.parse(row.value);
-            } catch (e) {
+            } catch {
                 // ignore
             }
         }

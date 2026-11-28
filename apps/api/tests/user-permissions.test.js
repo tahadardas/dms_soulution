@@ -11,6 +11,7 @@ const { PermissionService } = require('../src/services/permissionService');
 const { AuthService } = require('../src/services/auth');
 const { InvoiceService } = require('../src/services/invoiceService');
 const userRoutes = require('../src/routes/user.routes').default;
+const { invoiceRoutes } = require('../src/routes/invoice.routes');
 const { registerErrorHandling } = require('../src/errors/errorContract');
 const { getJwtSecret } = require('../src/config/security');
 
@@ -98,6 +99,55 @@ test('customer search returns every matching Arabic name with distinguishing det
     assert.equal(matches.length, 3);
     assert.deepEqual(matches.map(row => row.phone).sort(), ['0991111111', '0992222222', '0993333333']);
     resetDB();
+});
+
+test('POS cashier can save an Arabic delivery customer and find their contact details', async () => {
+    resetDB();
+    const db = getDB();
+    const users = new UserService(db);
+    const { id } = users.createUser({ username: 'delivery-cashier', password: 'StrongPass123!', role_id: 'cashier', branch_id: 1 });
+    users.setUserPermissions(Number(id), ['POS.Sale']);
+    const { accessToken } = await AuthService.login('delivery-cashier', 'StrongPass123!');
+    const headers = { authorization: `Bearer ${accessToken}` };
+    const app = Fastify({ logger: false });
+    registerErrorHandling(app);
+    await app.register(invoiceRoutes);
+    try {
+        const contact = { name: 'ليان الدمشقي', phone: '٠٩٩١٢٣٤٥٦٧', address: 'دمشق، شارع بغداد' };
+        const searchUrl = `/customers?search=${encodeURIComponent('ليان')}`;
+        const initialSearch = await app.inject({ url: searchUrl, headers });
+        assert.equal(initialSearch.statusCode, 200, initialSearch.body);
+        assert.deepEqual(initialSearch.json().items, []);
+        assert.equal((await app.inject({ method: 'POST', url: '/pos/customers', payload: contact })).statusCode, 401);
+        assert.equal((await app.inject({ method: 'POST', url: '/customers', headers, payload: contact })).statusCode, 403);
+        assert.equal((await app.inject({ method: 'POST', url: '/pos/customers', headers, payload: { ...contact, opening_balance: 100 } })).statusCode, 422);
+
+        const created = await app.inject({ method: 'POST', url: '/pos/customers', headers, payload: contact });
+        assert.equal(created.statusCode, 201, created.body);
+        const saved = created.json();
+        const listed = (await app.inject({ url: searchUrl, headers })).json().items;
+        assert.equal(listed.length, 1);
+        assert.equal(listed[0].id, saved.id);
+        for (const [field, value] of Object.entries(contact)) assert.equal(listed[0][field], value);
+        assert.equal(listed[0].receivable_account_id, saved.receivable_account_id);
+        assert.equal((await app.inject({ method: 'POST', url: '/pos/customers', headers, payload: contact })).statusCode, 409);
+
+        const otherContact = { ...contact, phone: '0998765432', address: 'ريف دمشق' };
+        const homonym = await app.inject({ method: 'POST', url: '/pos/customers', headers, payload: otherContact });
+        assert.equal(homonym.statusCode, 201, homonym.body);
+        assert.notEqual(homonym.json().id, saved.id);
+
+        db.prepare('UPDATE customers SET is_active = 0 WHERE id = ?').run(homonym.json().id);
+        const active = await app.inject({ url: `${searchUrl}&activeOnly=true&pageSize=1`, headers });
+        assert.equal(active.statusCode, 200, active.body);
+        assert.deepEqual(active.json().items.map(customer => customer.id), [saved.id]);
+        const literal = await app.inject({ url: '/customers?search=%25_', headers });
+        assert.equal(literal.statusCode, 200, literal.body);
+        assert.deepEqual(literal.json().items, []);
+    } finally {
+        await app.close();
+        resetDB();
+    }
 });
 
 test('users API saves profile and permissions in one request and returns stable security errors', async () => {

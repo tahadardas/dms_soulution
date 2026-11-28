@@ -22,6 +22,7 @@ export const RECEIPT_80_PRESET = `<section dir="rtl" style="box-sizing:border-bo
 <div style="border-top:0.25mm dashed #000;margin:1.5mm 0 1mm;"></div>
 {{receipt_totals_block}}
 {{receipt_payment_block}}
+{{receipt_order_notes_block}}
 <div style="border-top:0.45mm solid #000;margin:1.7mm 0 1.2mm;"></div>
 {{receipt_footer_block}}
 </section>`;
@@ -36,6 +37,7 @@ export const RECEIPT_58_PRESET = `<section dir="rtl" style="box-sizing:border-bo
 <div style="border-top:0.25mm dashed #000;margin:1.1mm 0 0.8mm;"></div>
 {{receipt_totals_block}}
 {{receipt_payment_block}}
+{{receipt_order_notes_block}}
 <div style="border-top:0.4mm solid #000;margin:1.3mm 0 1mm;"></div>
 {{receipt_footer_block}}
 </section>`;
@@ -117,7 +119,8 @@ export const PLACEHOLDER_GROUPS: readonly PlaceholderGroup[] = [
         field('receipt_items_table', 'جدول أصناف قديم', ['RECEIPT']), field('receipt_items', 'أصناف نصية', ['RECEIPT']),
         field('kitchen_items_compact', 'أصناف المطبخ المنسقة', ['KOT']), field('kitchen_items', 'أصناف المطبخ النصية', ['KOT']),
         field('shared_sections_block', 'الأقسام المشتركة', ['KOT']), field('kot_order_notes_block', 'ملاحظات الطلب', ['KOT']),
-        field('notes', 'ملاحظات نصية', ['KOT']), field('items', 'الأصناف (توافق قديم)', ['RECEIPT', 'KOT'])
+        field('receipt_order_notes_block', 'ملاحظات الطلب بالكامل', ['RECEIPT']),
+        field('notes', 'ملاحظات نصية', ['RECEIPT', 'KOT']), field('items', 'الأصناف (توافق قديم)', ['RECEIPT', 'KOT'])
     ] },
     { id: 'payments', label: 'المدفوعات', fields: [
         field('receipt_totals_block', 'الإجماليات المنسقة', ['RECEIPT']), field('subtotal', 'المجموع الفرعي', ['RECEIPT']),
@@ -169,6 +172,7 @@ export const buildRealisticSamplePayload = (type: TemplateType, options: { empty
         subtotal: '4,825,000', discount: '125,000', service_charge: empty ? '0' : '50,000', tax: empty ? '0' : '75,000', tips: '25,000',
         total: '4,850,000', currency_code: 'ل.س', payment_status: 'مدفوع', payment_method: 'نقدي', kitchen_section: 'قسم الشاورما',
         notes: 'التسليم سريعاً — Order priority HIGH',
+        receipt_order_notes_block: '<div style="border-top:0.25mm dashed #000;margin-top:1.2mm;padding-top:0.8mm;"><strong>ملاحظات الطلب:</strong><div style="white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext;">بدون بصل للطلب بالكامل — Order priority HIGH</div></div>',
         kitchen_section_block: '<div style="text-align:center;font-size:12pt;font-weight:900;">قسم الشاورما</div>',
         shared_sections_block: '<div style="border:0.3mm dashed #000;padding:1mm;margin-top:1mm;font-weight:800;">مشترك مع: قسم البروستد</div>',
         kot_header_block: '<div style="text-align:center;font-size:15pt;font-weight:900;">تذكرة المطبخ</div><div style="text-align:center;font-weight:700;">مطعم الياسمين الدمشقي — فرع دمشق الرئيسي</div>',

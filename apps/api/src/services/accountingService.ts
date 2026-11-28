@@ -1,9 +1,48 @@
-import Database, { Database as DatabaseType } from 'better-sqlite3';
-import { z } from 'zod';
-import { JournalEntry, JournalLine, JournalEntrySchema } from '@dms/shared';
+import { Database as DatabaseType } from 'better-sqlite3';
+import {
+    JournalEntry,
+    JournalLine,
+    addMoney,
+    compareMoney,
+    multiplyMoney,
+    quantize,
+    resolveCurrencyPolicy
+} from '@dms/shared';
 import crypto from 'crypto';
 import { InsightService } from './insightService';
 import { CurrencyService } from './currencyService';
+import { normalizePagination, paginationMeta } from '../utils/pagination';
+import { AppError } from '../errors/errorContract';
+
+const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+function buildEntryDateCondition(column: string, rawDate: string, bound: 'start' | 'end', params: any[]): string {
+    const trimmed = String(rawDate).trim();
+    if (DATE_ONLY_REGEX.test(trimmed)) {
+        params.push(trimmed);
+        return bound === 'start' ? `substr(${column}, 1, 10) >= ?` : `substr(${column}, 1, 10) <= ?`;
+    }
+    params.push(trimmed);
+    return bound === 'start' ? `datetime(${column}) >= datetime(?)` : `datetime(${column}) <= datetime(?)`;
+}
+
+const BASE_DEBIT_EXPR = `
+    CASE
+        WHEN COALESCE(jl.base_debit, 0) != 0 OR COALESCE(jl.base_credit, 0) != 0 THEN COALESCE(jl.base_debit, 0)
+        WHEN COALESCE(NULLIF(je.currency_code, ''), 'SYP') = COALESCE(NULLIF(je.base_currency_code, ''), 'SYP')
+             AND COALESCE(je.exchange_rate, 1) = 1 THEN COALESCE(jl.debit, 0)
+        ELSE COALESCE(jl.base_debit, 0)
+    END
+`;
+
+const BASE_CREDIT_EXPR = `
+    CASE
+        WHEN COALESCE(jl.base_debit, 0) != 0 OR COALESCE(jl.base_credit, 0) != 0 THEN COALESCE(jl.base_credit, 0)
+        WHEN COALESCE(NULLIF(je.currency_code, ''), 'SYP') = COALESCE(NULLIF(je.base_currency_code, ''), 'SYP')
+             AND COALESCE(je.exchange_rate, 1) = 1 THEN COALESCE(jl.credit, 0)
+        ELSE COALESCE(jl.base_credit, 0)
+    END
+`;
 
 export class AccountingService {
     private db: DatabaseType;
@@ -37,7 +76,6 @@ export class AccountingService {
             if (!parent) {
                 throw new Error('الحساب الأب المحدد غير موجود.');
             }
-            // Sub-account automatically inherits the parent account type
             account.type = parent.type;
         }
 
@@ -58,40 +96,56 @@ export class AccountingService {
         });
 
         const accountId = info.lastInsertRowid as number;
-
-        // Trigger Classification Suggestion
         this.insightService.suggestAccountClassification(account.name, accountId);
 
         return { ...account, id: accountId };
     }
 
-    listAccounts(search?: string, branchId?: number | null) {
+    listAccounts(search?: string, branchId?: number | null, options: { balanceBranchId?: number | null } = {}) {
         const clauses: string[] = [];
         const params: any[] = [];
+        const balanceBranchId = options.balanceBranchId !== undefined
+            ? options.balanceBranchId
+            : (typeof branchId === 'number' ? branchId : undefined);
+
+        const balanceParams: any[] = [];
+        const balanceBranchClause = balanceBranchId !== undefined && balanceBranchId !== null
+            ? 'AND je.branch_id = ?'
+            : '';
+        if (balanceBranchId !== undefined && balanceBranchId !== null) {
+            balanceParams.push(balanceBranchId);
+        }
+
         const query = (search || '').trim();
         if (query.length >= 2) {
             clauses.push('(a.code LIKE ? OR a.name LIKE ?)');
             params.push(`%${query}%`, `%${query}%`);
         }
         if (branchId !== undefined) {
-            clauses.push('a.branch_id IS ?');
-            params.push(branchId === null ? null : branchId);
+            if (branchId === null) {
+                clauses.push('a.branch_id IS NULL');
+            } else {
+                clauses.push('(a.branch_id IS NULL OR a.branch_id = ?)');
+                params.push(branchId);
+            }
         }
         const whereClause = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
         return this.db.prepare(`
-            SELECT 
+            SELECT
                 a.*,
                 (SELECT COUNT(*) FROM accounts c WHERE c.parent_id = a.id) AS children_count,
                 (
-                    SELECT COALESCE(SUM(jl.debit - jl.credit), 0)
+                    SELECT COALESCE(SUM(${BASE_DEBIT_EXPR} - ${BASE_CREDIT_EXPR}), 0)
                     FROM journal_lines jl
                     JOIN journal_entries je ON jl.entry_id = je.id
-                    WHERE jl.account_id = a.id AND je.posted = 1
+                    WHERE jl.account_id = a.id
+                      AND je.posted = 1
+                      ${balanceBranchClause}
                 ) AS current_balance
             FROM accounts a
             ${whereClause}
             ORDER BY a.code
-        `).all(...params);
+        `).all(...balanceParams, ...params);
     }
 
     updateAccount(id: number, updates: { code?: string; name?: string; type?: string; parent_id?: number | null; is_active?: number | boolean }) {
@@ -140,7 +194,7 @@ export class AccountingService {
             is_active: typeof next.is_active === 'boolean' ? (next.is_active ? 1 : 0) : (next.is_active ?? 1)
         });
         return this.db.prepare(`
-            SELECT 
+            SELECT
                 a.*,
                 (SELECT COUNT(*) FROM accounts c WHERE c.parent_id = a.id) AS children_count
             FROM accounts a
@@ -188,7 +242,7 @@ export class AccountingService {
         if (linkedSupplier) {
             throw new Error('Account is linked to a supplier and cannot be deleted.');
         }
-        const info = this.db.prepare('DELETE FROM accounts WHERE id = ?').run(id);
+        this.db.prepare('DELETE FROM accounts WHERE id = ?').run(id);
         return { success: true };
     }
 
@@ -280,44 +334,175 @@ export class AccountingService {
         }).filter((entry: any) => entry.source_type === 'OPENING_BALANCE');
     }
 
+    // --- Shared Journal Entry Validation ---
+
+    private validateJournalLinesAndTotals(
+        lines: Array<{
+            account_id: number;
+            debit?: number;
+            credit?: number;
+            base_debit?: number;
+            base_credit?: number;
+        }>,
+        options: {
+            allowUnbalanced?: boolean;
+            unbalancedReason?: string | null;
+            isPosting?: boolean;
+            currencyCode: string;
+            baseCurrencyCode: string;
+            exchangeRate: number;
+            sourceType?: string;
+        }
+    ) {
+        if (!Array.isArray(lines) || lines.length === 0) {
+            throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'At least two lines are required' });
+        }
+
+        const currencyPolicy = resolveCurrencyPolicy(options.currencyCode);
+        const basePolicy = resolveCurrencyPolicy(options.baseCurrencyCode);
+
+        const accountIds = Array.from(new Set(lines.map(l => Number(l.account_id))));
+        const validIds = accountIds.filter(id => Number.isInteger(id) && id > 0);
+        if (validIds.length !== accountIds.length) {
+            throw new Error('Account not found for invalid account_id');
+        }
+        const placeholders = validIds.map(() => '?').join(', ');
+        const accountRows = this.db.prepare(`
+            SELECT a.id, a.code, a.is_active, a.system_role,
+                   EXISTS(SELECT 1 FROM accounts c WHERE c.parent_id = a.id) AS has_children
+            FROM accounts a
+            WHERE a.id IN (${placeholders})
+        `).all(...validIds) as Array<{
+            id: number;
+            code: string;
+            is_active: number;
+            system_role: string | null;
+            has_children: number;
+        }>;
+        const accountsById = new Map(accountRows.map(row => [Number(row.id), row]));
+
+        let totalDebit = quantize(0, currencyPolicy);
+        let totalCredit = quantize(0, currencyPolicy);
+        let totalBaseDebit = quantize(0, basePolicy);
+        let totalBaseCredit = quantize(0, basePolicy);
+        let financialLineCount = 0;
+
+        for (const line of lines) {
+            const account = accountsById.get(Number(line.account_id));
+            if (!account) {
+                throw new Error(`Account not found for ID ${line.account_id}`);
+            }
+            if (Number(account.is_active) !== 1 && options.sourceType !== 'REVERSAL') {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: `Account ${account.code} is inactive` });
+            }
+            if (Number(account.has_children) === 1 && !account.system_role && options.sourceType !== 'REVERSAL') {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: `Account ${account.code} is a summary account` });
+            }
+
+            const rawDebit = line.debit ?? 0;
+            const rawCredit = line.credit ?? 0;
+            if (typeof rawDebit !== 'number' || typeof rawCredit !== 'number' || !Number.isFinite(rawDebit) || !Number.isFinite(rawCredit)) {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'Debit and credit must be finite numbers' });
+            }
+            if (rawDebit < 0 || rawCredit < 0) {
+                throw new Error('Journal lines cannot contain negative amounts');
+            }
+            if (rawDebit > 0 && rawCredit > 0) {
+                throw new Error('A journal line cannot contain both debit and credit amounts');
+            }
+
+            const qDebit = quantize(rawDebit, currencyPolicy);
+            const qCredit = quantize(rawCredit, currencyPolicy);
+            const qBaseDebit = line.base_debit !== undefined
+                ? quantize(line.base_debit, basePolicy)
+                : multiplyMoney(qDebit, options.exchangeRate, basePolicy);
+            const qBaseCredit = line.base_credit !== undefined
+                ? quantize(line.base_credit, basePolicy)
+                : multiplyMoney(qCredit, options.exchangeRate, basePolicy);
+
+            if (Number(qDebit) > 0 || Number(qCredit) > 0) {
+                financialLineCount += 1;
+            }
+
+            totalDebit = addMoney(totalDebit, qDebit, currencyPolicy);
+            totalCredit = addMoney(totalCredit, qCredit, currencyPolicy);
+            totalBaseDebit = addMoney(totalBaseDebit, qBaseDebit, basePolicy);
+            totalBaseCredit = addMoney(totalBaseCredit, qBaseCredit, basePolicy);
+        }
+
+        const isBalanced = compareMoney(totalDebit, totalCredit) === 0;
+        const isBaseBalanced = compareMoney(totalBaseDebit, totalBaseCredit) === 0;
+        const hasPositiveTotals = compareMoney(totalDebit, '0') > 0 && compareMoney(totalCredit, '0') > 0;
+        const hasPositiveBaseTotals = compareMoney(totalBaseDebit, '0') > 0 && compareMoney(totalBaseCredit, '0') > 0;
+
+        if (options.isPosting) {
+            if (!hasPositiveTotals) {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'Zero-value journal entries cannot be posted' });
+            }
+            if (financialLineCount < 2) {
+                throw new Error('At least two lines are required');
+            }
+            if (!isBalanced) {
+                throw new Error('Entry is not balanced');
+            }
+            if (!isBaseBalanced) {
+                throw new Error('Entry base amounts are not balanced');
+            }
+            if (!hasPositiveBaseTotals) {
+                throw new Error('Entry base amounts must be populated before posting');
+            }
+        } else {
+            if (!options.allowUnbalanced && !isBalanced) {
+                throw new Error(`Unbalanced Entry: Debit ${totalDebit} != Credit ${totalCredit}`);
+            }
+            if (!options.allowUnbalanced && !isBaseBalanced) {
+                throw new Error(`Unbalanced base amounts: Debit ${totalBaseDebit} != Credit ${totalBaseCredit}`);
+            }
+            if (options.allowUnbalanced && (!isBalanced || !isBaseBalanced) && !String(options.unbalancedReason || '').trim()) {
+                throw new Error('A reason is required for an unbalanced draft journal entry');
+            }
+        }
+
+        return {
+            totalDebit: Number(totalDebit),
+            totalCredit: Number(totalCredit),
+            totalBaseDebit: Number(totalBaseDebit),
+            totalBaseCredit: Number(totalBaseCredit),
+            isBalanced: isBalanced && isBaseBalanced
+        };
+    }
+
     // --- Journal Entry Management ---
 
     createJournalEntry(
-        entry: Omit<JournalEntry, 'id' | 'posted'> & { branch_id?: number | null; reversed_of?: string | null },
+        entry: Omit<JournalEntry, 'id' | 'posted'> & {
+            branch_id?: number | null;
+            reversed_of?: string | null;
+            base_currency_code?: string;
+            lines: Array<JournalLine & { base_debit?: number; base_credit?: number; foreign_debit?: number; foreign_credit?: number }>;
+        },
         options: { allowUnbalanced?: boolean; unbalancedReason?: string | null; createdBy?: number | null } = {}
     ): JournalEntry {
-        const totalDebit = entry.lines.reduce((sum, line) => sum + line.debit, 0);
-        const totalCredit = entry.lines.reduce((sum, line) => sum + line.credit, 0);
-        const isBalanced = Math.abs(totalDebit - totalCredit) <= 0.001;
-
-        for (const line of entry.lines) {
-            if ((line.debit || 0) < 0 || (line.credit || 0) < 0) {
-                throw new Error('Journal lines cannot contain negative amounts');
-            }
-            if ((line.debit || 0) > 0 && (line.credit || 0) > 0) {
-                throw new Error('A journal line cannot contain both debit and credit amounts');
-            }
+        const currency = this.currencyService.resolve((entry as any).currency_code, (entry as any).exchange_rate);
+        const baseCurrencyCode = (entry as any).base_currency_code || currency.baseCurrencyCode;
+        const exchangeRate = Number((entry as any).exchange_rate ?? currency.exchangeRate);
+        if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) {
+            throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'Exchange rate must be greater than zero' });
         }
 
-        if (!options.allowUnbalanced && !isBalanced) {
-            throw new Error(`Unbalanced Entry: Debit ${totalDebit} != Credit ${totalCredit}`);
-        }
-        if (options.allowUnbalanced && !isBalanced && !String(options.unbalancedReason || '').trim()) {
-            throw new Error('A reason is required for an unbalanced draft journal entry');
-        }
+        const validation = this.validateJournalLinesAndTotals(entry.lines, {
+            allowUnbalanced: options.allowUnbalanced,
+            unbalancedReason: options.unbalancedReason,
+            isPosting: false,
+            currencyCode: currency.currencyCode,
+            baseCurrencyCode,
+            exchangeRate,
+            sourceType: entry.source_type
+        });
 
         this.assertSourceCanBeUsed(entry.source_type, entry.source_id ?? null);
 
         const id = crypto.randomUUID();
-        const currency = this.currencyService.resolve((entry as any).currency_code, (entry as any).exchange_rate);
-        const baseDebit = totalDebit * currency.exchangeRate;
-        const baseCredit = totalCredit * currency.exchangeRate;
-        // Unbalanced drafts are permitted only through the audited workflow
-        // above. Base-currency balance is enforced before posting.
-        if (!options.allowUnbalanced && Math.abs(baseDebit - baseCredit) > 0.001) {
-            throw new Error(`Unbalanced base amounts: Debit ${baseDebit} != Credit ${baseCredit}`);
-        }
-
         const insertEntry = this.db.prepare(`
             INSERT INTO journal_entries (
                 id, date, description, posted, source_type, source_id,
@@ -343,34 +528,54 @@ export class AccountingService {
                 entry.source_id,
                 (entry as any).reversed_of || null,
                 entry.branch_id ?? null,
-                isBalanced ? null : options.unbalancedReason ?? null,
+                validation.isBalanced ? null : options.unbalancedReason ?? null,
                 options.createdBy ?? null,
                 currency.currencyCode,
-                currency.baseCurrencyCode,
-                currency.exchangeRate
+                baseCurrencyCode,
+                exchangeRate
             );
             for (const line of entry.lines) {
+                const debit = Number(line.debit || 0);
+                const credit = Number(line.credit || 0);
+                const foreignDebit = line.foreign_debit !== undefined ? Number(line.foreign_debit) : debit;
+                const foreignCredit = line.foreign_credit !== undefined ? Number(line.foreign_credit) : credit;
+                const baseDebit = line.base_debit !== undefined ? Number(line.base_debit) : debit * exchangeRate;
+                const baseCredit = line.base_credit !== undefined ? Number(line.base_credit) : credit * exchangeRate;
                 insertLine.run(
-                    id, line.account_id, line.debit, line.credit, line.description || '',
-                    currency.currencyCode, currency.exchangeRate,
-                    line.debit, line.credit,
-                    line.debit * currency.exchangeRate,
-                    line.credit * currency.exchangeRate
+                    id, line.account_id, debit, credit, line.description || '',
+                    currency.currencyCode, exchangeRate,
+                    foreignDebit, foreignCredit,
+                    baseDebit, baseCredit
                 );
             }
         });
 
         transaction();
 
-        return { ...entry, id, posted: false, currency_code: currency.currencyCode, base_currency_code: currency.baseCurrencyCode, exchange_rate: currency.exchangeRate } as JournalEntry;
+        return {
+            ...entry,
+            id,
+            posted: false,
+            currency_code: currency.currencyCode,
+            base_currency_code: baseCurrencyCode,
+            exchange_rate: exchangeRate
+        } as JournalEntry;
     }
 
     postEntry(id: string, userId?: number): void {
         const entry = this.db.prepare(`
-            SELECT id, posted, source_type, source_id
+            SELECT id, posted, source_type, source_id, currency_code, base_currency_code, exchange_rate
             FROM journal_entries
             WHERE id = ?
-        `).get(id) as { id: string; posted: number; source_type: string; source_id: string | null } | undefined;
+        `).get(id) as {
+            id: string;
+            posted: number;
+            source_type: string;
+            source_id: string | null;
+            currency_code: string;
+            base_currency_code: string;
+            exchange_rate: number;
+        } | undefined;
         if (!entry) {
             throw new Error('Entry not found');
         }
@@ -378,20 +583,26 @@ export class AccountingService {
             throw new Error('Entry is already posted');
         }
 
-        const totals = this.db.prepare(`
-            SELECT SUM(debit) as total_debit, SUM(credit) as total_credit,
-                   SUM(base_debit) as total_base_debit, SUM(base_credit) as total_base_credit
-            FROM journal_lines WHERE entry_id = ?
-        `).get(id) as { total_debit: number; total_credit: number; total_base_debit: number; total_base_credit: number };
-        if (Math.abs((totals.total_debit || 0) - (totals.total_credit || 0)) > 0.001) {
-            throw new Error('Entry is not balanced');
-        }
-        if (Math.abs((totals.total_base_debit || 0) - (totals.total_base_credit || 0)) > 0.001) {
-            throw new Error('Entry base amounts are not balanced');
-        }
-        if ((totals.total_debit || 0) > 0 && (totals.total_base_debit || 0) <= 0) {
-            throw new Error('Entry base amounts must be populated before posting');
-        }
+        const lines = this.db.prepare(`
+            SELECT account_id, debit, credit, base_debit, base_credit
+            FROM journal_lines
+            WHERE entry_id = ?
+        `).all(id) as Array<{
+            account_id: number;
+            debit: number;
+            credit: number;
+            base_debit: number;
+            base_credit: number;
+        }>;
+
+        this.validateJournalLinesAndTotals(lines, {
+            isPosting: true,
+            currencyCode: entry.currency_code || 'SYP',
+            baseCurrencyCode: entry.base_currency_code || entry.currency_code || 'SYP',
+            exchangeRate: Number(entry.exchange_rate || 1),
+            sourceType: entry.source_type
+        });
+
         this.assertSourceCanBeUsed(entry.source_type, entry.source_id, id);
 
         const stmt = this.db.prepare(`
@@ -400,6 +611,9 @@ export class AccountingService {
             WHERE id = ? AND posted = 0
         `);
         const info = stmt.run(userId ?? null, id);
+        if (info.changes !== 1) {
+            throw new Error('Entry is already posted');
+        }
     }
 
     private assertSourceCanBeUsed(sourceType: string, sourceId?: string | null, currentEntryId?: string): void {
@@ -420,7 +634,7 @@ export class AccountingService {
         }
     }
 
-    listJournalEntries(filters: { status?: 'draft' | 'posted'; startDate?: string; endDate?: string; search?: string; branchId?: number } = {}) {
+    private buildJournalEntryWhere(filters: { status?: 'draft' | 'posted'; startDate?: string; endDate?: string; search?: string; branchId?: number } = {}) {
         const clauses: string[] = [];
         const params: any[] = [];
 
@@ -431,12 +645,10 @@ export class AccountingService {
             clauses.push('je.posted = 0');
         }
         if (filters.startDate) {
-            clauses.push('je.date >= ?');
-            params.push(filters.startDate);
+            clauses.push(buildEntryDateCondition('je.date', filters.startDate, 'start', params));
         }
         if (filters.endDate) {
-            clauses.push('je.date <= ?');
-            params.push(filters.endDate);
+            clauses.push(buildEntryDateCondition('je.date', filters.endDate, 'end', params));
         }
         if (filters.search && filters.search.trim().length >= 2) {
             clauses.push('(je.id LIKE ? OR je.description LIKE ? OR je.source_type LIKE ? OR je.source_id LIKE ?)');
@@ -448,15 +660,72 @@ export class AccountingService {
             params.push(filters.branchId);
         }
 
-        const whereClause = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+        return { sql: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', params };
+    }
+
+    listJournalEntries(filters: { status?: 'draft' | 'posted'; startDate?: string; endDate?: string; search?: string; branchId?: number } = {}) {
+        const where = this.buildJournalEntryWhere(filters);
         return this.db.prepare(`
             SELECT je.*, SUM(jl.debit) as total_debit, SUM(jl.credit) as total_credit
             FROM journal_entries je
             LEFT JOIN journal_lines jl ON je.id = jl.entry_id
-            ${whereClause}
+            ${where.sql}
             GROUP BY je.id
             ORDER BY je.date DESC, je.created_at DESC
-        `).all(...params);
+        `).all(...where.params);
+    }
+
+    listJournalEntriesPage(filters: {
+        status?: 'draft' | 'posted';
+        startDate?: string;
+        endDate?: string;
+        search?: string;
+        branchId?: number;
+        page?: number;
+        pageSize?: number;
+    } = {}) {
+        const pagination = normalizePagination(filters, { defaultPageSize: 25, maxPageSize: 200 });
+        const where = this.buildJournalEntryWhere(filters);
+        const items = this.db.prepare(`
+            SELECT je.*, SUM(jl.debit) as total_debit, SUM(jl.credit) as total_credit
+            FROM journal_entries je
+            LEFT JOIN journal_lines jl ON je.id = jl.entry_id
+            ${where.sql}
+            GROUP BY je.id
+            ORDER BY je.date DESC, je.created_at DESC
+            LIMIT ? OFFSET ?
+        `).all(...where.params, pagination.pageSize, pagination.offset);
+        const count = this.db.prepare(`
+            SELECT COUNT(*) AS count
+            FROM journal_entries je
+            ${where.sql}
+        `).get(...where.params) as { count: number };
+        const summary = this.db.prepare(`
+            SELECT
+                SUM(CASE WHEN je.posted = 0 THEN 1 ELSE 0 END) AS drafts,
+                SUM(CASE WHEN je.posted = 1 THEN 1 ELSE 0 END) AS posted,
+                SUM(CASE WHEN ABS(COALESCE(t.total_debit, 0) - COALESCE(t.total_credit, 0)) > 0.001 THEN 1 ELSE 0 END) AS unbalanced,
+                COALESCE(SUM(t.total_debit), 0) AS total_debit,
+                COALESCE(SUM(t.total_credit), 0) AS total_credit
+            FROM journal_entries je
+            LEFT JOIN (
+                SELECT entry_id, SUM(debit) AS total_debit, SUM(credit) AS total_credit
+                FROM journal_lines
+                GROUP BY entry_id
+            ) t ON t.entry_id = je.id
+            ${where.sql}
+        `).get(...where.params) as any;
+        return {
+            items,
+            summary: {
+                drafts: Number(summary?.drafts || 0),
+                posted: Number(summary?.posted || 0),
+                unbalanced: Number(summary?.unbalanced || 0),
+                totalDebit: Number(summary?.total_debit || 0),
+                totalCredit: Number(summary?.total_credit || 0)
+            },
+            pagination: paginationMeta(Number(count?.count || 0), pagination)
+        };
     }
 
     getJournalEntry(id: string) {
@@ -470,14 +739,18 @@ export class AccountingService {
             ORDER BY jl.id
         `).all(id);
         const totals = this.db.prepare(`
-            SELECT SUM(debit) as total_debit, SUM(credit) as total_credit
+            SELECT SUM(debit) as total_debit, SUM(credit) as total_credit,
+                   SUM(base_debit) as total_base_debit, SUM(base_credit) as total_base_credit
             FROM journal_lines WHERE entry_id = ?
-        `).get(id) as { total_debit: number; total_credit: number };
+        `).get(id) as { total_debit: number; total_credit: number; total_base_debit: number; total_base_credit: number };
         return {
             ...entry,
+            posted: Boolean(entry.posted),
             lines,
             total_debit: totals.total_debit || 0,
             total_credit: totals.total_credit || 0,
+            total_base_debit: totals.total_base_debit || 0,
+            total_base_credit: totals.total_base_credit || 0,
             source_document: this.getJournalSourceDocument(entry.source_type, entry.source_id)
         };
     }
@@ -625,23 +898,40 @@ export class AccountingService {
         return null;
     }
 
-    updateJournalEntry(id: string, data: { date: string; description: string; lines: JournalLine[]; unbalancedReason?: string | null }) {
-        const entry = this.db.prepare('SELECT posted FROM journal_entries WHERE id = ?').get(id) as { posted: number } | undefined;
+    updateJournalEntry(id: string, data: { date: string; description: string; lines: JournalLine[]; unbalancedReason?: string | null; allowUnbalanced?: boolean }) {
+        const entry = this.db.prepare(`
+            SELECT posted, source_type, currency_code, base_currency_code, exchange_rate
+            FROM journal_entries
+            WHERE id = ?
+        `).get(id) as {
+            posted: number;
+            source_type: string;
+            currency_code: string;
+            base_currency_code: string;
+            exchange_rate: number;
+        } | undefined;
         if (!entry) throw new Error('Entry not found');
         if (entry.posted) throw new Error('Posted journal entries cannot be edited');
-        const totalDebit = data.lines.reduce((sum, line) => sum + (line.debit || 0), 0);
-        const totalCredit = data.lines.reduce((sum, line) => sum + (line.credit || 0), 0);
-        const isBalanced = Math.abs(totalDebit - totalCredit) <= 0.001;
-        if (!isBalanced && !String(data.unbalancedReason || '').trim()) {
-            throw new Error('A reason is required for an unbalanced draft journal entry');
-        }
+
+        const currencyCode = entry.currency_code || 'SYP';
+        const baseCurrencyCode = entry.base_currency_code || currencyCode;
+        const exchangeRate = Number(entry.exchange_rate || 1);
+        const allowUnbalanced = data.allowUnbalanced ?? Boolean(data.unbalancedReason && String(data.unbalancedReason).trim());
+
+        const validation = this.validateJournalLinesAndTotals(data.lines, {
+            allowUnbalanced,
+            unbalancedReason: data.unbalancedReason,
+            isPosting: false,
+            currencyCode,
+            baseCurrencyCode,
+            exchangeRate,
+            sourceType: entry.source_type
+        });
 
         const transaction = this.db.transaction(() => {
             this.db.prepare('UPDATE journal_entries SET date = ?, description = ?, unbalanced_reason = ?, updated_at = datetime(\'now\') WHERE id = ?')
-                .run(data.date, data.description, isBalanced ? null : data.unbalancedReason ?? null, id);
+                .run(data.date, data.description, validation.isBalanced ? null : data.unbalancedReason ?? null, id);
             this.db.prepare('DELETE FROM journal_lines WHERE entry_id = ?').run(id);
-            const currencyRow = this.db.prepare('SELECT currency_code, exchange_rate FROM journal_entries WHERE id = ?').get(id) as { currency_code: string; exchange_rate: number };
-            const currency = this.currencyService.resolve(currencyRow?.currency_code, currencyRow?.exchange_rate);
             const insertLine = this.db.prepare(`
                 INSERT INTO journal_lines (
                     entry_id, account_id, debit, credit, description,
@@ -649,12 +939,14 @@ export class AccountingService {
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `);
             for (const line of data.lines) {
+                const debit = Number(line.debit || 0);
+                const credit = Number(line.credit || 0);
                 insertLine.run(
-                    id, line.account_id, line.debit, line.credit, line.description || '',
-                    currency.currencyCode, currency.exchangeRate,
-                    line.debit, line.credit,
-                    line.debit * currency.exchangeRate,
-                    line.credit * currency.exchangeRate
+                    id, line.account_id, debit, credit, line.description || '',
+                    currencyCode, exchangeRate,
+                    debit, credit,
+                    debit * exchangeRate,
+                    credit * exchangeRate
                 );
             }
         });
@@ -669,75 +961,125 @@ export class AccountingService {
         description?: string;
         date?: string;
     } = {}) {
-        const entry = this.getJournalEntry(id) as any;
-        if (!entry) throw new Error('Entry not found');
-        if (!entry.posted) throw new Error('Only posted entries can be reversed');
+        return this.db.transaction(() => {
+            const entry = this.getJournalEntry(id) as any;
+            if (!entry) throw new Error('Entry not found');
+            if (!entry.posted) throw new Error('Only posted entries can be reversed');
 
-        const reverseLines = (entry.lines || []).map((line: any) => ({
-            account_id: line.account_id,
-            debit: line.credit || 0,
-            credit: line.debit || 0,
-            description: `Reversal of ${id}`
-        }));
+            const requestedSourceType = options.sourceType || 'REVERSAL';
+            const requestedSourceId = options.sourceId || id;
 
-        const reversal = this.createJournalEntry({
-            date: options.date || new Date().toISOString(),
-            description: options.description || `Reversal of ${entry.description}`,
-            source_type: options.sourceType || 'REVERSAL',
-            source_id: options.sourceId || id,
-            branch_id: entry.branch_id ?? null,
-            lines: reverseLines,
-            reversed_of: id
-        } as any);
+            const existingReversal = this.db.prepare(`
+                SELECT id, source_type, source_id
+                FROM journal_entries
+                WHERE reversed_of = ? AND posted = 1
+                LIMIT 1
+            `).get(id) as { id: string; source_type: string; source_id: string | null } | undefined;
 
-        this.postEntry(reversal.id!, userId);
-        return reversal;
+            if (existingReversal) {
+                if (existingReversal.source_type === requestedSourceType && (existingReversal.source_id || null) === (requestedSourceId || null)) {
+                    return this.getJournalEntry(existingReversal.id);
+                }
+                throw new AppError('DUPLICATE_RECORD', 409, { reason: 'Entry has already been reversed' });
+            }
+
+            const reverseLines = (entry.lines || []).map((line: any) => {
+                const debit = Number(line.credit || 0);
+                const credit = Number(line.debit || 0);
+                const foreignDebit = line.foreign_credit !== undefined && line.foreign_credit !== null
+                    ? Number(line.foreign_credit)
+                    : debit;
+                const foreignCredit = line.foreign_debit !== undefined && line.foreign_debit !== null
+                    ? Number(line.foreign_debit)
+                    : credit;
+                const baseDebit = line.base_credit !== undefined && line.base_credit !== null
+                    ? Number(line.base_credit)
+                    : debit * Number(entry.exchange_rate || 1);
+                const baseCredit = line.base_debit !== undefined && line.base_debit !== null
+                    ? Number(line.base_debit)
+                    : credit * Number(entry.exchange_rate || 1);
+                return {
+                    account_id: line.account_id,
+                    debit,
+                    credit,
+                    foreign_debit: foreignDebit,
+                    foreign_credit: foreignCredit,
+                    base_debit: baseDebit,
+                    base_credit: baseCredit,
+                    description: `Reversal of ${id}`
+                };
+            });
+
+            const reversal = this.createJournalEntry({
+                date: options.date || new Date().toISOString(),
+                description: options.description || `Reversal of ${entry.description}`,
+                source_type: requestedSourceType,
+                source_id: requestedSourceId,
+                branch_id: entry.branch_id ?? null,
+                currency_code: entry.currency_code || 'SYP',
+                base_currency_code: entry.base_currency_code || entry.currency_code || 'SYP',
+                exchange_rate: Number(entry.exchange_rate || 1),
+                lines: reverseLines,
+                reversed_of: id
+            } as any, { createdBy: userId ?? null });
+
+            this.postEntry(reversal.id!, userId);
+            return this.getJournalEntry(reversal.id!);
+        })();
     }
 
     // --- Reporting ---
 
     getTrialBalance(filters: { startDate?: string; endDate?: string; branchId?: number } = {}) {
+        const eligibleParams: any[] = [];
         const branchClause = filters.branchId !== undefined ? 'AND je.branch_id = ?' : '';
-        const baseParams: any[] = filters.branchId !== undefined ? [filters.branchId] : [];
+        if (filters.branchId !== undefined) {
+            eligibleParams.push(filters.branchId);
+        }
 
-        const startDate = filters.startDate || null;
-        const endDate = filters.endDate || null;
+        const startDate = filters.startDate ? String(filters.startDate).trim() : null;
+        const endDate = filters.endDate ? String(filters.endDate).trim() : null;
+        const isStartDateOnly = startDate ? DATE_ONLY_REGEX.test(startDate) : false;
+        const isEndDateOnly = endDate ? DATE_ONLY_REGEX.test(endDate) : false;
+
+        const entryDateExprStart = isStartDateOnly ? 'substr(el.entry_date, 1, 10)' : 'datetime(el.entry_date)';
+        const startValExpr = isStartDateOnly ? '?' : 'datetime(?)';
+        const entryDateExprEnd = isEndDateOnly ? 'substr(el.entry_date, 1, 10)' : 'datetime(el.entry_date)';
+        const endValExpr = isEndDateOnly ? '?' : 'datetime(?)';
+
+        const openingCond = startDate ? `el.entry_date IS NOT NULL AND ${entryDateExprStart} < ${startValExpr}` : '0';
+        const periodStartCond = startDate ? `(el.entry_date IS NOT NULL AND ${entryDateExprStart} >= ${startValExpr})` : '1';
+        const periodEndCond = endDate ? `(el.entry_date IS NOT NULL AND ${entryDateExprEnd} <= ${endValExpr})` : '1';
+        const totalEndCond = endDate ? `(el.entry_date IS NOT NULL AND ${entryDateExprEnd} <= ${endValExpr})` : 'el.entry_date IS NOT NULL';
 
         const sql = `
-            WITH account_lines AS (
-                SELECT 
-                    a.id,
-                    a.code, 
-                    a.name, 
-                    a.type, 
-                    COALESCE(jl.debit, 0) as debit,
-                    COALESCE(jl.credit, 0) as credit,
-                    je.date as entry_date
-                FROM accounts a
-                LEFT JOIN journal_lines jl ON a.id = jl.account_id
-                LEFT JOIN journal_entries je ON jl.entry_id = je.id AND je.posted = 1 ${branchClause}
-                WHERE a.is_active = 1
+            WITH eligible_lines AS (
+                SELECT
+                    jl.account_id,
+                    ${BASE_DEBIT_EXPR} AS base_debit,
+                    ${BASE_CREDIT_EXPR} AS base_credit,
+                    je.date AS entry_date
+                FROM journal_lines jl
+                INNER JOIN journal_entries je ON je.id = jl.entry_id
+                WHERE je.posted = 1
+                ${branchClause}
             ),
             account_totals AS (
-                SELECT 
-                    id,
-                    code, 
-                    name, 
-                    type,
-                    COALESCE(SUM(CASE WHEN ? IS NOT NULL AND entry_date < ? THEN debit ELSE 0 END), 0) as opening_debit,
-                    COALESCE(SUM(CASE WHEN ? IS NOT NULL AND entry_date < ? THEN credit ELSE 0 END), 0) as opening_credit,
-                    COALESCE(SUM(CASE 
-                        WHEN (? IS NULL OR entry_date >= ?) AND (? IS NULL OR entry_date <= ?) THEN debit 
-                        ELSE 0 
-                    END), 0) as period_debit,
-                    COALESCE(SUM(CASE 
-                        WHEN (? IS NULL OR entry_date >= ?) AND (? IS NULL OR entry_date <= ?) THEN credit 
-                        ELSE 0 
-                    END), 0) as period_credit,
-                    COALESCE(SUM(CASE WHEN ? IS NULL OR entry_date <= ? THEN debit ELSE 0 END), 0) as total_debit, 
-                    COALESCE(SUM(CASE WHEN ? IS NULL OR entry_date <= ? THEN credit ELSE 0 END), 0) as total_credit
-                FROM account_lines
-                GROUP BY id
+                SELECT
+                    a.id,
+                    a.code,
+                    a.name,
+                    a.type,
+                    COALESCE(SUM(CASE WHEN ${openingCond} THEN el.base_debit ELSE 0 END), 0) as opening_debit,
+                    COALESCE(SUM(CASE WHEN ${openingCond} THEN el.base_credit ELSE 0 END), 0) as opening_credit,
+                    COALESCE(SUM(CASE WHEN el.entry_date IS NOT NULL AND ${periodStartCond} AND ${periodEndCond} THEN el.base_debit ELSE 0 END), 0) as period_debit,
+                    COALESCE(SUM(CASE WHEN el.entry_date IS NOT NULL AND ${periodStartCond} AND ${periodEndCond} THEN el.base_credit ELSE 0 END), 0) as period_credit,
+                    COALESCE(SUM(CASE WHEN ${totalEndCond} THEN el.base_debit ELSE 0 END), 0) as total_debit,
+                    COALESCE(SUM(CASE WHEN ${totalEndCond} THEN el.base_credit ELSE 0 END), 0) as total_credit
+                FROM accounts a
+                LEFT JOIN eligible_lines el ON el.account_id = a.id
+                GROUP BY a.id
+                HAVING a.is_active = 1 OR COUNT(el.account_id) > 0
             )
             SELECT
                 *,
@@ -763,15 +1105,15 @@ export class AccountingService {
             ORDER BY code
         `;
 
-        const queryParams = [
-            ...baseParams,
-            startDate, startDate,
-            startDate, startDate,
-            startDate, startDate, endDate, endDate,
-            startDate, startDate, endDate, endDate,
-            endDate, endDate,
-            endDate, endDate
-        ];
+        const queryParams: any[] = [...eligibleParams];
+        if (startDate) queryParams.push(startDate);
+        if (startDate) queryParams.push(startDate);
+        if (startDate) queryParams.push(startDate);
+        if (endDate) queryParams.push(endDate);
+        if (startDate) queryParams.push(startDate);
+        if (endDate) queryParams.push(endDate);
+        if (endDate) queryParams.push(endDate);
+        if (endDate) queryParams.push(endDate);
 
         const items = this.db.prepare(sql).all(...queryParams) as any[];
         const totals = items.reduce(
@@ -817,12 +1159,10 @@ export class AccountingService {
         const clauses: string[] = ['je.posted = 1', 'jl.account_id = ?'];
 
         if (filters.startDate) {
-            clauses.push('je.date >= ?');
-            params.push(filters.startDate);
+            clauses.push(buildEntryDateCondition('je.date', filters.startDate, 'start', params));
         }
         if (filters.endDate) {
-            clauses.push('je.date <= ?');
-            params.push(filters.endDate);
+            clauses.push(buildEntryDateCondition('je.date', filters.endDate, 'end', params));
         }
         if (filters.sourceType) {
             clauses.push('je.source_type = ?');
@@ -835,8 +1175,13 @@ export class AccountingService {
 
         let openingBalance = 0;
         if (filters.startDate) {
-            const openingClauses = ['je.posted = 1', 'jl.account_id = ?', 'je.date < ?'];
-            const openingParams: any[] = [filters.accountId, filters.startDate];
+            const openingParams: any[] = [filters.accountId];
+            const trimmedStart = String(filters.startDate).trim();
+            const openingDateClause = DATE_ONLY_REGEX.test(trimmedStart)
+                ? 'substr(je.date, 1, 10) < ?'
+                : 'datetime(je.date) < datetime(?)';
+            openingParams.push(trimmedStart);
+            const openingClauses = ['je.posted = 1', 'jl.account_id = ?', openingDateClause];
             if (filters.sourceType) {
                 openingClauses.push('je.source_type = ?');
                 openingParams.push(filters.sourceType);
@@ -847,23 +1192,27 @@ export class AccountingService {
             }
 
             const openingRow = this.db.prepare(`
-                SELECT COALESCE(SUM(jl.debit - jl.credit), 0) as balance
+                SELECT COALESCE(SUM((${BASE_DEBIT_EXPR}) - (${BASE_CREDIT_EXPR})), 0) as balance
                 FROM journal_lines jl
                 JOIN journal_entries je ON jl.entry_id = je.id
                 WHERE ${openingClauses.join(' AND ')}
             `).get(...openingParams) as { balance: number } | undefined;
-            openingBalance = openingRow?.balance || 0;
+            openingBalance = Number(openingRow?.balance || 0);
         }
 
         const rows = this.db.prepare(`
-            SELECT 
+            SELECT
                 je.id as entry_id,
                 je.date,
                 je.description as entry_description,
                 je.source_type,
                 je.source_id,
-                jl.debit,
-                jl.credit,
+                (${BASE_DEBIT_EXPR}) as base_debit,
+                (${BASE_CREDIT_EXPR}) as base_credit,
+                jl.debit as original_debit,
+                jl.credit as original_credit,
+                COALESCE(jl.currency_code, je.currency_code, 'SYP') as currency_code,
+                COALESCE(jl.exchange_rate, je.exchange_rate, 1) as exchange_rate,
                 jl.description as line_description
             FROM journal_lines jl
             JOIN journal_entries je ON jl.entry_id = je.id
@@ -875,11 +1224,20 @@ export class AccountingService {
         let totalDebit = 0;
         let totalCredit = 0;
         const items = rows.map(row => {
-            totalDebit += row.debit || 0;
-            totalCredit += row.credit || 0;
-            runningBalance += (row.debit || 0) - (row.credit || 0);
+            const baseDebit = Number(row.base_debit || 0);
+            const baseCredit = Number(row.base_credit || 0);
+            totalDebit += baseDebit;
+            totalCredit += baseCredit;
+            runningBalance += baseDebit - baseCredit;
             return {
                 ...row,
+                debit: baseDebit,
+                credit: baseCredit,
+                base_debit: baseDebit,
+                base_credit: baseCredit,
+                original_debit: Number(row.original_debit || 0),
+                original_credit: Number(row.original_credit || 0),
+                exchange_rate: Number(row.exchange_rate || 1),
                 running_balance: runningBalance
             };
         });

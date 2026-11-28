@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import fs from 'fs';
 import path from 'path';
 import {
+    buildHostTaskInstallerPowerShellScript,
     buildDisableHostRuntimePowerShellScript,
     buildElevatedLanConfigurationCommand,
     buildLanConfigurationPowerShellScript
@@ -72,5 +73,20 @@ describe('HOST elevated Windows command', () => {
         expect(script).toContain("--dms-host-service|host-bootstrap\\.cjs");
         expect(script).toContain('-Port 4780');
         expect(script).toContain('-Remove');
+    });
+
+    it('restarts the owned Host task when installing an upgraded executable', () => {
+        const script = buildHostTaskInstallerPowerShellScript(
+            "C:\\Temp\\owner's host-task.xml",
+            'C:\\Program Files\\DMS SOULUTION POS\\DMS SOULUTION POS.exe'
+        );
+
+        expect(script).toContain(`/End /TN '${'DMS Restaurant POS Host'}'`);
+        expect(script).toContain(`/Create /F /TN '${'DMS Restaurant POS Host'}'`);
+        expect(script).toContain("C:\\Temp\\owner''s host-task.xml");
+        expect(script).toContain(`/Run /TN '${'DMS Restaurant POS Host'}'`);
+        expect(script).toContain('dms.db.server.lock');
+        expect(script).toContain("host-bootstrap\\.cjs|--dms-host-service");
+        expect(script).toContain('Refusing to stop a process not owned by DMS HOST.');
     });
 });
