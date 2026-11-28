@@ -5,7 +5,7 @@ import { requirePermission } from '../middleware/rbac';
 import { auditAction } from '../middleware/audit';
 import { PERMISSIONS } from '../config/permissions';
 import { LanIdentityService } from '../services/lanIdentityService';
-import { hasRestartHandler, triggerApiRestart } from '../runtime/runtimeLifecycle';
+import { hasRestartHandler, isRestartRequired, triggerApiRestart } from '../runtime/runtimeLifecycle';
 
 export async function backupRoutes(fastify: FastifyInstance) {
     const db = (fastify as any).db;
@@ -46,12 +46,19 @@ export async function backupRoutes(fastify: FastifyInstance) {
 
         try {
             await backupService.restoreBackup(filename);
-        } catch (error) {
-            if (enabledTemporaryMaintenance && db.open) {
-                try {
-                    lanService.setMaintenanceMode(false, null, userId);
-                } catch {
-                    // Best effort cleanup if DB is still open
+        } catch (error: any) {
+            if (error?.code !== 'RESTORE_ROLLBACK_FAILED') {
+                if (isRestartRequired() && hasRestartHandler()) {
+                    // Rollback succeeded and DB connection was closed; restart API cleanly.
+                    setTimeout(() => {
+                        void triggerApiRestart();
+                    }, 150).unref();
+                } else if (enabledTemporaryMaintenance && db.open) {
+                    try {
+                        lanService.setMaintenanceMode(false, null, userId);
+                    } catch {
+                        // Best effort cleanup if DB is still open
+                    }
                 }
             }
             throw error;

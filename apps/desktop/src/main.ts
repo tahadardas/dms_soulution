@@ -812,18 +812,26 @@ ipcMain.handle('save-config', (event, config) => {
     return { success: true };
 });
 
-ipcMain.handle('runtime:testServer', async (_event, serverUrl: string) => {
+ipcMain.handle('runtime:testServer', async (event, serverUrl: string) => {
+    assertTrustedIpcSender(event);
+    if (typeof serverUrl !== 'string' || !serverUrl.trim()) {
+        throw new Error('عنوان الخادم مطلوب.');
+    }
     const server = await testRuntimeServer(serverUrl);
     connectionState = { status: 'CONNECTED', checkedAt: new Date().toISOString() };
     return server;
 });
 
-ipcMain.handle('runtime:pairWorkstation', async (_event, input: {
+ipcMain.handle('runtime:pairWorkstation', async (event, input: {
     serverUrl?: string;
     pairingCode?: string;
     stationName?: string;
     stationType?: StationType;
 }) => {
+    assertTrustedIpcSender(event);
+    if (!input || typeof input !== 'object') {
+        throw new Error('بيانات الربط غير صالحة.');
+    }
     if (app.isPackaged && !safeStorage.isEncryptionAvailable()) {
         throw new Error('تعذر حماية اعتماد المحطة بواسطة Windows. أعد تسجيل الدخول إلى Windows ثم حاول مجددًا.');
     }
@@ -871,7 +879,7 @@ ipcMain.handle('runtime:pairWorkstation', async (_event, input: {
     return { runtime: runtimeConfig, server };
 });
 
-ipcMain.handle('runtime:configureLocal', async (_event, input: {
+ipcMain.handle('runtime:configureLocal', async (event, input: {
     installationMode?: 'SINGLE_PC' | 'HOST';
     stationName?: string;
     stationType?: StationType;
@@ -879,6 +887,10 @@ ipcMain.handle('runtime:configureLocal', async (_event, input: {
     configureFirewall?: boolean;
     hostPort?: number;
 }) => {
+    assertTrustedIpcSender(event);
+    if (!input || typeof input !== 'object') {
+        throw new Error('إعدادات التشغيل المحلي غير صالحة.');
+    }
     const installationMode = input?.installationMode;
     if (installationMode !== 'SINGLE_PC' && installationMode !== 'HOST') {
         throw new Error('وضع التشغيل المحلي غير صالح.');
@@ -923,22 +935,29 @@ ipcMain.handle('runtime:configureLocal', async (_event, input: {
     return { success: true, runtime: runtimeConfig, backupPath, requiresRestart: true };
 });
 
-ipcMain.handle('runtime:getStatus', async () => ({
-    runtime: runtimeConfig,
-    connection: await updateConnectionState(),
-    hostTask: runtimeConfig.installationMode === 'HOST' && app.isPackaged
-        ? await queryHostStartupTask()
-        : { installed: false, running: false, mechanism: app.isPackaged ? 'not-configured' : 'development' }
-}));
+ipcMain.handle('runtime:getStatus', async (event) => {
+    assertTrustedIpcSender(event);
+    return {
+        runtime: runtimeConfig,
+        connection: await updateConnectionState(),
+        hostTask: runtimeConfig.installationMode === 'HOST' && app.isPackaged
+            ? await queryHostStartupTask()
+            : { installed: false, running: false, mechanism: app.isPackaged ? 'not-configured' : 'development' }
+    };
+});
 
-ipcMain.handle('runtime:requestModeSelection', () => {
+ipcMain.handle('runtime:requestModeSelection', (event) => {
+    assertTrustedIpcSender(event);
     runtimeConfig = requestRuntimeModeSelection(store);
     connectionState = { status: 'UNCONFIGURED' };
     return { success: true, runtime: runtimeConfig, requiresRestart: true };
 });
 
-ipcMain.handle('runtime:switchToSingle', async (_event, input: { confirmed?: boolean }) => {
-    if (!input?.confirmed) throw new Error('يجب تأكيد التحويل إلى وضع الجهاز الواحد.');
+ipcMain.handle('runtime:switchToSingle', async (event, input: { confirmed?: boolean }) => {
+    assertTrustedIpcSender(event);
+    if (!input || typeof input !== 'object' || !input.confirmed) {
+        throw new Error('يجب تأكيد التحويل إلى وضع الجهاز الواحد.');
+    }
     let backupPath: string | null = null;
     if (runtimeConfig.installationMode === 'HOST' && app.isPackaged) {
         const selectedPort = Number(store.get('hostPort', apiPort) || apiPort);
@@ -1007,8 +1026,7 @@ ipcMain.handle('save-language', (event, language: string) => {
 
 // Printer IPC Handlers
 ipcMain.handle('printers:list', async (event) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win) return [];
+    const win = assertTrustedIpcSender(event);
     // Use getPrintersAsync if available (newer Electron versions), otherwise getPrinters
     // @ts-ignore - types might not be fully up to date for all electron versions in this workspace
     if (win.webContents.getPrintersAsync) {
@@ -1019,30 +1037,52 @@ ipcMain.handle('printers:list', async (event) => {
     return win.webContents.getPrinters();
 });
 
-ipcMain.handle('printers:printHtml', async (_event, { printerName, html }) => {
+ipcMain.handle('printers:printHtml', async (event, payload: { printerName?: unknown; html?: unknown } = {}) => {
+    assertTrustedIpcSender(event);
+    if (!payload || typeof payload !== 'object' || typeof payload.html !== 'string' || !payload.html.trim()) {
+        return { success: false, error: 'Invalid print HTML payload' };
+    }
+    if (payload.printerName !== undefined && payload.printerName !== null && typeof payload.printerName !== 'string') {
+        return { success: false, error: 'Invalid printer name' };
+    }
     try {
-        await loadPrintHtml(String(html || ''), String(printerName || ''));
+        await loadPrintHtml(payload.html, String(payload.printerName || '').trim());
         return { success: true };
     } catch (error: any) {
         return { success: false, error: error.message };
     }
 });
 
-ipcMain.handle('printers:printText', async (_event, { printerName, text, paperWidth }) => {
+ipcMain.handle('printers:printText', async (event, payload: { printerName?: unknown; text?: unknown; paperWidth?: unknown } = {}) => {
+    assertTrustedIpcSender(event);
+    if (!payload || typeof payload !== 'object' || typeof payload.text !== 'string' || !payload.text.length) {
+        return { success: false, error: 'Invalid print text payload' };
+    }
+    const width = Number(payload.paperWidth || 80);
+    if (!Number.isFinite(width) || width <= 0) {
+        return { success: false, error: 'Invalid paperWidth' };
+    }
     try {
-        await printText(String(text || ''), String(printerName || ''), Number(paperWidth || 80));
+        await printText(payload.text, String(payload.printerName || '').trim(), width);
         return { success: true };
     } catch (error: any) {
         return { success: false, error: error.message };
     }
 });
 
-ipcMain.handle('printers:print', async (_event, { printerName, data, type }) => {
+ipcMain.handle('printers:print', async (event, payload: { printerName?: unknown; data?: unknown; type?: unknown } = {}) => {
+    assertTrustedIpcSender(event);
+    if (!payload || typeof payload !== 'object' || typeof payload.data !== 'string' || !payload.data.length) {
+        return { success: false, error: 'Invalid print payload' };
+    }
+    if (payload.type !== undefined && payload.type !== 'raw' && payload.type !== 'text' && payload.type !== 'html') {
+        return { success: false, error: 'Invalid print job type' };
+    }
     try {
-        if (type === 'raw' || type === 'text') {
-            await printText(String(data || ''), String(printerName || ''), 80);
+        if (payload.type === 'raw' || payload.type === 'text') {
+            await printText(payload.data, String(payload.printerName || '').trim(), 80);
         } else {
-            await loadPrintHtml(String(data || ''), String(printerName || ''));
+            await loadPrintHtml(payload.data, String(payload.printerName || '').trim());
         }
         return { success: true };
     } catch (error: any) {
@@ -1103,7 +1143,11 @@ ipcMain.handle('get-printer-config', () => {
 });
 
 
-ipcMain.handle('save-printer-config', (_event, config) => {
+ipcMain.handle('save-printer-config', (event, config) => {
+    assertTrustedIpcSender(event);
+    if (!config || typeof config !== 'object') {
+        throw new Error('Invalid printer config payload');
+    }
     if (config.receiptPrinter !== undefined) store.set('receiptPrinter', config.receiptPrinter);
     if (config.kitchenPrinter !== undefined) store.set('kitchenPrinter', config.kitchenPrinter);
     return { success: true };
@@ -1142,7 +1186,11 @@ ipcMain.handle('printers:escpos:profiles', async () => {
     return profileRegistry.getAll();
 });
 
-ipcMain.handle('printers:escpos:updateProfile', async (_event, params: any = {}) => {
+ipcMain.handle('printers:escpos:updateProfile', async (event, params: any = {}) => {
+    assertTrustedIpcSender(event);
+    if (!params || typeof params !== 'object' || typeof params.id !== 'string' || !params.id.trim() || !params.updates || typeof params.updates !== 'object') {
+        return { success: false, error: 'Invalid profile update payload' };
+    }
     try {
         const updated = profileRegistry.update(params.id, params.updates);
         return { success: true, profile: updated };

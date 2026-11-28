@@ -51,4 +51,21 @@ describe('POS customer selection & leakage protection', () => {
             notes: 'توصيل لباب البناء'
         });
     });
+
+    it('never mixes customer contacts with delivery courier phone across order types', () => {
+        const customerContacts = contactsFromCustomer(customerA);
+        const deliveryState = {
+            ...customerContacts,
+            personName: 'سامر المندوب',
+            phone: '0944555666'
+        };
+
+        expect(deliveryState.customerPhone).toBe('0991234567');
+        expect(deliveryState.phone).toBe('0944555666');
+
+        const afterCustomerCleared = clearCustomerDerivedContacts(deliveryState, customerA);
+        expect(afterCustomerCleared.customerPhone).toBe('');
+        expect(afterCustomerCleared.phone).toBe('0944555666');
+        expect(afterCustomerCleared.personName).toBe('سامر المندوب');
+    });
 });

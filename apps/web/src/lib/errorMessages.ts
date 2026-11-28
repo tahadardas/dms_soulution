@@ -109,7 +109,13 @@ const CODE_KEYS: Record<string, string> = {
     WHATSAPP_PHONE_REQUIRED: 'errors.api.codes.whatsappPhoneRequired',
     WHATSAPP_PHONE_INVALID: 'errors.api.codes.whatsappPhoneInvalid',
     ORDER_BRANCH_FORBIDDEN: 'errors.api.codes.orderBranchForbidden',
-    ORDER_OWNERSHIP_REQUIRED: 'errors.api.codes.orderOwnershipRequired'
+    ORDER_OWNERSHIP_REQUIRED: 'errors.api.codes.orderOwnershipRequired',
+    SESSION_STATE_CHANGED: 'errors.api.codes.sessionStateChanged',
+    RECOVERY_NOT_CONFIGURED: 'errors.api.codes.recoveryNotConfigured',
+    RESTORE_ROLLBACK_FAILED: 'errors.api.codes.restoreRollbackFailed',
+    CURRENCY_HISTORICAL_MISMATCH: 'errors.api.codes.currencyHistoricalMismatch',
+    PRODUCT_INACTIVE: 'errors.api.codes.productInactive',
+    IDEMPOTENCY_OWNERSHIP_REVIEW_REQUIRED: 'errors.api.codes.idempotencyOwnershipReviewRequired'
 };
 
 const FIELD_KEYS: Record<string, string> = {

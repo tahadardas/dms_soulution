@@ -696,7 +696,13 @@
         "currencyConfigurationInvalid": "POS currency configuration is incompatible with active ledger rules.",
         "journalValidationFailed": "Journal entry lines failed balance or account validation.",
         "backupIntegrityFailed": "Backup file failed SQLite integrity verification.",
-        "restoreRestartRequired": "Database restore completed; service restart is required."
+        "restoreRestartRequired": "Database restore completed; service restart is required.",
+        "sessionStateChanged": "Session balance or state changed while waiting for approval. Please review and try again.",
+        "recoveryNotConfigured": "Account recovery code is not configured on this server.",
+        "restoreRollbackFailed": "Database restore and automatic rollback failed; rescue backup was preserved on the server.",
+        "currencyHistoricalMismatch": "Historical order currency or exchange rate is incompatible with the active register.",
+        "productInactive": "Inactive products cannot be sold.",
+        "idempotencyOwnershipReviewRequired": "Administrative review is required to verify ownership of this legacy record."
       },
       "fields": {
         "customer": "Customer",

@@ -215,3 +215,179 @@ test('cash reconciliation sums completed cash receipts and delivery collections 
     const stats = cashRecon.getSession(sessionId);
     assert.equal(stats.expectedCash, 1000 + 500 + 300 - 100);
 });
+
+test('base currency change is rejected when ledgers exist even with approvedCurrencyConversion flag', () => {
+    const { db, accounting, settings } = setupEnv();
+    const cash = db.prepare("SELECT id FROM accounts WHERE code = '1010'").get();
+    const sales = db.prepare("SELECT id FROM accounts WHERE code = '4100'").get();
+    accounting.createJournalEntry({
+        date: '2026-06-01',
+        description: 'Historical ledger row',
+        source_type: 'MANUAL',
+        branch_id: 1,
+        lines: [
+            { account_id: cash.id, debit: 100, credit: 0 },
+            { account_id: sales.id, debit: 0, credit: 100 }
+        ]
+    });
+
+    const currentAccounting = settings.getSettings('accounting') || {};
+    assert.throws(() => settings.updateSettings('accounting', {
+        ...currentAccounting,
+        currencyCode: 'USD',
+        baseCurrencyCode: 'USD',
+        approvedCurrencyConversion: true
+    }, 1), (err) => err && err.code === 'CURRENCY_CONFIGURATION_INVALID');
+});
+
+test('forged base amounts and direction mismatches are rejected while reversal inherits original base amounts', () => {
+    const { db, accounting } = setupEnv();
+    const cash = db.prepare("SELECT id FROM accounts WHERE code = '1010'").get();
+    const sales = db.prepare("SELECT id FROM accounts WHERE code = '4100'").get();
+
+    // Forged base amount despite balanced totals (original 100 * rate 1 != base 999)
+    assert.throws(() => accounting.createJournalEntry({
+        date: '2026-06-01',
+        description: 'Forged base amounts',
+        source_type: 'MANUAL',
+        currency_code: 'SYP',
+        base_currency_code: 'SYP',
+        exchange_rate: 1,
+        lines: [
+            { account_id: cash.id, debit: 100, credit: 0, base_debit: 999, base_credit: 0 },
+            { account_id: sales.id, debit: 0, credit: 100, base_debit: 0, base_credit: 999 }
+        ]
+    }), (err) => err && err.code === 'JOURNAL_VALIDATION_FAILED');
+
+    // Direction mismatch (original debit > 0 with base_credit > 0)
+    assert.throws(() => accounting.createJournalEntry({
+        date: '2026-06-01',
+        description: 'Direction mismatch',
+        source_type: 'MANUAL',
+        lines: [
+            { account_id: cash.id, debit: 100, credit: 0, base_debit: 0, base_credit: 100 },
+            { account_id: sales.id, debit: 0, credit: 100, base_debit: 100, base_credit: 0 }
+        ]
+    }), (err) => err && err.code === 'JOURNAL_VALIDATION_FAILED');
+
+    // Valid posted FX entry with reversal exception
+    const fxEntry = accounting.createJournalEntry({
+        date: '2026-06-01',
+        description: 'FX purchase entry',
+        source_type: 'MANUAL',
+        currency_code: 'USD',
+        base_currency_code: 'SYP',
+        exchange_rate: 10000,
+        lines: [
+            { account_id: cash.id, debit: 10, credit: 0, base_debit: 100000, base_credit: 0 },
+            { account_id: sales.id, debit: 0, credit: 10, base_debit: 0, base_credit: 100000 }
+        ]
+    });
+    accounting.postEntry(fxEntry.id);
+    const reversal = accounting.reverseEntry(fxEntry.id, 1);
+    assert.equal(reversal.posted, true);
+    assert.equal(reversal.lines[0].base_credit, 100000);
+});
+
+test('historical transaction currency resolver preserves stored currency and flags mismatch', () => {
+    const { CurrencyService } = require('../src/services/currencyService');
+    const { db } = setupEnv();
+    const currencySvc = new CurrencyService(db);
+
+    const matched = currencySvc.resolveStoredTransactionCurrency({
+        currency_code: 'SYP',
+        base_currency_code: 'SYP',
+        exchange_rate: 1,
+        total_amount: 450,
+        base_total_amount: 450
+    });
+    assert.equal(matched.currencyCode, 'SYP');
+    assert.equal(matched.baseTotalAmount, 450);
+
+    assert.throws(() => currencySvc.resolveStoredTransactionCurrency({
+        currency_code: 'USD',
+        base_currency_code: 'SYP',
+        exchange_rate: 12000,
+        total_amount: 10,
+        base_total_amount: 120000
+    }), (err) => err && err.code === 'CURRENCY_HISTORICAL_MISMATCH');
+});
+
+test('POS session stats and listAllOpenSessions agree identically with CashReconciliationService', () => {
+    const { POSService } = require('../src/services/pos.service');
+    const { db, cashRecon } = setupEnv();
+    const pos = new POSService(db);
+    const prodId = Number(db.prepare(`
+        INSERT INTO products (name, sku, price, cost, type, is_active)
+        VALUES ('Tea', 'TEA-PARITY-1', 100, 20, 'SERVICE', 1)
+    `).run().lastInsertRowid);
+
+    const s1 = pos.openSession({ userId: 1, branchId: 1, openingCash: 500, stationId: 'PARITY-1' });
+    pos.createOrder({
+        sessionId: s1.id,
+        items: [{ productId: prodId, quantity: 3 }],
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH'
+    }, 1);
+
+    const recon = cashRecon.getSession(s1.id);
+    const stats = pos.getSessionStats(s1.id, 1);
+    const openListed = pos.listAllOpenSessions(1).find(item => item.id === s1.id);
+
+    assert.ok(openListed);
+    assert.equal(stats.expectedCash, recon.expectedCash);
+    assert.equal(openListed.stats.expectedCash, recon.expectedCash);
+    assert.equal(recon.expectedCash, 800);
+});
+
+test('reconciliation links returns by return.id and detects missing delivery collections and orphan payments', () => {
+    const { db, accounting, reconciliation } = setupEnv();
+    const cash = db.prepare("SELECT id FROM accounts WHERE code = '1010'").get();
+    const sales = db.prepare("SELECT id FROM accounts WHERE code = '4100'").get();
+
+    const sessionId = randomUUID();
+    db.prepare(`
+        INSERT INTO pos_sessions (id, user_id, branch_id, start_time, opening_cash, status, station_id)
+        VALUES (?, 1, 1, datetime('now'), 0, 'OPEN', 'RECON-LINK-ST')
+    `).run(sessionId);
+
+    const orderId = randomUUID();
+    db.prepare(`
+        INSERT INTO orders (id, session_id, branch_id, order_number, status, total_amount, order_type, payment_status, payment_method)
+        VALUES (?, ?, 1, 'REC-10', 'COMPLETED', 200, 'DELIVERY', 'PAID', 'CASH')
+    `).run(orderId, sessionId);
+
+    const saleEntry = accounting.createJournalEntry({
+        date: '2026-06-01',
+        description: 'Sale entry',
+        source_type: 'POS_SALES',
+        source_id: orderId,
+        branch_id: 1,
+        lines: [
+            { account_id: cash.id, debit: 200, credit: 0 },
+            { account_id: sales.id, debit: 0, credit: 200 }
+        ]
+    });
+    accounting.postEntry(saleEntry.id);
+    db.prepare('UPDATE orders SET journal_entry_id = ? WHERE id = ?').run(saleEntry.id, orderId);
+
+    // Return linked to returnId=RET-1, but no POS_RETURNS entry exists yet; DELIVERY_COLLECTION payment also missing journal
+    const retId = randomUUID();
+    db.prepare(`
+        INSERT INTO returns (id, original_order_id, reason, total_refund, created_by, refund_method)
+        VALUES (?, ?, 'Wrong item', 100, 1, 'CASH')
+    `).run(retId, orderId);
+    db.prepare(`
+        INSERT INTO payments (id, order_id, session_id, type, method, amount, base_total_amount, status, created_by)
+        VALUES (?, ?, ?, 'DELIVERY_COLLECTION', 'CASH', 200, 200, 'COMPLETED', 1)
+    `).run(randomUUID(), orderId, sessionId);
+    db.prepare(`
+        INSERT INTO payments (id, order_id, session_id, type, method, amount, base_total_amount, status, created_by)
+        VALUES (?, ?, ?, 'REFUND', 'CASH', 100, 100, 'REFUNDED', 1)
+    `).run(randomUUID(), orderId, sessionId);
+
+    const report = reconciliation.runReport({ branchId: 1 });
+    assert.ok(report.findings.some(f => f.category === 'UNLINKED_RETURN' && f.entityId === retId));
+    assert.ok(report.findings.some(f => f.category === 'UNLINKED_DELIVERY_COLLECTION'));
+});

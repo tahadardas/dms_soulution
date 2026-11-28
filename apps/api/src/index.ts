@@ -5,6 +5,7 @@ import fastifyStatic from '@fastify/static';
 import fs from 'fs';
 import path from 'path';
 import { getDB, resetDB } from './database';
+import { POSService } from './services/pos.service';
 import { PrintingService } from './services/printingService';
 import { authRoutes } from './routes/auth';
 import { adminRoutes } from './routes/admin';
@@ -146,22 +147,26 @@ const createServerInstance = () => {
 
     fastify.addHook('onRequest', async (request, reply) => {
         const routePath = request.url.split('?')[0];
-        if (isRestartRequired() && !['/health', '/api/health', '/server-info', '/api/server-info'].includes(routePath)) {
+        if (routePath === '/health' || routePath === '/api/health') {
+            return;
+        }
+
+        if (isRestartRequired() || !db.open) {
             return reply.code(503).send({
                 code: 'RESTORE_RESTART_REQUIRED',
                 error: 'تمت استعادة قاعدة البيانات. يتم إعادة تشغيل الخادم الآن.'
             });
         }
 
-        if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) return;
-
         const isRestoreRoute = routePath === '/api/admin/backups/restore' || routePath === '/admin/backups/restore';
-        if (isRestoreInProgress() && !isRestoreRoute) {
+        if (isRestoreInProgress()) {
             return reply.code(503).send({
                 code: 'MAINTENANCE_MODE',
                 error: 'الخادم في وضع استعادة النسخة الاحتياطية.'
             });
         }
+
+        if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) return;
 
         if (!isRestoreRoute) {
             (request as any).__releaseMutatingOp = beginMutatingOperation();
@@ -197,16 +202,19 @@ const createServerInstance = () => {
     registerPackagedWebHosting(fastify, webDist, process.env.DMS_SERVE_WEB === 'true');
 
     const printingService = new PrintingService(db);
+    let printQueueTickRunning = false;
     const printingTimer = setInterval(() => {
-        if (isPrintingPaused() || isRestoreInProgress() || isRestartRequired() || !db.open) {
+        if (printQueueTickRunning || isPrintingPaused() || isRestoreInProgress() || isRestartRequired() || !db.open) {
             return;
         }
+        printQueueTickRunning = true;
         setPrintingTickBusy(true);
         printingService.processQueue(10)
             .catch((err) => {
                 fastify.log.error({ err }, 'Background printing error');
             })
             .finally(() => {
+                printQueueTickRunning = false;
                 setPrintingTickBusy(false);
             });
     }, 5000);
@@ -244,6 +252,11 @@ const start = async () => {
         const port = Number(process.env.DMS_PORT || 3000);
         const host = process.env.DMS_HOST || '0.0.0.0';
         await server.fastify.listen({ port, host });
+        try {
+            new POSService((server.fastify as any).db).processPendingZReportRequests();
+        } catch (err) {
+            server.fastify.log.error({ err }, 'Pending Z-report recovery error');
+        }
         if (isHostRuntime) server.lanIdentityService.setHostLifecycle('READY', process.pid);
         server.fastify.log.info(`API listening on http://${host}:${port}`);
     } catch (err) {

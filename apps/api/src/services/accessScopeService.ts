@@ -131,6 +131,7 @@ export class AccessScopeService {
         userId: number,
         sessionId: string,
         options: {
+            action?: 'OPEN' | 'VIEW' | 'CLOSE' | 'CASH_MOVEMENT';
             allowViewAllPermission?: boolean;
             allowAdminClosePermission?: boolean;
             requireOpen?: boolean;
@@ -163,12 +164,20 @@ export class AccessScopeService {
 
         const isOwner = Number(session.user_id) === Number(scope.userId);
         if (!scope.isAdmin && !isOwner) {
-            if (options.requireOwner) {
+            if (options.requireOwner || options.action === 'OPEN' || options.action === 'CASH_MOVEMENT') {
                 throw new AppError('SESSION_OWNERSHIP_REQUIRED', 403, { reason: 'session_owner_mismatch' });
             }
             const allowedPermissions = [];
-            if (options.allowViewAllPermission) allowedPermissions.push(PERMISSIONS.POS_SESSION_VIEW_ALL);
-            if (options.allowAdminClosePermission) allowedPermissions.push(PERMISSIONS.POS_SESSION_ADMIN_CLOSE);
+            if (options.action === 'VIEW' || (!options.action && options.allowViewAllPermission)) {
+                if (options.allowViewAllPermission || options.action === 'VIEW') {
+                    allowedPermissions.push(PERMISSIONS.POS_SESSION_VIEW_ALL);
+                }
+            }
+            if (options.action === 'CLOSE' || (!options.action && options.allowAdminClosePermission)) {
+                if (options.allowAdminClosePermission || options.action === 'CLOSE') {
+                    allowedPermissions.push(PERMISSIONS.POS_SESSION_ADMIN_CLOSE);
+                }
+            }
             const hasPerm = allowedPermissions.length > 0
                 && this.permissionService.hasAnyPermission(scope.userId, scope.roleId, allowedPermissions);
             if (!hasPerm) {

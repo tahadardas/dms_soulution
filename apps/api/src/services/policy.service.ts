@@ -148,15 +148,22 @@ export class PolicyService {
         return user.role_id === 'admin';
     }
 
-    async validateCloseSession(input: {
+    evaluateCloseSessionPolicy(input: {
         sessionId: string;
         actualCash: number;
         pendingDeliveryCount: number;
-        managerUsername?: string;
-        managerPassword?: string;
         reason?: string;
         userId: number;
-    }) {
+    }): {
+        expectedCash: number;
+        cashDifference: number;
+        requiresCashDifferenceApproval: boolean;
+        requiresPendingDeliveryApproval: boolean;
+        requiresReason: boolean;
+        blockingReason: string | null;
+        adminApprover: boolean;
+        pendingDeliveryCloseRequiresManager: boolean;
+    } {
         const settings = this.getSettings();
 
         if (input.actualCash == null || !Number.isFinite(input.actualCash) || input.actualCash < 0) {
@@ -167,24 +174,61 @@ export class PolicyService {
         const cashDifference = input.actualCash - expectedCash;
         const absCashDifference = Math.abs(cashDifference);
 
-        let closeApprovedBy: number | undefined;
-
-        if (absCashDifference > 0.001 && settings.requireReasonForCashDifference && !input.reason) {
-            throw new Error('يجب إدخال سبب لفرق الصندوق.');
-        }
-
         const adminApprover = this.isAdministrator(input.userId);
-        if (adminApprover) closeApprovedBy = input.userId;
-
+        const requiresReason = absCashDifference > 0.001 && Boolean(settings.requireReasonForCashDifference);
         const managerThreshold = Number(settings.managerRequiredCashDifferenceAmount ?? settings.cashDifferenceToleranceAmount ?? 0);
-        const requiresCashDiffApproval = !adminApprover
+        const requiresCashDifferenceApproval = !adminApprover
             && Boolean(settings.cashDifferenceRequiresManager)
             && managerThreshold > 0
             && absCashDifference >= managerThreshold;
 
-        if (requiresCashDiffApproval) {
+        const requiresPendingDeliveryApproval = input.pendingDeliveryCount > 0
+            && !adminApprover
+            && !settings.allowCloseSessionWithPendingDelivery;
+        const pendingDeliveryCloseRequiresManager = Boolean(settings.pendingDeliveryCloseRequiresManager);
+
+        let blockingReason: string | null = null;
+        if (requiresReason && !String(input.reason || '').trim()) {
+            blockingReason = 'يجب إدخال سبب لفرق الصندوق.';
+        } else if (requiresPendingDeliveryApproval && !pendingDeliveryCloseRequiresManager) {
+            blockingReason = 'لا يمكن إغلاق الجلسة، توجد طلبات توصيل معلقة غير محصلة.';
+        }
+
+        return {
+            expectedCash,
+            cashDifference,
+            requiresCashDifferenceApproval,
+            requiresPendingDeliveryApproval,
+            requiresReason,
+            blockingReason,
+            adminApprover,
+            pendingDeliveryCloseRequiresManager
+        };
+    }
+
+    async validateCloseSession(input: {
+        sessionId: string;
+        actualCash: number;
+        pendingDeliveryCount: number;
+        managerUsername?: string;
+        managerPassword?: string;
+        reason?: string;
+        userId: number;
+    }) {
+        const policy = this.evaluateCloseSessionPolicy(input);
+        let closeApprovedBy: number | undefined;
+
+        if (policy.requiresReason && !String(input.reason || '').trim()) {
+            throw new Error('يجب إدخال سبب لفرق الصندوق.');
+        }
+
+        if (policy.adminApprover) {
+            closeApprovedBy = input.userId;
+        }
+
+        if (policy.requiresCashDifferenceApproval) {
             if (!input.managerUsername) {
-                throw new Error(`يوجد فرق صندوق بقيمة ${cashDifference}. يتطلب موافقة مدير.`);
+                throw new Error(`يوجد فرق صندوق بقيمة ${policy.cashDifference}. يتطلب موافقة مدير.`);
             }
             const approval = await this.requireManagerApproval(
                 input.managerUsername,
@@ -199,12 +243,8 @@ export class PolicyService {
             closeApprovedBy = approval.managerId;
         }
 
-        const requiresPendingDeliveryApproval = input.pendingDeliveryCount > 0
-            && !adminApprover
-            && !settings.allowCloseSessionWithPendingDelivery;
-
-        if (requiresPendingDeliveryApproval) {
-            if (!settings.pendingDeliveryCloseRequiresManager) {
+        if (policy.requiresPendingDeliveryApproval) {
+            if (!policy.pendingDeliveryCloseRequiresManager) {
                 throw new Error('لا يمكن إغلاق الجلسة، توجد طلبات توصيل معلقة غير محصلة.');
             }
             if (!closeApprovedBy) {
@@ -226,10 +266,14 @@ export class PolicyService {
         }
 
         return {
-            expectedCash,
-            cashDifference,
+            expectedCash: policy.expectedCash,
+            cashDifference: policy.cashDifference,
             closeApprovedBy,
-            requiresApproval: requiresCashDiffApproval || requiresPendingDeliveryApproval
+            requiresApproval: policy.requiresCashDifferenceApproval || policy.requiresPendingDeliveryApproval,
+            requiresCashDifferenceApproval: policy.requiresCashDifferenceApproval,
+            requiresPendingDeliveryApproval: policy.requiresPendingDeliveryApproval,
+            requiresReason: policy.requiresReason,
+            adminApprover: policy.adminApprover
         };
     }
 
@@ -318,27 +362,38 @@ export class PolicyService {
 
     // --- Returns & Voids Policies ---
 
-    async validateReturn(input: { originalOrderId: string; returnTotal: number; reason?: string; sessionId?: string; isCashRefund: boolean; managerUsername?: string; managerPassword?: string; userId: number }) {
+    evaluateReturnPolicy(input: {
+        originalOrderId: string;
+        returnTotal: number;
+        reason?: string;
+        sessionId?: string;
+        isCashRefund: boolean;
+        userId: number;
+    }) {
         const settings = this.getSettings();
-
-        const order = this.db.prepare("SELECT status, total_amount, branch_id FROM orders WHERE id = ?").get(input.originalOrderId) as any;
+        const order = this.db.prepare('SELECT status, payment_status, total_amount, branch_id FROM orders WHERE id = ?')
+            .get(input.originalOrderId) as {
+                status: string;
+                payment_status?: string;
+                total_amount: number;
+                branch_id: number | null;
+            } | undefined;
         if (!order) throw new Error('الطلب الأصلي غير موجود.');
         if (order.status === 'VOID') throw new Error('لا يمكن إرجاع طلب ملغى.');
 
-        if (settings.requireReasonForReturn && !input.reason) {
+        if (settings.requireReasonForReturn && !String(input.reason || '').trim()) {
             throw new Error('سبب الإرجاع إلزامي.');
         }
 
-        let approvedBy: number | undefined;
-        if (settings.managerRequiredReturnAmount > 0 && input.returnTotal >= settings.managerRequiredReturnAmount) {
-            if (!input.managerUsername) throw new Error(`إرجاع مبلغ ${input.returnTotal} يتطلب موافقة مدير.`);
-            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'RETURN_ORDER', 'ORDER', input.originalOrderId, input.userId, input.reason, PERMISSIONS.POS_RETURN_APPROVE);
-            approvedBy = approval.managerId;
-        }
+        const returnThreshold = Number(settings.managerRequiredReturnAmount || 0);
+        const requiresManagerApproval = returnThreshold > 0 && input.returnTotal >= returnThreshold;
 
         if (input.isCashRefund) {
             if (!input.sessionId) throw new Error('الاسترداد النقدي يتطلب جلسة صندوق مفتوحة.');
-            const { session } = this.accessScope.assertSessionAccess(input.userId, input.sessionId, { requireOpen: true });
+            const { session } = this.accessScope.assertSessionAccess(input.userId, input.sessionId, {
+                requireOpen: true,
+                action: 'CASH_MOVEMENT'
+            });
             if (order.branch_id !== null && order.branch_id !== undefined && Number(session.branch_id) !== Number(order.branch_id)) {
                 throw new AppError('BRANCH_ACCESS_DENIED', 403, {
                     sessionBranchId: session.branch_id,
@@ -347,7 +402,24 @@ export class PolicyService {
             }
         }
 
-        return { approvedBy };
+        return {
+            requiresManagerApproval,
+            returnThreshold,
+            orderBranchId: order.branch_id
+        };
+    }
+
+    async validateReturn(input: { originalOrderId: string; returnTotal: number; reason?: string; sessionId?: string; isCashRefund: boolean; managerUsername?: string; managerPassword?: string; userId: number }) {
+        const policy = this.evaluateReturnPolicy(input);
+
+        let approvedBy: number | undefined;
+        if (policy.requiresManagerApproval) {
+            if (!input.managerUsername) throw new Error(`إرجاع مبلغ ${input.returnTotal} يتطلب موافقة مدير.`);
+            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'RETURN_ORDER', 'ORDER', input.originalOrderId, input.userId, input.reason, PERMISSIONS.POS_RETURN_APPROVE);
+            approvedBy = approval.managerId;
+        }
+
+        return { approvedBy, requiresManagerApproval: policy.requiresManagerApproval };
     }
 
     async validateVoid(input: { orderId: string; isPaid: boolean; isPrinted: boolean; reason?: string; managerUsername?: string; managerPassword?: string; userId: number }) {
@@ -432,6 +504,7 @@ export class PolicyService {
                 p.id,
                 p.name,
                 p.type,
+                COALESCE(p.is_active, 1) AS is_active,
                 CASE WHEN EXISTS (
                     SELECT 1 FROM recipes r WHERE r.product_id = p.id
                 ) THEN 1 ELSE 0 END AS has_recipe,
@@ -447,6 +520,7 @@ export class PolicyService {
             id: number;
             name: string;
             type: string;
+            is_active: number;
             has_recipe: number;
             quantity: number;
         }>;
@@ -455,6 +529,9 @@ export class PolicyService {
         for (const [productId, requestedQuantity] of requestedByProduct.entries()) {
             const product = productsById.get(productId);
             if (!product) throw new Error(`الصنف رقم ${productId} غير موجود.`);
+            if (Number(product.is_active) !== 1) {
+                throw new AppError('PRODUCT_INACTIVE', 409, { productId });
+            }
             if (String(product.type).toUpperCase() === 'SERVICE' || Number(product.has_recipe) === 1) continue;
             const available = Number(product.quantity || 0);
             if (available < requestedQuantity) {

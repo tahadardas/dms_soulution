@@ -89,30 +89,187 @@ export class FinancialReconciliationService {
             });
         }
 
-        // 3. Unlinked payments (completed payments without journal on completed/posted order)
-        const unlinkedPayments = this.db.prepare(`
-            SELECT p.id, p.order_id, o.branch_id, p.type, p.method, COALESCE(p.base_total_amount, p.amount) AS base_amount
+        // 3a. Orphan payments without a valid order
+        const orphanPayments = this.db.prepare(`
+            SELECT p.id, p.order_id, p.session_id, p.type, p.method, COALESCE(p.base_total_amount, p.amount) AS base_amount
             FROM payments p
             LEFT JOIN orders o ON o.id = p.order_id
-            WHERE p.status IN ('COMPLETED', 'REFUNDED')
-              AND o.id IS NOT NULL
-              AND o.status = 'COMPLETED'
+            LEFT JOIN pos_sessions ps ON ps.id = p.session_id
+            WHERE o.id IS NULL
+              ${branchId !== null ? ' AND ps.branch_id = ?' : ''}
+        `).all(...branchParam) as any[];
+        for (const row of orphanPayments) {
+            findings.push({
+                category: 'ORPHAN_PAYMENT',
+                severity: 'CRITICAL',
+                entityType: 'PAYMENT',
+                entityId: String(row.id),
+                branchId: null,
+                message: `Payment ${row.id} references missing order (${row.order_id}).`,
+                details: { orderId: row.order_id, sessionId: row.session_id, type: row.type, method: row.method, baseAmount: row.base_amount }
+            });
+        }
+
+        // 3b. Cross-branch payment/session links
+        const crossBranchPayments = this.db.prepare(`
+            SELECT p.id, p.order_id, p.session_id, o.branch_id AS order_branch_id, ps.branch_id AS session_branch_id
+            FROM payments p
+            JOIN orders o ON o.id = p.order_id
+            JOIN pos_sessions ps ON ps.id = p.session_id
+            WHERE o.branch_id IS NOT NULL
+              AND ps.branch_id IS NOT NULL
+              AND o.branch_id <> ps.branch_id
+              ${branchId !== null ? ' AND (o.branch_id = ? OR ps.branch_id = ?)' : ''}
+        `).all(...(branchId !== null ? [branchId, branchId] : [])) as any[];
+        for (const row of crossBranchPayments) {
+            findings.push({
+                category: 'CROSS_BRANCH_PAYMENT',
+                severity: 'CRITICAL',
+                entityType: 'PAYMENT',
+                entityId: String(row.id),
+                branchId: row.order_branch_id ?? null,
+                message: `Payment ${row.id} links order branch ${row.order_branch_id} to session branch ${row.session_branch_id}.`,
+                details: { orderId: row.order_id, sessionId: row.session_id, orderBranchId: row.order_branch_id, sessionBranchId: row.session_branch_id }
+            });
+        }
+
+        // 3c. Unlinked regular sale payments (PAYMENT must have POS_SALES entry)
+        const unlinkedSalePayments = this.db.prepare(`
+            SELECT p.id, p.order_id, o.branch_id, p.type, p.method, COALESCE(p.base_total_amount, p.amount) AS base_amount
+            FROM payments p
+            JOIN orders o ON o.id = p.order_id
+            WHERE p.status = 'COMPLETED'
+              AND p.type = 'PAYMENT'
+              AND o.status IN ('COMPLETED', 'RETURNED')
               AND NOT EXISTS (
                   SELECT 1 FROM journal_entries je
-                  WHERE je.source_id = p.order_id
-                    AND je.source_type IN ('POS_SALES', 'POS_DELIVERY_COLLECTION', 'POS_RETURNS')
+                  WHERE je.id = o.journal_entry_id
+                     OR (je.source_id = p.order_id AND je.source_type = 'POS_SALES')
               )
-              ${branchId !== null ? ' AND o.branch_id = ?' : ''}
+              ${branchFilter('o')}
         `).all(...branchParam) as any[];
-        for (const row of unlinkedPayments) {
+        for (const row of unlinkedSalePayments) {
             findings.push({
                 category: 'UNLINKED_PAYMENT',
                 severity: 'CRITICAL',
                 entityType: 'PAYMENT',
                 entityId: String(row.id),
                 branchId: row.branch_id ?? null,
-                message: `Payment ${row.id} for completed order ${row.order_id} has no matching journal entry.`,
+                message: `Payment ${row.id} for order ${row.order_id} has no matching POS_SALES journal entry.`,
                 details: { orderId: row.order_id, type: row.type, method: row.method, baseAmount: row.base_amount }
+            });
+        }
+
+        // 3d. Unlinked delivery collections (DELIVERY_COLLECTION must have independent POS_DELIVERY_COLLECTION entry)
+        const unlinkedDeliveryCollections = this.db.prepare(`
+            SELECT p.id, p.order_id, o.branch_id, p.type, p.method, COALESCE(p.base_total_amount, p.amount) AS base_amount
+            FROM payments p
+            JOIN orders o ON o.id = p.order_id
+            WHERE p.status = 'COMPLETED'
+              AND p.type = 'DELIVERY_COLLECTION'
+              AND NOT EXISTS (
+                  SELECT 1 FROM journal_entries je
+                  WHERE je.source_id = p.order_id
+                    AND je.source_type = 'POS_DELIVERY_COLLECTION'
+              )
+              ${branchFilter('o')}
+        `).all(...branchParam) as any[];
+        for (const row of unlinkedDeliveryCollections) {
+            findings.push({
+                category: 'UNLINKED_DELIVERY_COLLECTION',
+                severity: 'CRITICAL',
+                entityType: 'PAYMENT',
+                entityId: String(row.id),
+                branchId: row.branch_id ?? null,
+                message: `Delivery collection payment ${row.id} for order ${row.order_id} has no matching POS_DELIVERY_COLLECTION journal entry.`,
+                details: { orderId: row.order_id, type: row.type, method: row.method, baseAmount: row.base_amount }
+            });
+        }
+
+        // 3e. Returns & refund payments must link to POS_RETURNS where source_id = return.id (NOT order.id)
+        const unlinkedReturns = this.db.prepare(`
+            SELECT r.id AS return_id, r.original_order_id AS order_id, o.branch_id, COALESCE(r.base_total_amount, r.total_refund) AS base_amount
+            FROM returns r
+            JOIN orders o ON o.id = r.original_order_id
+            WHERE NOT EXISTS (
+                SELECT 1 FROM journal_entries je
+                WHERE je.source_id = r.id
+                  AND je.source_type = 'POS_RETURNS'
+            )
+            ${branchFilter('o')}
+        `).all(...branchParam) as any[];
+        for (const row of unlinkedReturns) {
+            findings.push({
+                category: 'UNLINKED_RETURN',
+                severity: 'CRITICAL',
+                entityType: 'RETURN',
+                entityId: String(row.return_id),
+                branchId: row.branch_id ?? null,
+                message: `Return ${row.return_id} for order ${row.order_id} has no matching POS_RETURNS journal entry (source_id = return.id).`,
+                details: { orderId: row.order_id, baseAmount: row.base_amount }
+            });
+        }
+
+        const unlinkedRefundPayments = this.db.prepare(`
+            SELECT p.id, p.order_id, o.branch_id, p.type, p.method, COALESCE(p.base_total_amount, p.amount) AS base_amount
+            FROM payments p
+            JOIN orders o ON o.id = p.order_id
+            WHERE p.type = 'REFUND'
+              AND p.status = 'REFUNDED'
+              AND NOT EXISTS (
+                  SELECT 1 FROM returns r
+                  JOIN journal_entries je ON je.source_id = r.id AND je.source_type = 'POS_RETURNS'
+                  WHERE r.original_order_id = p.order_id
+              )
+              ${branchFilter('o')}
+        `).all(...branchParam) as any[];
+        for (const row of unlinkedRefundPayments) {
+            findings.push({
+                category: 'UNLINKED_PAYMENT',
+                severity: 'CRITICAL',
+                entityType: 'PAYMENT',
+                entityId: String(row.id),
+                branchId: row.branch_id ?? null,
+                message: `Refund payment ${row.id} for order ${row.order_id} has no matching POS_RETURNS journal entry for a return record.`,
+                details: { orderId: row.order_id, type: row.type, method: row.method, baseAmount: row.base_amount }
+            });
+        }
+
+        // 3f. Payment currency/FX conflicts
+        const paymentCurrencyMismatches = this.db.prepare(`
+            SELECT p.id, p.order_id, o.branch_id, p.currency_code, p.base_currency_code, p.exchange_rate, p.amount, p.base_total_amount
+            FROM payments p
+            LEFT JOIN orders o ON o.id = p.order_id
+            WHERE (
+                COALESCE(p.exchange_rate, 1) <= 0
+                OR (
+                    p.currency_code IS NOT NULL AND p.base_currency_code IS NOT NULL
+                    AND p.currency_code = p.base_currency_code AND ABS(COALESCE(p.exchange_rate, 1) - 1) > 0.000001
+                )
+                OR (
+                    p.base_total_amount IS NOT NULL AND ABS(p.base_total_amount - (p.amount * COALESCE(p.exchange_rate, 1))) > 0.05
+                )
+                OR (
+                    o.id IS NOT NULL AND o.currency_code IS NOT NULL AND p.currency_code IS NOT NULL
+                    AND o.currency_code <> p.currency_code
+                )
+            )
+            ${branchId !== null ? ' AND o.branch_id = ?' : ''}
+        `).all(...branchParam) as any[];
+        for (const row of paymentCurrencyMismatches) {
+            findings.push({
+                category: 'PAYMENT_CURRENCY_MISMATCH',
+                severity: 'CRITICAL',
+                entityType: 'PAYMENT',
+                entityId: String(row.id),
+                branchId: row.branch_id ?? null,
+                message: `Payment ${row.id} has currency or FX conversion mismatch.`,
+                details: {
+                    orderId: row.order_id,
+                    currencyCode: row.currency_code,
+                    baseCurrencyCode: row.base_currency_code,
+                    exchangeRate: row.exchange_rate
+                }
             });
         }
 

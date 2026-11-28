@@ -11,6 +11,7 @@ import { PERMISSIONS } from '../config/permissions';
 import { resolveUploadsDirectory } from '../config/storagePaths';
 import { StocktakeService } from '../services/stocktakeService';
 import { AccessScopeService } from '../services/accessScopeService';
+import { PermissionService } from '../services/permissionService';
 import { AppError, sendAppError } from '../errors/errorContract';
 import { z } from 'zod';
 
@@ -627,7 +628,8 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
                 description: body.description,
                 reason: body.reason,
                 branch_id: branchId,
-                created_by: user?.userId ?? null
+                created_by: user?.userId ?? null,
+                clientOperationUuid: toOptionalString(body.clientOperationUuid ?? body.client_operation_uuid)
             });
         } catch (error: any) {
             return sendScopedError(reply, error);
@@ -666,7 +668,8 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
                 enteredUnitId: body.enteredUnitId !== undefined ? Number(body.enteredUnitId) : body.entered_unit_id !== undefined ? Number(body.entered_unit_id) : undefined,
                 enteredQuantity: body.enteredQuantity !== undefined ? Number(body.enteredQuantity) : body.entered_quantity !== undefined ? Number(body.entered_quantity) : undefined,
                 description: toOptionalString(body.description),
-                createdBy: user?.userId ?? null
+                createdBy: user?.userId ?? null,
+                clientOperationUuid: toOptionalString(body.clientOperationUuid ?? body.client_operation_uuid)
             });
         } catch (error: unknown) {
             return sendScopedError(reply, error);
@@ -720,15 +723,32 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
                 quantity: Number(item.quantity)
             }));
             const scopedFromBranchId = accessScope.resolveRequiredBranch(user!.userId!, fromBranchId);
+            const destinationBranchId = Number(toBranchId);
+            const actorScope = accessScope.resolveUserScope(user!.userId!);
+            if (!actorScope.isAdmin) {
+                const hasCrossBranchTransferPerm = new PermissionService(db).hasPermission(
+                    actorScope.userId,
+                    actorScope.roleId,
+                    PERMISSIONS.INV_TRANSFER_CROSS_BRANCH
+                );
+                if (!hasCrossBranchTransferPerm) {
+                    throw new AppError('BRANCH_ACCESS_DENIED', 403, {
+                        reason: 'cross_branch_transfer_requires_admin_or_cross_branch_permission',
+                        userBranchId: actorScope.branchId,
+                        toBranchId: destinationBranchId
+                    });
+                }
+            }
             return inventoryService.transferStock({
                 fromBranchId: scopedFromBranchId,
-                toBranchId: Number(toBranchId),
+                toBranchId: destinationBranchId,
                 items,
                 reason: String(reason),
                 referenceId: toOptionalString(body.referenceId ?? body.reference_id),
                 description: toOptionalString(body.description ?? body.notes),
                 date: toOptionalString(body.date),
-                createdBy: user?.userId ?? null
+                createdBy: user?.userId ?? null,
+                clientOperationUuid: toOptionalString(body.clientOperationUuid ?? body.client_operation_uuid)
             });
         } catch (error: unknown) {
             return sendScopedError(reply, error);
@@ -738,14 +758,19 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
     fastify.post('/inventory/rebuild-snapshot', {
         preHandler: [
             authenticate,
-            requireAnyPermission([PERMISSIONS.INV_ADJUST, PERMISSIONS.SET_MANAGE_SETTINGS]),
+            requirePermission(PERMISSIONS.SET_MANAGE_SETTINGS),
             auditAction('Inventory.RebuildSnapshot')
         ]
     }, async (request, reply) => {
         try {
+            const user = getRequestUser(request);
+            const actorScope = accessScope.resolveUserScope(user!.userId!);
+            if (!actorScope.isAdmin) {
+                throw new AppError('FORBIDDEN', 403, { reason: 'admin_only_rebuild_snapshot' });
+            }
             return inventoryService.rebuildStockSnapshot();
         } catch (error: unknown) {
-            reply.status(400).send({ error: getErrorMessage(error) });
+            return sendScopedError(reply, error);
         }
     });
 

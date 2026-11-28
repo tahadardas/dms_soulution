@@ -70,6 +70,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const [refreshToken, setRefreshToken] = useState<string | null>(initialAuth.refreshToken);
     const [permissions, setPermissions] = useState<string[]>(initialAuth.permissions);
     const [isLoading, setIsLoading] = useState(false);
+    const refreshInFlightRef = React.useRef<Promise<string | null> | null>(null);
     const [sessionMessage, setSessionMessage] = useState<string | null>(() => {
         return sessionStorage.getItem(SESSION_MESSAGE_KEY);
     });
@@ -215,6 +216,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     const refreshSession = useCallback(async (originalBaseUrl?: string) => {
+        if (refreshInFlightRef.current) {
+            return refreshInFlightRef.current;
+        }
         if (!refreshToken) {
             logout(i18n.t('errors.api.sessionExpired', 'انتهت الجلسة، الرجاء تسجيل الدخول مجدداً.'));
             return null;
@@ -222,46 +226,56 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         const refreshBaseUrl = originalBaseUrl || apiUrl;
 
-        // Perform health check on target base URL first to verify host is online
-        try {
-            const healthUrl = buildApiUrl(refreshBaseUrl, '/health');
-            const res = await fetch(healthUrl, { method: 'GET', signal: AbortSignal.timeout(5000) });
-            if (!res.ok) {
+        const runRefresh = (async (): Promise<string | null> => {
+            // Perform health check on target base URL first to verify host is online
+            try {
+                const healthUrl = buildApiUrl(refreshBaseUrl, '/health');
+                const res = await fetch(healthUrl, { method: 'GET', signal: AbortSignal.timeout(5000) });
+                if (!res.ok) {
+                    return null;
+                }
+            } catch {
                 return null;
             }
-        } catch {
-            return null;
-        }
 
-        setIsLoading(true);
-        try {
-            const data = await apiFetch<{
-                user: AuthUser;
-                accessToken: string;
-                refreshToken: string;
-                permissions: string[];
-            }>(refreshBaseUrl, '/auth/refresh', {
-                method: 'POST',
-                body: JSON.stringify({ refreshToken }),
-                skipAuthRefresh: true
-            });
-            persistAuth({
-                user: data.user,
-                accessToken: data.accessToken,
-                refreshToken: data.refreshToken,
-                permissions: data.permissions || []
-            });
-            clearSessionMessage();
-            return data.accessToken;
-        } catch (error) {
-            if (error instanceof NetworkError) {
-                throw error;
+            setIsLoading(true);
+            try {
+                const data = await apiFetch<{
+                    user: AuthUser;
+                    accessToken: string;
+                    refreshToken: string;
+                    permissions: string[];
+                }>(refreshBaseUrl, '/auth/refresh', {
+                    method: 'POST',
+                    body: JSON.stringify({ refreshToken }),
+                    skipAuthRefresh: true
+                });
+                persistAuth({
+                    user: data.user,
+                    accessToken: data.accessToken,
+                    refreshToken: data.refreshToken,
+                    permissions: data.permissions || []
+                });
+                clearSessionMessage();
+                return data.accessToken;
+            } catch (error) {
+                if (error instanceof NetworkError) {
+                    throw error;
+                }
+                logout(i18n.t('errors.api.sessionExpired', 'انتهت الجلسة، الرجاء تسجيل الدخول مجدداً.'));
+                return null;
+            } finally {
+                setIsLoading(false);
             }
-            logout(i18n.t('errors.api.sessionExpired', 'انتهت الجلسة، الرجاء تسجيل الدخول مجدداً.'));
-            return null;
-        } finally {
-            setIsLoading(false);
-        }
+        })();
+
+        const tracked = runRefresh.finally(() => {
+            if (refreshInFlightRef.current === tracked) {
+                refreshInFlightRef.current = null;
+            }
+        });
+        refreshInFlightRef.current = tracked;
+        return tracked;
     }, [apiUrl, clearSessionMessage, logout, refreshToken]);
 
     const updateUserSettings = async (settings: Partial<AuthUser['settings']>) => {

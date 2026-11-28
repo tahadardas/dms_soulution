@@ -17,6 +17,15 @@ export function isPrintingPaused(): boolean {
     return printingPaused;
 }
 
+export function tryEnterRestoreLock(): boolean {
+    if (restoreInProgress) {
+        return false;
+    }
+    restoreInProgress = true;
+    printingPaused = true;
+    return true;
+}
+
 export function enterRestoreLock(): void {
     restoreInProgress = true;
     printingPaused = true;
@@ -35,10 +44,12 @@ export function clearRestartRequired(): void {
     restartRequired = false;
 }
 
-export function resetLifecycleState(): void {
-    restoreInProgress = false;
-    restartRequired = false;
-    printingPaused = false;
+export function resetLifecycleState(options: { preserveRestoreLock?: boolean } = {}): void {
+    if (!options.preserveRestoreLock) {
+        restoreInProgress = false;
+        restartRequired = false;
+        printingPaused = false;
+    }
     printingTickBusy = false;
     activeMutatingOperations = 0;
 }

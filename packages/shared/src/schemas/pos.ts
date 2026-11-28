@@ -168,6 +168,7 @@ export const CreatePOSOrderSchema = z.object({
     tipsAmount: optionalNonNegativeNumber,
     deliveryPersonName: optionalText(120),
     deliveryPhone: optionalText(40),
+    deliveryCourierPhone: optionalText(40),
     deliveryAddress: optionalText(500),
     deliveryNotes: optionalText(1000),
     deliveryCourierId: optionalPositiveInt,

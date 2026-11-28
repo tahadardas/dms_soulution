@@ -352,6 +352,7 @@ export class AccountingService {
             baseCurrencyCode: string;
             exchangeRate: number;
             sourceType?: string;
+            isReversal?: boolean;
         }
     ) {
         if (!Array.isArray(lines) || lines.length === 0) {
@@ -360,6 +361,10 @@ export class AccountingService {
 
         const currencyPolicy = resolveCurrencyPolicy(options.currencyCode);
         const basePolicy = resolveCurrencyPolicy(options.baseCurrencyCode);
+        const baseScale = Number.isFinite(basePolicy.moneyScale) ? basePolicy.moneyScale : 2;
+        const basePrecisionTolerance = baseScale <= 0
+            ? 1
+            : Number((Math.pow(10, -baseScale) * 1.5).toFixed(6));
 
         const accountIds = Array.from(new Set(lines.map(l => Number(l.account_id))));
         const validIds = accountIds.filter(id => Number.isInteger(id) && id > 0);
@@ -411,14 +416,48 @@ export class AccountingService {
                 throw new Error('A journal line cannot contain both debit and credit amounts');
             }
 
+            if (line.base_debit !== undefined && (typeof line.base_debit !== 'number' || !Number.isFinite(line.base_debit))) {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'Base debit must be a finite number' });
+            }
+            if (line.base_credit !== undefined && (typeof line.base_credit !== 'number' || !Number.isFinite(line.base_credit))) {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'Base credit must be a finite number' });
+            }
+            if ((line.base_debit ?? 0) < 0 || (line.base_credit ?? 0) < 0) {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'Journal lines cannot contain negative base amounts' });
+            }
+
             const qDebit = quantize(rawDebit, currencyPolicy);
             const qCredit = quantize(rawCredit, currencyPolicy);
+            const expectedBaseDebit = multiplyMoney(qDebit, options.exchangeRate, basePolicy);
+            const expectedBaseCredit = multiplyMoney(qCredit, options.exchangeRate, basePolicy);
             const qBaseDebit = line.base_debit !== undefined
                 ? quantize(line.base_debit, basePolicy)
-                : multiplyMoney(qDebit, options.exchangeRate, basePolicy);
+                : expectedBaseDebit;
             const qBaseCredit = line.base_credit !== undefined
                 ? quantize(line.base_credit, basePolicy)
-                : multiplyMoney(qCredit, options.exchangeRate, basePolicy);
+                : expectedBaseCredit;
+
+            if (Number(qBaseDebit) > 0 && Number(qBaseCredit) > 0) {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'A journal line cannot contain both base debit and base credit amounts' });
+            }
+            if ((Number(qDebit) > 0 && Number(qBaseCredit) > 0) || (Number(qCredit) > 0 && Number(qBaseDebit) > 0)) {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'Base amount direction must match original debit/credit' });
+            }
+            if (line.base_debit !== undefined && Number(qDebit) === 0 && Number(qBaseDebit) > 0) {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'Base debit must be zero when original debit is zero' });
+            }
+            if (line.base_credit !== undefined && Number(qCredit) === 0 && Number(qBaseCredit) > 0) {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'Base credit must be zero when original credit is zero' });
+            }
+
+            if (!(options.isReversal || options.sourceType === 'REVERSAL')) {
+                if (line.base_debit !== undefined && Math.abs(Number(qBaseDebit) - Number(expectedBaseDebit)) > basePrecisionTolerance) {
+                    throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'Base debit does not match exchange rate conversion' });
+                }
+                if (line.base_credit !== undefined && Math.abs(Number(qBaseCredit) - Number(expectedBaseCredit)) > basePrecisionTolerance) {
+                    throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'Base credit does not match exchange rate conversion' });
+                }
+            }
 
             if (Number(qDebit) > 0 || Number(qCredit) > 0) {
                 financialLineCount += 1;
@@ -478,7 +517,9 @@ export class AccountingService {
         entry: Omit<JournalEntry, 'id' | 'posted'> & {
             branch_id?: number | null;
             reversed_of?: string | null;
+            currency_code?: string;
             base_currency_code?: string;
+            exchange_rate?: number;
             lines: Array<JournalLine & { base_debit?: number; base_credit?: number; foreign_debit?: number; foreign_credit?: number }>;
         },
         options: { allowUnbalanced?: boolean; unbalancedReason?: string | null; createdBy?: number | null } = {}
@@ -497,7 +538,8 @@ export class AccountingService {
             currencyCode: currency.currencyCode,
             baseCurrencyCode,
             exchangeRate,
-            sourceType: entry.source_type
+            sourceType: entry.source_type,
+            isReversal: Boolean((entry as any).reversed_of || entry.source_type === 'REVERSAL')
         });
 
         this.assertSourceCanBeUsed(entry.source_type, entry.source_id ?? null);
@@ -564,7 +606,7 @@ export class AccountingService {
 
     postEntry(id: string, userId?: number): void {
         const entry = this.db.prepare(`
-            SELECT id, posted, source_type, source_id, currency_code, base_currency_code, exchange_rate
+            SELECT id, posted, source_type, source_id, reversed_of, currency_code, base_currency_code, exchange_rate
             FROM journal_entries
             WHERE id = ?
         `).get(id) as {
@@ -572,6 +614,7 @@ export class AccountingService {
             posted: number;
             source_type: string;
             source_id: string | null;
+            reversed_of: string | null;
             currency_code: string;
             base_currency_code: string;
             exchange_rate: number;
@@ -600,7 +643,8 @@ export class AccountingService {
             currencyCode: entry.currency_code || 'SYP',
             baseCurrencyCode: entry.base_currency_code || entry.currency_code || 'SYP',
             exchangeRate: Number(entry.exchange_rate || 1),
-            sourceType: entry.source_type
+            sourceType: entry.source_type,
+            isReversal: Boolean(entry.reversed_of || entry.source_type === 'REVERSAL')
         });
 
         this.assertSourceCanBeUsed(entry.source_type, entry.source_id, id);

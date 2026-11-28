@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { parseServerDate } from '../../lib/serverDate';
 import { Button, useConfirmDialog, useToast } from '@dms/ui';
 import { History, Plus, Search } from 'lucide-react';
@@ -51,6 +51,7 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
     const [historyError, setHistoryError] = useState('');
     const [formError, setFormError] = useState('');
     const { confirm, confirmationDialog } = useConfirmDialog();
+    const returnOpRef = useRef<{ uuid: string; fingerprint: string; uncertain: boolean } | null>(null);
 
     const loadReturns = useCallback(async () => {
         setLoading(true);
@@ -97,6 +98,7 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
     }, [api, t]);
 
     const clearDraft = useCallback(() => {
+        returnOpRef.current = null;
         setReturnOrder(null);
         setReturnQuery('');
         setReturnReason('');
@@ -162,6 +164,36 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
         });
         if (!accepted) return;
 
+        const fingerprint = JSON.stringify({
+            orderId: returnOrder.id,
+            sessionId: session.id,
+            reason: returnReason.trim(),
+            items: selected
+        });
+        let currentOp = returnOpRef.current;
+        if (currentOp?.uncertain && currentOp.fingerprint !== fingerprint) {
+            try {
+                const lookup = await api<{ found?: boolean }>(
+                    `/pos/operations/${encodeURIComponent(currentOp.uuid)}?operationType=POS_RETURN`
+                );
+                if (lookup?.found) {
+                    toast.success(t('toast.pos.returnProcessed'));
+                    clearDraft();
+                    setView('history');
+                    await loadReturns();
+                    onCompleted?.();
+                    return;
+                }
+            } catch {
+                // Prior attempt not confirmed on server -> safe to create fresh UUID for changed payload
+            }
+            currentOp = { uuid: crypto.randomUUID(), fingerprint, uncertain: false };
+            returnOpRef.current = currentOp;
+        } else if (!currentOp || currentOp.fingerprint !== fingerprint) {
+            currentOp = { uuid: crypto.randomUUID(), fingerprint, uncertain: false };
+            returnOpRef.current = currentOp;
+        }
+
         setLoading(true);
         setFormError('');
         try {
@@ -174,9 +206,11 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
                     orderId: returnOrder.id,
                     reason: returnReason.trim(),
                     items: selected,
-                    sessionId: session.id
+                    sessionId: session.id,
+                    clientOperationUuid: currentOp.uuid
                 })
             });
+            returnOpRef.current = null;
             toast.success(t('toast.pos.returnProcessed'));
             if (Array.isArray(result.printErrors) && result.printErrors.length > 0) {
                 toast.warning(t('toast.pos.returnProcessedPrintFailed', {
@@ -188,6 +222,12 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
             await loadReturns();
             onCompleted?.();
         } catch (err: any) {
+            const isNetworkFailure = err?.name === 'NetworkError'
+                || err?.code === 'NETWORK_ERROR'
+                || err?.code === 'TIMEOUT';
+            if (isNetworkFailure && returnOpRef.current) {
+                returnOpRef.current.uncertain = true;
+            }
             setFormError(err?.message || t('errors.pos.returnFailed'));
         } finally {
             setLoading(false);

@@ -222,3 +222,76 @@ test('POS order rolls back order, movement, and stock when accounting fails', ()
     assert.equal(inventoryService.getStockLevel({ branchId: 1, productId }).quantityOnHand, 10);
     db.close();
 });
+
+test('adjustStock and transferStock are idempotent with clientOperationUuid and reject conflicting payload reuse', () => {
+    const { db, admin } = createDb();
+    const { randomUUID } = require('node:crypto');
+    const service = new InventoryService(db);
+    const productId = createProduct(db, 'Sugar Box', 'INV-IDEMP-1');
+    const branch2 = Number(db.prepare('INSERT INTO branches (name, settings) VALUES (?, ?)').run('Second Branch', '{}').lastInsertRowid);
+
+    service.stockIn({ branchId: 1, productId, quantity: 20, unitCost: 10, referenceId: 'PO-IDEMP' });
+
+    const adjUuid = randomUUID();
+    const adj1 = service.adjustStock({
+        branchId: 1,
+        productId,
+        quantityDelta: -3,
+        reason: 'Damaged stock',
+        createdBy: admin.id,
+        clientOperationUuid: adjUuid
+    });
+    const adj2 = service.adjustStock({
+        branchId: 1,
+        productId,
+        quantityDelta: -3,
+        reason: 'Damaged stock',
+        createdBy: admin.id,
+        clientOperationUuid: adjUuid
+    });
+    assert.equal(adj2.idempotent, true);
+    assert.equal(adj2.movementId, adj1.movementId);
+    assert.equal(service.getStockLevel({ branchId: 1, productId }).quantityOnHand, 17);
+
+    assert.throws(() => service.adjustStock({
+        branchId: 1,
+        productId,
+        quantityDelta: -5,
+        reason: 'Damaged stock',
+        createdBy: admin.id,
+        clientOperationUuid: adjUuid
+    }), (err) => err && err.code === 'IDEMPOTENCY_CONFLICT');
+
+    const trUuid = randomUUID();
+    const tr1 = service.transferStock({
+        fromBranchId: 1,
+        toBranchId: branch2,
+        items: [{ productId, quantity: 4 }],
+        reason: 'Daily restock',
+        createdBy: admin.id,
+        clientOperationUuid: trUuid
+    });
+    const tr2 = service.transferStock({
+        fromBranchId: 1,
+        toBranchId: branch2,
+        items: [{ productId, quantity: 4 }],
+        reason: 'Daily restock',
+        createdBy: admin.id,
+        clientOperationUuid: trUuid
+    });
+    assert.equal(tr2.idempotent, true);
+    assert.equal(tr2.reference_id, tr1.reference_id);
+    assert.equal(service.getStockLevel({ branchId: 1, productId }).quantityOnHand, 13);
+    assert.equal(service.getStockLevel({ branchId: branch2, productId }).quantityOnHand, 4);
+
+    assert.throws(() => service.transferStock({
+        fromBranchId: 1,
+        toBranchId: branch2,
+        items: [{ productId, quantity: 8 }],
+        reason: 'Daily restock',
+        createdBy: admin.id,
+        clientOperationUuid: trUuid
+    }), (err) => err && err.code === 'IDEMPOTENCY_CONFLICT');
+
+    db.close();
+});

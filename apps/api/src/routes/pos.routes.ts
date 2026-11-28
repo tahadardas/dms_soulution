@@ -316,7 +316,28 @@ export async function posRoutes(fastify: FastifyInstance) {
                 notes: body.notes
             });
         } catch (err: any) {
+            if (err instanceof AppError) return sendAppError(reply, err);
             reply.status(400).send({ error: err.message });
+        }
+    });
+
+    fastify.get('/pos/operations/:clientOperationUuid', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SALE)]
+    }, async (request, reply) => {
+        try {
+            const { clientOperationUuid } = request.params as { clientOperationUuid: string };
+            const query = request.query as { operationType?: string };
+            const lookup = service.getOperationStatusForActor(
+                clientOperationUuid,
+                request.user!.userId,
+                query.operationType
+            );
+            if (!lookup.found) {
+                return reply.status(404).send({ found: false, clientOperationUuid });
+            }
+            return lookup;
+        } catch (err) {
+            return sendAppError(reply, err);
         }
     });
 

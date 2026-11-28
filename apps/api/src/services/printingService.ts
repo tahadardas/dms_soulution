@@ -7,7 +7,7 @@ import { encodeEscPosText } from './escposEncoding';
 
 type JobType = 'RECEIPT' | 'KOT' | 'REPORT' | 'TEST';
 type PrintJobStatus = 'PENDING' | 'LOCKED' | 'PRINTING' | 'UNKNOWN_OUTCOME' | 'SUCCESS' | 'FAILED' | 'CANCELLED';
-type PrintOutcomeStatus = 'PENDING' | 'DISPATCHED_TO_SPOOLER' | 'CONFIRMED' | 'FAILED' | 'UNKNOWN_OUTCOME';
+type PrintOutcomeStatus = 'PENDING' | 'DISPATCHED' | 'DISPATCHED_TO_SPOOLER' | 'CONFIRMED' | 'FAILED' | 'UNKNOWN_OUTCOME';
 
 interface EnqueueInput {
     type: JobType;
@@ -1133,24 +1133,28 @@ export class PrintingService {
 
     enqueueJob(input: EnqueueInput) {
         const hasDedup = Boolean(input.dedupKey) && this.hasPrintColumn('dedup_key');
-        if (hasDedup && input.dedupKey) {
+        const findExistingDedup = (dedupKey: string) => {
             const existing = this.db.prepare(`
                 SELECT id, printer_id, template_id, route_id, device_id, paper_width
                 FROM print_jobs
                 WHERE dedup_key = ? AND status IN ('PENDING', 'LOCKED', 'PRINTING', 'UNKNOWN_OUTCOME', 'SUCCESS')
                 LIMIT 1
-            `).get(input.dedupKey) as any;
-            if (existing) {
-                return {
-                    id: existing.id,
-                    printerId: Number(existing.printer_id),
-                    templateId: existing.template_id ?? undefined,
-                    routeId: existing.route_id ?? null,
-                    deviceId: existing.device_id ?? null,
-                    paperWidth: existing.paper_width ?? null,
-                    deduplicated: true
-                };
-            }
+            `).get(dedupKey) as any;
+            if (!existing) return null;
+            return {
+                id: existing.id,
+                printerId: Number(existing.printer_id),
+                templateId: existing.template_id ?? undefined,
+                routeId: existing.route_id ?? null,
+                deviceId: existing.device_id ?? null,
+                paperWidth: existing.paper_width ?? null,
+                deduplicated: true
+            };
+        };
+
+        if (hasDedup && input.dedupKey) {
+            const existing = findExistingDedup(input.dedupKey);
+            if (existing) return existing;
         }
         const destination = this.resolveDestination(input);
         const templateId = destination.templateId;
@@ -1161,31 +1165,67 @@ export class PrintingService {
             : this.renderTemplate('{{payload}}', { payload: JSON.stringify(effectivePayload, null, 2) });
         const id = crypto.randomUUID();
         const payload = JSON.stringify(effectivePayload);
-        // Freeze the routing decision on the job itself: later settings changes
-        // can never move, duplicate, or re-target this queued job.
-        // Local printers are served by the station that owns them (it may differ from the
-        // submitting station for department routes); network printers keep the submitter.
         const jobDeviceId = this.applyCentralPrintDevice(
             destination.printerId,
             destination.deviceId || input.workstationKey?.trim() || null
         );
+        const hasOutcome = this.hasPrintColumn('outcome_status');
 
-        this.db.prepare(`
-            INSERT INTO print_jobs (
-                id, printer_id, status, type, content, payload, template_id,
-                device_id, paper_width, route_id, branch_id,
-                attempts, retries, retry_count, created_at, updated_at
-            )
-            VALUES (?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, datetime('now'), datetime('now'))
-        `).run(
-            id, destination.printerId, input.type, content, payload, templateId ?? null,
-            jobDeviceId, destination.paperWidth ?? null, destination.routeId ?? null,
-            input.branchId ?? destination.branchId ?? null
-        );
-        if (hasDedup && input.dedupKey) {
-            this.db.prepare('UPDATE print_jobs SET dedup_key = ? WHERE id = ?').run(input.dedupKey, id);
+        try {
+            if (hasDedup && hasOutcome) {
+                this.db.prepare(`
+                    INSERT INTO print_jobs (
+                        id, printer_id, status, type, content, payload, template_id,
+                        device_id, paper_width, route_id, branch_id,
+                        dedup_key, outcome_status,
+                        attempts, retries, retry_count, created_at, updated_at
+                    )
+                    VALUES (?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, 0, 0, datetime('now'), datetime('now'))
+                `).run(
+                    id, destination.printerId, input.type, content, payload, templateId ?? null,
+                    jobDeviceId, destination.paperWidth ?? null, destination.routeId ?? null,
+                    input.branchId ?? destination.branchId ?? null,
+                    input.dedupKey ?? null
+                );
+            } else if (hasDedup) {
+                this.db.prepare(`
+                    INSERT INTO print_jobs (
+                        id, printer_id, status, type, content, payload, template_id,
+                        device_id, paper_width, route_id, branch_id,
+                        dedup_key,
+                        attempts, retries, retry_count, created_at, updated_at
+                    )
+                    VALUES (?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, datetime('now'), datetime('now'))
+                `).run(
+                    id, destination.printerId, input.type, content, payload, templateId ?? null,
+                    jobDeviceId, destination.paperWidth ?? null, destination.routeId ?? null,
+                    input.branchId ?? destination.branchId ?? null,
+                    input.dedupKey ?? null
+                );
+            } else {
+                this.db.prepare(`
+                    INSERT INTO print_jobs (
+                        id, printer_id, status, type, content, payload, template_id,
+                        device_id, paper_width, route_id, branch_id,
+                        attempts, retries, retry_count, created_at, updated_at
+                    )
+                    VALUES (?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, datetime('now'), datetime('now'))
+                `).run(
+                    id, destination.printerId, input.type, content, payload, templateId ?? null,
+                    jobDeviceId, destination.paperWidth ?? null, destination.routeId ?? null,
+                    input.branchId ?? destination.branchId ?? null
+                );
+                if (hasOutcome) {
+                    this.syncOutcomeStatus(id, 'PENDING');
+                }
+            }
+        } catch (err: any) {
+            if (hasDedup && input.dedupKey && String(err?.code || err?.message || '').includes('UNIQUE')) {
+                const existing = findExistingDedup(input.dedupKey);
+                if (existing) return existing;
+            }
+            throw err;
         }
-        this.syncOutcomeStatus(id, 'PENDING');
 
         return {
             id,
@@ -1360,13 +1400,22 @@ export class PrintingService {
                     UPDATE print_jobs SET spooler_accepted_at = COALESCE(spooler_accepted_at, datetime('now'))
                     WHERE id = ?
                 `).run(job.id);
+                // Keep legacy status='SUCCESS' for compatibility, but mark outcome_status='DISPATCHED'
+                // because TCP write completion does not prove physical paper exit.
                 this.updateJobStatus(job.id, 'SUCCESS', {
                     processedAt: true,
                     clearError: true
                 });
+                this.syncOutcomeStatus(job.id, 'DISPATCHED');
+                this.logJobAttempt(job.id, null, 'dispatched');
             } catch (error: any) {
-                const finalStatus: PrintJobStatus = nextAttempts >= this.maxRetries ? 'FAILED' : 'PENDING';
                 const message = String(error?.message || error);
+                const errCode = String(error?.code || '');
+                const uncertainNetworkOutcome = ['ETIMEDOUT', 'ECONNRESET', 'EPIPE'].includes(errCode)
+                    || /timeout/i.test(message);
+                const finalStatus: PrintJobStatus = uncertainNetworkOutcome
+                    ? 'UNKNOWN_OUTCOME'
+                    : (nextAttempts >= this.maxRetries ? 'FAILED' : 'PENDING');
                 this.db.prepare(`
                     UPDATE print_jobs
                     SET status = ?,
@@ -1378,7 +1427,15 @@ export class PrintingService {
                         updated_at = datetime('now')
                     WHERE id = ?
                 `).run(finalStatus, nextAttempts, nextAttempts, nextAttempts, message, message, job.id);
-                this.logJobAttempt(job.id, null, 'failed', message);
+                this.syncOutcomeStatus(
+                    job.id,
+                    finalStatus === 'UNKNOWN_OUTCOME'
+                        ? 'UNKNOWN_OUTCOME'
+                        : finalStatus === 'FAILED'
+                            ? 'FAILED'
+                            : 'PENDING'
+                );
+                this.logJobAttempt(job.id, null, finalStatus === 'UNKNOWN_OUTCOME' ? 'unknown_outcome' : 'failed', message);
             }
         }
 
@@ -1610,8 +1667,11 @@ export class PrintingService {
             throw new Error('مهمة الطباعة غير محجوزة لمحطة العمل هذه.');
         }
 
+        const updatedRow = this.db.prepare('SELECT status FROM print_jobs WHERE id = ?').get(input.jobId) as { status?: PrintJobStatus } | undefined;
+        const nextOutcome: PrintOutcomeStatus = updatedRow?.status === 'FAILED' ? 'FAILED' : 'PENDING';
+        this.syncOutcomeStatus(input.jobId, nextOutcome);
         this.logJobAttempt(input.jobId, input.deviceKey, 'failed', errorMessage);
-        return { success: true, failed: (info.changes > 0 && (this.db.prepare('SELECT status FROM print_jobs WHERE id = ?').get(input.jobId) as any)?.status === 'FAILED') };
+        return { success: true, failed: updatedRow?.status === 'FAILED' };
     }
 
     recoverStaleLocks(staleMinutes = 5) {

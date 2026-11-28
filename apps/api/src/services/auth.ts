@@ -151,48 +151,47 @@ export class AuthService {
                 throw new Error('Token has been revoked');
             }
 
-            if (payload.sid && this.hasAuthSessionsTable()) {
-                const incomingHash = this.hashRefreshToken(token);
-                const rotate = db.transaction(() => {
-                    const sessionRow = db.prepare(`
-                        SELECT id, user_id, refresh_token_hash, revoked_at, expires_at
-                        FROM auth_sessions
-                        WHERE id = ? AND user_id = ?
-                    `).get(payload.sid, user.id) as {
-                        id: string;
-                        user_id: number;
-                        refresh_token_hash: string;
-                        revoked_at: string | null;
-                        expires_at: string;
-                    } | undefined;
-                    if (!sessionRow || sessionRow.revoked_at) {
-                        return { status: 'revoked' as const };
-                    }
-                    const expMs = new Date(sessionRow.expires_at.replace(' ', 'T') + (sessionRow.expires_at.includes('Z') ? '' : 'Z')).getTime();
-                    if (Number.isFinite(expMs) && expMs <= Date.now()) {
-                        return { status: 'expired' as const };
-                    }
-                    if (sessionRow.refresh_token_hash !== incomingHash) {
-                        db.prepare(`
-                            UPDATE auth_sessions
-                            SET revoked_at = datetime('now'), revoked_reason = 'TOKEN_REUSE_DETECTED'
-                            WHERE id = ?
-                        `).run(sessionRow.id);
-                        return { status: 'reused' as const };
-                    }
-                    return {
-                        status: 'ok' as const,
-                        tokens: this.generateTokens(user, { ...context, sid: payload.sid })
-                    };
-                });
-                const outcome = rotate();
-                if (outcome.status !== 'ok') {
-                    throw new Error(`Refresh rejected: ${outcome.status}`);
-                }
-                return outcome.tokens;
+            if (!payload.sid || !this.hasAuthSessionsTable()) {
+                throw new Error('Refresh rejected: missing session');
             }
-
-            return this.generateTokens(user, context);
+            const incomingHash = this.hashRefreshToken(token);
+            const rotate = db.transaction(() => {
+                const sessionRow = db.prepare(`
+                    SELECT id, user_id, refresh_token_hash, revoked_at, expires_at
+                    FROM auth_sessions
+                    WHERE id = ? AND user_id = ?
+                `).get(payload.sid, user.id) as {
+                    id: string;
+                    user_id: number;
+                    refresh_token_hash: string;
+                    revoked_at: string | null;
+                    expires_at: string;
+                } | undefined;
+                if (!sessionRow || sessionRow.revoked_at) {
+                    return { status: 'revoked' as const };
+                }
+                const expMs = new Date(sessionRow.expires_at.replace(' ', 'T') + (sessionRow.expires_at.includes('Z') ? '' : 'Z')).getTime();
+                if (Number.isFinite(expMs) && expMs <= Date.now()) {
+                    return { status: 'expired' as const };
+                }
+                if (sessionRow.refresh_token_hash !== incomingHash) {
+                    db.prepare(`
+                        UPDATE auth_sessions
+                        SET revoked_at = datetime('now'), revoked_reason = 'TOKEN_REUSE_DETECTED'
+                        WHERE id = ?
+                    `).run(sessionRow.id);
+                    return { status: 'reused' as const };
+                }
+                return {
+                    status: 'ok' as const,
+                    tokens: this.generateTokens(user, { ...context, sid: payload.sid })
+                };
+            });
+            const outcome = rotate();
+            if (outcome.status !== 'ok') {
+                throw new Error(`Refresh rejected: ${outcome.status}`);
+            }
+            return outcome.tokens;
         } catch (error) {
             throw new Error('Invalid refresh token');
         }

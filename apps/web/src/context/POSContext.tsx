@@ -209,6 +209,9 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     const autoApplyDisabledRef = useRef(false);
     const prevCustomerIdRef = useRef<number | null>(null);
     const openSessionRequestRef = useRef<Promise<void> | null>(null);
+    const pendingOrderSubmissionRef = useRef<{ uuid: string; fingerprint: string; submittedAt: string } | null>(null);
+    const pendingAddItemsSubmissionRef = useRef<{ uuid: string; orderId: string; fingerprint: string } | null>(null);
+    const submissionInFlightRef = useRef<boolean>(false);
 
     const selectCustomer = useCallback((customer: SelectedPOSCustomer | null) => {
         const previousCustomer = selectedCustomerRef.current;
@@ -572,6 +575,8 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     };
 
     const resetOrderState = () => {
+        pendingOrderSubmissionRef.current = null;
+        pendingAddItemsSubmissionRef.current = null;
         clearCart();
         setTable(null);
         clearNotes();
@@ -663,10 +668,27 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         _approval?: { managerUsername?: string; managerPassword?: string; discountReason?: string },
         options?: POSSubmitOptions
     ) => {
-        const clientOperationUuid = generateClientOrderUuid();
+        if (submissionInFlightRef.current) {
+            throw new Error('عملية إرسال سابقة قيد التنفيذ حالياً.');
+        }
         const pendingOrderNote = String(options?.pendingOrderNote || '').trim();
         const orderNotes = [...notes, ...(pendingOrderNote ? [pendingOrderNote] : [])]
             .filter((note, index, all) => all.indexOf(note) === index);
+        const fingerprint = JSON.stringify({
+            orderId,
+            items: cart.map(i => ({
+                productId: i.id,
+                quantity: i.quantity,
+                note: i.note || null,
+                addons: i.addons.map(addon => ({ addonId: addon.id, quantity: addon.quantity }))
+            })),
+            notes: orderNotes
+        });
+        const pendingAdd = pendingAddItemsSubmissionRef.current;
+        const clientOperationUuid = (pendingAdd && pendingAdd.orderId === orderId && pendingAdd.fingerprint === fingerprint)
+            ? pendingAdd.uuid
+            : generateClientOrderUuid();
+        pendingAddItemsSubmissionRef.current = { uuid: clientOperationUuid, orderId, fingerprint };
         const payload = {
             items: cart.map(i => ({
                 productId: i.id,
@@ -677,11 +699,13 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             notes: orderNotes.length > 0 ? orderNotes : undefined,
             clientOperationUuid
         };
+        submissionInFlightRef.current = true;
         try {
             const data = await api<any>(`/pos/orders/${orderId}/add-items`, {
                 method: 'POST',
                 body: JSON.stringify(payload)
             });
+            pendingAddItemsSubmissionRef.current = null;
             setIsOnline(true);
             setLastOrder({
                 orderId: data.orderId,
@@ -711,6 +735,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
                 setIsOnline(false);
                 const scope = await buildCurrentOutboxScope();
                 await saveAddItemsOffline(orderId, payload as Record<string, unknown>, clientOperationUuid, scope);
+                pendingAddItemsSubmissionRef.current = null;
                 setLastOrder({ orderId, orderNumber: orderId.slice(0, 8), totalAmount: 0 });
                 clearCart();
                 clearNotes();
@@ -720,6 +745,8 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
                 setSession(null);
             }
             throw err;
+        } finally {
+            submissionInFlightRef.current = false;
         }
     };
 
@@ -728,6 +755,9 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         options?: POSSubmitOptions
     ) => {
         if (!session || cart.length === 0) return;
+        if (submissionInFlightRef.current) {
+            throw new Error('عملية إرسال سابقة قيد التنفيذ حالياً.');
+        }
         if (orderType === 'DINE_IN' && posSettings.tablesEnabled !== false && !activeTableId && !activeTable?.trim()) {
             throw new Error('اختيار الطاولة مطلوب لطلبات الصالة.');
         }
@@ -755,12 +785,41 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             }
         }
 
-        const clientOrderUuid = generateClientOrderUuid();
-        const clientSubmittedAt = new Date().toISOString();
-
         const pendingOrderNote = String(options?.pendingOrderNote || '').trim();
         const orderNotes = [...notes, ...(pendingOrderNote ? [pendingOrderNote] : [])]
             .filter((note, index, all) => all.indexOf(note) === index);
+        const fingerprint = JSON.stringify({
+            sessionId: session.id,
+            items: cart.map(i => ({
+                productId: i.id,
+                quantity: i.quantity,
+                note: i.note || null,
+                addons: i.addons.map(addon => ({ addonId: addon.id, quantity: addon.quantity }))
+            })),
+            tableId: activeTableId || null,
+            tableNumber: activeTable || null,
+            notes: orderNotes,
+            orderType,
+            paymentMode,
+            paymentMethod,
+            customerId,
+            deliveryAddress: orderType === 'DELIVERY' ? deliveryInfo.address : null,
+            deliveryPhone: orderType === 'DELIVERY' ? deliveryInfo.customerPhone : null,
+            deliveryCourierPhone: orderType === 'DELIVERY' ? deliveryInfo.phone : null,
+            discount,
+            couponCode: couponCode.trim() || null,
+            serviceCharge,
+            tipsAmount
+        });
+        const existingPending = pendingOrderSubmissionRef.current;
+        const clientOrderUuid = (existingPending && existingPending.fingerprint === fingerprint)
+            ? existingPending.uuid
+            : generateClientOrderUuid();
+        const clientSubmittedAt = (existingPending && existingPending.fingerprint === fingerprint)
+            ? existingPending.submittedAt
+            : new Date().toISOString();
+        pendingOrderSubmissionRef.current = { uuid: clientOrderUuid, fingerprint, submittedAt: clientSubmittedAt };
+
         const orderData = {
             sessionId: session.id,
             items: cart.map(i => ({
@@ -787,6 +846,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
                     : selectedCustomer?.phone || undefined,
             deliveryPersonName: orderType === 'DELIVERY' ? deliveryInfo.personName : undefined,
             deliveryPhone: orderType === 'DELIVERY' ? deliveryInfo.customerPhone : undefined,
+            deliveryCourierPhone: orderType === 'DELIVERY' ? deliveryInfo.phone : undefined,
             deliveryAddress: orderType === 'DELIVERY' ? deliveryInfo.address : undefined,
             deliveryNotes: orderType === 'DELIVERY' ? deliveryInfo.notes : undefined,
             deliveryCourierId: orderType === 'DELIVERY' ? deliveryInfo.courierId : undefined,
@@ -820,6 +880,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             throw new Error(validation.error.issues[0].message);
         }
 
+        submissionInFlightRef.current = true;
         try {
             const data = await api<any>('/pos/orders', {
                 method: 'POST',
@@ -829,6 +890,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             setIsOnline(true);
 
             if (data?.orderId) {
+                pendingOrderSubmissionRef.current = null;
                 setLastOrder({
                     orderId: data.orderId,
                     orderNumber: data.orderNumber,
@@ -852,6 +914,8 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             }
             console.error('Order submission failed:', err);
             throw err;
+        } finally {
+            submissionInFlightRef.current = false;
         }
     };
 

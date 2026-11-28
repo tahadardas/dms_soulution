@@ -166,3 +166,245 @@ test('audit logger redacts sensitive secrets before writing to audit_logs', () =
     assert.equal(policyParsed.managerPassword, '[REDACTED]');
     assert.equal(policyParsed.total, 100);
 });
+
+test('closeSession rejects SESSION_STATE_CHANGED when cash balance shifts during manager approval', async () => {
+    const db = openTestDb();
+    const { prodId } = seedUsersAndProducts(db);
+    const pos = new POSService(db);
+
+    db.prepare(`
+        INSERT INTO settings (key, value, version)
+        VALUES ('pos', ?, 1)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run(JSON.stringify({
+        cashDifferenceRequiresManager: true,
+        managerRequiredCashDifferenceAmount: 50,
+        requireReasonForCashDifference: false
+    }));
+
+    const session = pos.openSession({ userId: 101, branchId: 1, openingCash: 200, stationId: 'RACE-CLOSE-ST' });
+
+    // Wrap validateCloseSession to simulate a concurrent cash order arriving while waiting for manager approval.
+    const origValidate = pos.policyService.validateCloseSession.bind(pos.policyService);
+    pos.policyService.validateCloseSession = async (input) => {
+        const res = await origValidate(input);
+        pos.createOrder({
+            sessionId: session.id,
+            items: [{ productId: prodId, quantity: 1 }],
+            orderType: 'TAKEAWAY',
+            paymentMode: 'PAY_NOW',
+            paymentMethod: 'CASH'
+        }, 101);
+        return res;
+    };
+
+    await assert.rejects(
+        () => pos.closeSession({ sessionId: session.id, closingCash: 200, userId: 101 }),
+        (err) => err && err.code === 'SESSION_STATE_CHANGED'
+    );
+
+    const stillOpen = db.prepare('SELECT status FROM pos_sessions WHERE id = ?').get(session.id);
+    assert.equal(stillOpen.status, 'OPEN');
+});
+
+test('cashOut idempotency replays for owner, blocks different user, and rejects conflicting payload reuse', async () => {
+    const db = openTestDb();
+    const { prodId } = seedUsersAndProducts(db);
+    const pos = new POSService(db);
+    const s1 = pos.openSession({ userId: 101, branchId: 1, openingCash: 1000, stationId: 'CASH-IDEMP-1' });
+    const opUuid = randomUUID();
+
+    const first = await pos.cashOut({
+        sessionId: s1.id,
+        amount: 75,
+        reason: 'Courier fuel',
+        clientOperationUuid: opUuid
+    }, 101);
+    const replay = await pos.cashOut({
+        sessionId: s1.id,
+        amount: 75,
+        reason: 'Courier fuel',
+        clientOperationUuid: opUuid
+    }, 101);
+
+    assert.equal(replay.idempotent, true);
+    assert.equal(replay.id, first.id);
+    assert.equal(db.prepare('SELECT COUNT(*) AS cnt FROM cash_movements WHERE session_id = ?').get(s1.id).cnt, 1);
+
+    await assert.rejects(
+        () => pos.cashOut({ sessionId: s1.id, amount: 120, reason: 'Courier fuel', clientOperationUuid: opUuid }, 101),
+        (err) => err && err.code === 'IDEMPOTENCY_CONFLICT'
+    );
+
+    const s2 = pos.openSession({ userId: 102, branchId: 1, openingCash: 500, stationId: 'CASH-IDEMP-2' });
+    await assert.rejects(
+        () => pos.cashOut({ sessionId: s2.id, amount: 75, reason: 'Courier fuel', clientOperationUuid: opUuid }, 102),
+        (err) => err && err.code === 'FORBIDDEN'
+    );
+
+    const orderUuid = randomUUID();
+    pos.createOrder({
+        sessionId: s1.id,
+        items: [{ productId: prodId, quantity: 1 }],
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH',
+        clientOrderUuid: orderUuid
+    }, 101);
+
+    assert.throws(() => pos.createOrder({
+        sessionId: s2.id,
+        items: [{ productId: prodId, quantity: 1 }],
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH',
+        clientOrderUuid: orderUuid
+    }, 102), (err) => err && err.code === 'FORBIDDEN');
+});
+
+test('settleTableCheck rejects cross-branch settlement even by admin', () => {
+    const db = openTestDb();
+    const { prodId } = seedUsersAndProducts(db);
+    const admin = db.prepare("SELECT id FROM users WHERE username = 'admin'").get();
+    const pos = new POSService(db);
+
+    const sessionB1 = pos.openSession({ userId: admin.id, branchId: 1, openingCash: 0, stationId: 'SETTLE-B1' });
+    const sessionB2 = pos.openSession({ userId: admin.id, branchId: 2, openingCash: 0, stationId: 'SETTLE-B2' });
+
+    const { TableService } = require('../src/services/table.service');
+    const tableSvc = new TableService(db);
+    const area = tableSvc.createArea({ name: 'Hall' });
+    const tableId = tableSvc.createTable({ areaId: area.id, tableNumber: 'T-CROSS', seats: 4 }).id;
+
+    const openCheck = pos.createOrder({
+        sessionId: sessionB1.id,
+        items: [{ productId: prodId, quantity: 1 }],
+        orderType: 'DINE_IN',
+        paymentMode: 'PAY_LATER',
+        paymentMethod: 'CASH',
+        tableId,
+        tableNumber: 'T-CROSS'
+    }, admin.id);
+
+    assert.throws(() => pos.settleTableCheck({
+        orderId: openCheck.orderId,
+        paymentMethod: 'CASH',
+        sessionId: sessionB2.id
+    }, admin.id), (err) => err && err.code === 'BRANCH_ACCESS_DENIED');
+});
+
+test('createReturn rejects when cash refund session closes while waiting for manager approval', async () => {
+    const db = openTestDb();
+    const { prodId } = seedUsersAndProducts(db);
+    const pos = new POSService(db);
+
+    db.prepare(`
+        INSERT INTO settings (key, value, version)
+        VALUES ('pos', ?, 1)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run(JSON.stringify({ managerRequiredReturnAmount: 50, requireReasonForReturn: true }));
+
+    const session = pos.openSession({ userId: 101, branchId: 1, openingCash: 500, stationId: 'RET-CLOSE-ST' });
+    const sale = pos.createOrder({
+        sessionId: session.id,
+        items: [{ productId: prodId, quantity: 1 }],
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH'
+    }, 101);
+    const lineId = db.prepare('SELECT id FROM order_lines WHERE order_id = ?').get(sale.orderId).id;
+
+    const origValidateReturn = pos.policyService.validateReturn.bind(pos.policyService);
+    pos.policyService.validateReturn = async (input) => {
+        const res = await origValidateReturn(input);
+        db.prepare("UPDATE pos_sessions SET status = 'CLOSED', end_time = datetime('now') WHERE id = ?").run(session.id);
+        return res;
+    };
+
+    await assert.rejects(
+        () => pos.createReturn({
+            orderId: sale.orderId,
+            reason: 'Damaged plate',
+            sessionId: session.id,
+            items: [{ orderLineId: lineId, quantity: 1 }],
+            managerUsername: 'admin',
+            managerPassword: 'admin123'
+        }, 101),
+        (err) => err && err.code === 'SESSION_CLOSED'
+    );
+    assert.equal(db.prepare('SELECT COUNT(*) AS cnt FROM returns WHERE original_order_id = ?').get(sale.orderId).cnt, 0);
+});
+
+test('legacy JWT without sid is rejected on 0075-migrated database and inactive product sales are blocked', async () => {
+    const jwt = require('jsonwebtoken');
+    const { getJwtSecret, getRefreshSecret } = require('../src/config/security');
+    const { authenticate } = require('../src/middleware/auth');
+
+    const db = openTestDb();
+    const { prodId } = seedUsersAndProducts(db);
+    const userRow = db.prepare('SELECT id, username, role_id, token_version FROM users WHERE id = 101').get();
+
+    const legacyAccess = jwt.sign({
+        userId: userRow.id,
+        username: userRow.username,
+        role: userRow.role_id,
+        tokenVersion: Number(userRow.token_version || 0)
+    }, getJwtSecret(), { expiresIn: '15m' });
+
+    let capturedCode = 200;
+    const fakeReply = {
+        code(status) {
+            capturedCode = status;
+            return this;
+        },
+        send(payload) {
+            return { status: capturedCode, payload };
+        }
+    };
+    await authenticate({ headers: { authorization: `Bearer ${legacyAccess}` }, url: '/api/pos/sessions/active' }, fakeReply);
+    assert.equal(capturedCode, 401);
+
+    const legacyRefresh = jwt.sign({
+        userId: userRow.id,
+        username: userRow.username,
+        role: userRow.role_id,
+        tokenVersion: Number(userRow.token_version || 0)
+    }, getRefreshSecret(), { expiresIn: '7d' });
+    await assert.rejects(() => AuthService.refreshToken(legacyRefresh), /Invalid refresh token/);
+
+    // Block inactive products in createOrder and addItemsToCheck
+    const inactiveProdId = Number(db.prepare(`
+        INSERT INTO products (name, sku, price, cost, type, is_active)
+        VALUES ('Discontinued Dish', 'DISC-001', 200, 50, 'SERVICE', 0)
+    `).run().lastInsertRowid);
+
+    const pos = new POSService(db);
+    const session = pos.openSession({ userId: 101, branchId: 1, openingCash: 0, stationId: 'INACTIVE-PROD-ST' });
+
+    assert.throws(() => pos.createOrder({
+        sessionId: session.id,
+        items: [{ productId: inactiveProdId, quantity: 1 }],
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH'
+    }, 101), (err) => err && err.code === 'PRODUCT_INACTIVE');
+
+    const { TableService } = require('../src/services/table.service');
+    const tableSvc = new TableService(db);
+    const area = tableSvc.createArea({ name: 'Main Hall' });
+    const tableId = tableSvc.createTable({ areaId: area.id, tableNumber: 'T-INACT', seats: 4 }).id;
+    const openCheck = pos.createOrder({
+        sessionId: session.id,
+        items: [{ productId: prodId, quantity: 1 }],
+        orderType: 'DINE_IN',
+        paymentMode: 'PAY_LATER',
+        paymentMethod: 'CASH',
+        tableId,
+        tableNumber: 'T-INACT'
+    }, 101);
+
+    assert.throws(
+        () => pos.addItemsToCheck(openCheck.orderId, [{ productId: inactiveProdId, quantity: 1 }], 101),
+        (err) => err && err.code === 'PRODUCT_INACTIVE'
+    );
+});

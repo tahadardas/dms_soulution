@@ -2,6 +2,7 @@ import { Database as DatabaseType } from 'better-sqlite3';
 import crypto from 'crypto';
 import { InsightService } from './insightService';
 import { SettingsService } from './settingsService';
+import { OperationIdempotencyService, hashOperationPayload } from './operationIdempotencyService';
 import {
     clearStockSnapshot,
     getProductById as getRepositoryProductById,
@@ -166,6 +167,7 @@ export interface AdjustStockInput extends GetStockLevelInput {
     date?: string;
     createdBy?: number | null;
     allowNegativeStock?: boolean;
+    clientOperationUuid?: string;
 }
 
 export interface TransferStockItemInput {
@@ -183,6 +185,7 @@ export interface TransferStockInput {
     date?: string;
     createdBy?: number | null;
     allowNegativeStock?: boolean;
+    clientOperationUuid?: string;
 }
 
 export interface ReturnStockInput extends GetStockLevelInput {
@@ -226,17 +229,20 @@ type InventoryMovementInput = {
     branch_id?: number | null;
     reason?: string | null;
     created_by?: number | null;
+    clientOperationUuid?: string;
 };
 
 export class InventoryService {
     private db: DatabaseType;
     private insightService: InsightService;
     private settingsService: SettingsService;
+    private operationIdempotency: OperationIdempotencyService;
 
     constructor(db: DatabaseType) {
         this.db = db;
         this.insightService = new InsightService(db);
         this.settingsService = new SettingsService(db);
+        this.operationIdempotency = new OperationIdempotencyService(db);
     }
 
     private buildAutomaticProductSku(productId: number): string {
@@ -1186,21 +1192,55 @@ export class InventoryService {
 
     adjustStock(input: AdjustStockInput) {
         return this.runAtomic(() => {
+            const branchId = this.resolveBranchId(input.branchId);
+            const productId = this.normalizeId(input.productId, 'productId');
             const quantityDelta = this.requireNonZeroQuantity(input.quantityDelta, 'quantityDelta');
-            if (quantityDelta > 0) {
-                return this.stockInCore({
+            const opScope = {
+                operationType: 'INVENTORY_ADJUST',
+                userId: Number(input.createdBy || 0),
+                branchId
+            };
+            const payloadHash = hashOperationPayload({
+                branchId,
+                productId,
+                quantityDelta,
+                unitCost: input.unitCost ?? null,
+                reason: String(input.reason || '').trim(),
+                userId: opScope.userId
+            });
+            const replayed = this.operationIdempotency.lookup<any>(opScope, input.clientOperationUuid, payloadHash);
+            if (replayed.hit) {
+                return { ...replayed.response, idempotent: true };
+            }
+
+            const result = quantityDelta > 0
+                ? this.stockInCore({
                     ...input,
+                    branchId,
+                    productId,
                     quantity: quantityDelta,
                     type: 'ADJUST',
                     referenceId: input.referenceId ?? `ADJ-${crypto.randomUUID()}`
+                })
+                : this.stockOutCore({
+                    ...input,
+                    branchId,
+                    productId,
+                    quantity: Math.abs(quantityDelta),
+                    type: 'ADJUST',
+                    referenceId: input.referenceId ?? `ADJ-${crypto.randomUUID()}`
                 });
-            }
-            return this.stockOutCore({
-                ...input,
-                quantity: Math.abs(quantityDelta),
-                type: 'ADJUST',
-                referenceId: input.referenceId ?? `ADJ-${crypto.randomUUID()}`
-            });
+
+            this.operationIdempotency.save(
+                opScope,
+                input.clientOperationUuid,
+                payloadHash,
+                'INVENTORY_ADJUST',
+                result.movementId,
+                result,
+                2
+            );
+            return result;
         });
     }
 
@@ -1213,6 +1253,26 @@ export class InventoryService {
             }
             if (!input.items.length) {
                 throw new Error('Transfer must include at least one item');
+            }
+
+            const opScope = {
+                operationType: 'INVENTORY_TRANSFER',
+                userId: Number(input.createdBy || 0),
+                branchId: fromBranchId
+            };
+            const payloadHash = hashOperationPayload({
+                fromBranchId,
+                toBranchId,
+                items: input.items.map(i => ({
+                    productId: this.normalizeId(i.productId, 'productId'),
+                    quantity: this.requirePositiveQuantity(i.quantity)
+                })),
+                reason: String(input.reason || '').trim(),
+                userId: opScope.userId
+            });
+            const replayed = this.operationIdempotency.lookup<any>(opScope, input.clientOperationUuid, payloadHash);
+            if (replayed.hit) {
+                return { ...replayed.response, idempotent: true };
             }
 
             const referenceId = input.referenceId ?? `TR-${crypto.randomUUID()}`;
@@ -1257,7 +1317,17 @@ export class InventoryService {
                 });
             }
 
-            return { success: true, reference_id: referenceId, movements };
+            const response = { success: true, reference_id: referenceId, movements };
+            this.operationIdempotency.save(
+                opScope,
+                input.clientOperationUuid,
+                payloadHash,
+                'INVENTORY_TRANSFER',
+                referenceId,
+                response,
+                2
+            );
+            return response;
         });
     }
 
@@ -1365,7 +1435,8 @@ export class InventoryService {
                 ...common,
                 quantityDelta: quantity,
                 unitCost: movement.unit_cost ?? null,
-                reason: movement.reason || 'Inventory adjustment'
+                reason: movement.reason || 'Inventory adjustment',
+                clientOperationUuid: movement.clientOperationUuid
             });
         });
     }

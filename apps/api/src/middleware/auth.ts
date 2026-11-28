@@ -44,23 +44,29 @@ export const authenticate = async (request: FastifyRequest, reply: FastifyReply)
             return reply.code(401).send({ message: 'Invalid or expired token' });
         }
 
-        if (decoded.sid) {
-            const hasSessionsTable = db.prepare(
-                "SELECT 1 as ok FROM sqlite_master WHERE type = 'table' AND name = 'auth_sessions'"
-            ).get() as { ok: number } | undefined;
-            if (hasSessionsTable?.ok) {
-                const authSession = db.prepare(`
-                    SELECT id, revoked_at, expires_at
-                    FROM auth_sessions
-                    WHERE id = ? AND user_id = ?
-                `).get(decoded.sid, user.id) as { id: string; revoked_at: string | null; expires_at: string } | undefined;
-                if (!authSession || authSession.revoked_at) {
-                    return reply.code(401).send({ message: 'Session has been revoked' });
-                }
-                const expiresMs = new Date(authSession.expires_at.replace(' ', 'T') + (authSession.expires_at.includes('Z') ? '' : 'Z')).getTime();
-                if (Number.isFinite(expiresMs) && expiresMs <= Date.now()) {
-                    return reply.code(401).send({ message: 'Session expired' });
-                }
+        const hasSessionsTable = db.prepare(
+            "SELECT 1 as ok FROM sqlite_master WHERE type = 'table' AND name = 'auth_sessions'"
+        ).get() as { ok: number } | undefined;
+        const migratedTo0075 = db.prepare(
+            "SELECT 1 as ok FROM schema_migrations WHERE version = '0075'"
+        ).get() as { ok: number } | undefined;
+
+        if (migratedTo0075?.ok && !decoded.sid) {
+            return reply.code(401).send({ code: 'UNAUTHORIZED', message: 'Session identifier required; please sign in again' });
+        }
+
+        if (decoded.sid && hasSessionsTable?.ok) {
+            const authSession = db.prepare(`
+                SELECT id, revoked_at, expires_at
+                FROM auth_sessions
+                WHERE id = ? AND user_id = ?
+            `).get(decoded.sid, user.id) as { id: string; revoked_at: string | null; expires_at: string } | undefined;
+            if (!authSession || authSession.revoked_at) {
+                return reply.code(401).send({ message: 'Session has been revoked' });
+            }
+            const expiresMs = new Date(authSession.expires_at.replace(' ', 'T') + (authSession.expires_at.includes('Z') ? '' : 'Z')).getTime();
+            if (Number.isFinite(expiresMs) && expiresMs <= Date.now()) {
+                return reply.code(401).send({ message: 'Session expired' });
             }
         }
 

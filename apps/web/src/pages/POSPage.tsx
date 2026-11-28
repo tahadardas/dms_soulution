@@ -617,7 +617,14 @@ export const POSPage: React.FC = () => {
         overrideKeys: normalizeShortcut(posShortcuts.printKOT, 'f10')
     }, [cart.length, isSubmitting, lastOrder, posShortcuts.printKOT]);
 
+    const cashMovementOpRef = useRef<{ uuid: string; fingerprint: string; uncertain: boolean } | null>(null);
+
     const openCashMovement = useCallback((type: 'CASH_IN' | 'CASH_OUT') => {
+        cashMovementOpRef.current = {
+            uuid: crypto.randomUUID(),
+            fingerprint: '',
+            uncertain: false
+        };
         setCashMovementType(type);
         setCashMovementAmount('');
         setCashMovementReason('');
@@ -643,16 +650,46 @@ export const POSPage: React.FC = () => {
     }, []);
 
     const handleSaveCashMovement = async (managerCreds?: { managerUsername: string; managerPassword: string }) => {
-        if (!session || !cashMovementType) return;
+        if (!session || !cashMovementType || isSavingCashMovement) return;
         const amount = Number(cashMovementAmount);
         if (!Number.isFinite(amount) || amount <= 0) {
             toast.error(t('errors.pos.invalidCashMovementAmount'));
             return;
         }
-        if (!cashMovementReason.trim()) {
+        const trimmedReason = cashMovementReason.trim();
+        if (!trimmedReason) {
             toast.error(t('errors.pos.cashMovementReasonRequired'));
             return;
         }
+
+        const fingerprint = `${session.id}|${cashMovementType}|${amount}|${trimmedReason}`;
+        let currentOp = cashMovementOpRef.current;
+        if (currentOp?.uncertain && currentOp.fingerprint && currentOp.fingerprint !== fingerprint) {
+            try {
+                const lookup = await api<{ found?: boolean }>(
+                    `/pos/operations/${encodeURIComponent(currentOp.uuid)}?operationType=POS_${cashMovementType}`
+                );
+                if (lookup?.found) {
+                    toast.success(cashMovementType === 'CASH_IN' ? t('toast.pos.cashInSaved') : t('toast.pos.cashOutSaved'));
+                    cashMovementOpRef.current = null;
+                    setCashMovementType(null);
+                    setCashMovementAmount('');
+                    setCashMovementReason('');
+                    loadStats();
+                    return;
+                }
+            } catch {
+                // Not committed or still checking -> reset UUID only after check did not confirm commit
+            }
+            currentOp = { uuid: crypto.randomUUID(), fingerprint, uncertain: false };
+            cashMovementOpRef.current = currentOp;
+        } else if (!currentOp) {
+            currentOp = { uuid: crypto.randomUUID(), fingerprint, uncertain: false };
+            cashMovementOpRef.current = currentOp;
+        } else {
+            currentOp.fingerprint = fingerprint;
+        }
+
         setIsSavingCashMovement(true);
         try {
             await api(cashMovementType === 'CASH_IN' ? '/pos/cash-in' : '/pos/cash-out', {
@@ -660,12 +697,14 @@ export const POSPage: React.FC = () => {
                 body: JSON.stringify({
                     sessionId: session.id,
                     amount,
-                    reason: cashMovementReason.trim(),
+                    reason: trimmedReason,
                     method: 'CASH',
+                    clientOperationUuid: currentOp.uuid,
                     managerUsername: managerCreds?.managerUsername,
                     managerPassword: managerCreds?.managerPassword
                 })
             });
+            cashMovementOpRef.current = null;
             toast.success(cashMovementType === 'CASH_IN' ? t('toast.pos.cashInSaved') : t('toast.pos.cashOutSaved'));
             setCashMovementType(null);
             setCashMovementAmount('');
@@ -673,6 +712,12 @@ export const POSPage: React.FC = () => {
             loadStats();
         } catch (err: any) {
             const msg = err?.message || '';
+            const isNetworkFailure = err?.name === 'NetworkError'
+                || err?.code === 'NETWORK_ERROR'
+                || err?.code === 'TIMEOUT';
+            if (isNetworkFailure && cashMovementOpRef.current) {
+                cashMovementOpRef.current.uncertain = true;
+            }
             const isManagerRequired = err?.code === 'MANAGER_APPROVAL_REQUIRED'
                 || err?.data?.code === 'MANAGER_APPROVAL_REQUIRED'
                 || msg.includes('يتطلب موافقة مدير')
@@ -989,7 +1034,10 @@ export const POSPage: React.FC = () => {
                 isSaving={isSavingCashMovement}
                 onAmountChange={setCashMovementAmount}
                 onReasonChange={setCashMovementReason}
-                onClose={() => setCashMovementType(null)}
+                onClose={() => {
+                    cashMovementOpRef.current = null;
+                    setCashMovementType(null);
+                }}
                 onSave={() => void handleSaveCashMovement()}
             />
             <POSCloseSessionDialog

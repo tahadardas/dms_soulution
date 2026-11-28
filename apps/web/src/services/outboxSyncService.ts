@@ -23,6 +23,7 @@ export const ORDER_OUTBOX_ALLOWED_KEYS = [
     'customerPhone',
     'deliveryPersonName',
     'deliveryPhone',
+    'deliveryCourierPhone',
     'deliveryAddress',
     'deliveryNotes',
     'deliveryCourierId',
@@ -152,8 +153,11 @@ function setCachedInstallationId(baseUrl: string, installationId: string): void 
     }
 }
 
-export async function ensureServerInstallationId(baseUrl: string = resolveActiveApiBaseUrl()): Promise<string | null> {
-    const cached = getCachedInstallationId(baseUrl);
+export async function ensureServerInstallationId(
+    baseUrl: string = resolveActiveApiBaseUrl(),
+    options: { requireLiveIdentity?: boolean } = {}
+): Promise<string | null> {
+    const cached = options.requireLiveIdentity ? null : getCachedInstallationId(baseUrl);
     try {
         const info = await apiFetch<{ installationId?: string }>(baseUrl, '/server-info', {
             method: 'GET',
@@ -175,10 +179,21 @@ export function hasMatchingOutboxScope(
     currentScope: OutboxScope | null
 ): { matches: boolean; reason?: string } {
     if (!currentScope) {
-        return { matches: true };
+        return { matches: false, reason: 'OUTBOX_SCOPE_MISMATCH:missing_current_scope' };
     }
     if (!entryScope) {
         return { matches: false, reason: 'OUTBOX_SCOPE_MISMATCH:missing_scope' };
+    }
+    if (
+        !entryScope.installationId || !currentScope.installationId
+        || !entryScope.stationId || !currentScope.stationId
+        || !entryScope.sessionId || !currentScope.sessionId
+        || !Number.isInteger(Number(entryScope.userId)) || Number(entryScope.userId) <= 0
+        || !Number.isInteger(Number(currentScope.userId)) || Number(currentScope.userId) <= 0
+        || entryScope.branchId === null || entryScope.branchId === undefined
+        || currentScope.branchId === null || currentScope.branchId === undefined
+    ) {
+        return { matches: false, reason: 'OUTBOX_SCOPE_MISMATCH:incomplete_scope' };
     }
     if (entryScope.installationId !== currentScope.installationId) {
         return { matches: false, reason: 'OUTBOX_SCOPE_MISMATCH:installation_changed' };
@@ -189,14 +204,11 @@ export function hasMatchingOutboxScope(
     if (entryScope.stationId !== currentScope.stationId) {
         return { matches: false, reason: 'OUTBOX_SCOPE_MISMATCH:station_changed' };
     }
-    if (
-        entryScope.branchId !== null &&
-        entryScope.branchId !== undefined &&
-        currentScope.branchId !== null &&
-        currentScope.branchId !== undefined &&
-        Number(entryScope.branchId) !== Number(currentScope.branchId)
-    ) {
+    if (Number(entryScope.branchId) !== Number(currentScope.branchId)) {
         return { matches: false, reason: 'OUTBOX_SCOPE_MISMATCH:branch_changed' };
+    }
+    if (entryScope.sessionId !== currentScope.sessionId) {
+        return { matches: false, reason: 'OUTBOX_SCOPE_MISMATCH:session_changed' };
     }
     return { matches: true };
 }
@@ -358,6 +370,17 @@ async function withCrossTabSyncLock(fn: () => Promise<void>): Promise<void> {
     }
 
     const holderId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : String(Math.random());
+    if (typeof indexedDB !== 'undefined') {
+        const claimed = await outboxStore.acquireSyncLease(holderId, CROSS_TAB_LOCK_TTL_MS);
+        if (!claimed) return;
+        try {
+            await fn();
+        } finally {
+            await outboxStore.releaseSyncLease(holderId);
+        }
+        return;
+    }
+
     const now = Date.now();
     try {
         if (typeof localStorage !== 'undefined') {
@@ -389,10 +412,13 @@ async function withCrossTabSyncLock(fn: () => Promise<void>): Promise<void> {
     }
 }
 
-async function resolveCurrentRuntimeScope(baseUrl: string): Promise<OutboxScope | null> {
+export async function resolveCurrentRuntimeScope(
+    baseUrl: string,
+    requireLiveIdentity = false
+): Promise<OutboxScope | null> {
     const runtime = runtimeScopeProvider?.();
     if (!runtime) return null;
-    const installationId = await ensureServerInstallationId(baseUrl);
+    const installationId = await ensureServerInstallationId(baseUrl, { requireLiveIdentity });
     if (!installationId) return null;
     return {
         ...runtime,
@@ -419,12 +445,40 @@ async function performPendingOrderSync(): Promise<void> {
     }
 
     const baseUrl = resolveActiveApiBaseUrl();
-    const currentScope = await resolveCurrentRuntimeScope(baseUrl);
+    const currentScope = await resolveCurrentRuntimeScope(baseUrl, true);
+    if (!currentScope) {
+        await emitPendingCount();
+        return;
+    }
+
+    const cycleUserId = currentScope.userId;
+    const cycleSessionId = currentScope.sessionId ?? null;
+    const cycleBranchId = currentScope.branchId ?? null;
+    const cycleStationId = currentScope.stationId;
     let refreshedThisCycle = false;
 
     for (const entry of pending) {
         if (entry.nextRetryAt && new Date(entry.nextRetryAt).getTime() > Date.now()) {
             continue;
+        }
+
+        // Verify authentication, active user, session, and API target remain unchanged during sync cycle.
+        const latestToken = getAccessToken();
+        if (!latestToken) {
+            break;
+        }
+        if (resolveActiveApiBaseUrl() !== baseUrl) {
+            break;
+        }
+        const liveRuntime = runtimeScopeProvider?.();
+        if (
+            !liveRuntime
+            || Number(liveRuntime.userId) !== Number(cycleUserId)
+            || (liveRuntime.sessionId ?? null) !== cycleSessionId
+            || (liveRuntime.branchId ?? null) !== cycleBranchId
+            || liveRuntime.stationId !== cycleStationId
+        ) {
+            break;
         }
 
         const scopeCheck = hasMatchingOutboxScope(entry.scope, currentScope);
@@ -439,6 +493,32 @@ async function performPendingOrderSync(): Promise<void> {
         }
 
         await outboxStore.update(entry.id, { status: 'syncing' });
+
+        // On retries of ambiguous attempts, check if the server already committed the operation.
+        if (entry.attemptCount > 0) {
+            try {
+                const lookup = await apiFetch<{ found?: boolean; result?: Record<string, unknown> }>(
+                    baseUrl,
+                    `/pos/operations/${encodeURIComponent(entry.clientOrderUuid)}`,
+                    { method: 'GET', skipAuthRefresh: true },
+                    token
+                );
+                if (lookup?.found) {
+                    await outboxStore.update(entry.id, {
+                        status: 'synced',
+                        syncedAt: new Date().toISOString(),
+                        serverResult: lookup.result || {},
+                        error: undefined,
+                        errorCode: undefined,
+                        nextRetryAt: undefined
+                    });
+                    continue;
+                }
+            } catch {
+                // Proceed to attemptSync / standard error handling if lookup did not resolve it
+            }
+        }
+
         const path = entry.kind === 'add-items' && entry.orderId
             ? `/pos/orders/${entry.orderId}/add-items`
             : '/pos/orders';

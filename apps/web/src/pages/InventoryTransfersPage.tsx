@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Card, CardContent, CardHeader, CardTitle, Column, Input, PageHeader, Select, Table, useToast } from '@dms/ui';
 import { BackButton } from '../components/BackButton';
 import PermissionGate from '../components/PermissionGate';
@@ -24,6 +24,7 @@ export const InventoryTransfersPage: React.FC = () => {
     const [description, setDescription] = useState('');
     const [isSaving, setIsSaving] = useState(false);
     const [error, setError] = useState('');
+    const opUuidRef = useRef<{ uuid: string; fingerprint: string } | null>(null);
 
     const loadItems = useCallback(async () => {
         try {
@@ -82,20 +83,29 @@ export const InventoryTransfersPage: React.FC = () => {
             return;
         }
 
+        const payload = {
+            from_branch_id: Number(fromBranch),
+            to_branch_id: Number(toBranch),
+            product_id: Number(productId),
+            quantity: Number(quantity),
+            reason: reason.trim(),
+            reference_id: reference.trim() || undefined,
+            description: description.trim() || undefined
+        };
+        const fingerprint = JSON.stringify(payload);
+        if (!opUuidRef.current || opUuidRef.current.fingerprint !== fingerprint) {
+            opUuidRef.current = { uuid: crypto.randomUUID(), fingerprint };
+        }
         setIsSaving(true);
         try {
             await api('/inventory/transfers', {
                 method: 'POST',
                 body: JSON.stringify({
-                    from_branch_id: Number(fromBranch),
-                    to_branch_id: Number(toBranch),
-                    product_id: Number(productId),
-                    quantity: Number(quantity),
-                    reason: reason.trim(),
-                    reference_id: reference.trim() || undefined,
-                    description: description.trim() || undefined
+                    ...payload,
+                    clientOperationUuid: opUuidRef.current.uuid
                 })
             });
+            opUuidRef.current = null;
             toast.success(t('toast.inventory.transferCreated'));
             setQuantity('1');
             setReason('');

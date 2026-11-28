@@ -9,6 +9,7 @@ import {
     enterRestoreLock,
     exitRestoreLock,
     markRestartRequired,
+    tryEnterRestoreLock,
     waitForRestoreDrain
 } from '../runtime/runtimeLifecycle';
 
@@ -130,36 +131,25 @@ export class BackupService {
     }
 
     async restoreBackup(filename: string): Promise<void> {
-        const backupPath = this.resolveBackupFile(filename);
         const dbPath = resolveDbPath();
-
-        if (!fs.existsSync(backupPath)) {
-            throw new Error('Backup file not found');
-        }
-
         if (dbPath === ':memory:') {
             throw new Error('Cannot restore to an in-memory database');
         }
-
         if (!this.db.open) {
             throw new AppError('RESTORE_RESTART_REQUIRED', 503);
         }
 
-        this.assertIntegrity(backupPath);
-
-        const openSession = this.db.prepare(`
-            SELECT id
-            FROM pos_sessions
-            WHERE status = 'OPEN'
-            LIMIT 1
-        `).get();
-
-        if (openSession) {
-            throw new AppError('POS_SESSIONS_OPEN', 409, { message: 'Cannot restore backup while POS sessions are open' });
+        // Acquire restore lock BEFORE any await so concurrent restore requests fail deterministically.
+        if (!tryEnterRestoreLock()) {
+            throw new AppError('CONFLICT', 409, { reason: 'restore_already_in_progress' });
         }
 
-        enterRestoreLock();
         let connectionClosed = false;
+        let safetyBackupVerified = false;
+        let restoreSucceeded = false;
+        let rollbackSucceeded = false;
+        let restartRequired = false;
+
         const safetyBackupPath = path.join(
             path.dirname(dbPath),
             `.restore-safety-${process.pid}-${crypto.randomUUID()}.sqlite`
@@ -167,19 +157,36 @@ export class BackupService {
         const stagedRestorePath = `${dbPath}.restore-${crypto.randomUUID()}.tmp`;
 
         try {
+            const backupPath = this.resolveBackupFile(filename);
+            if (!fs.existsSync(backupPath)) {
+                throw new Error('Backup file not found');
+            }
+            this.assertIntegrity(backupPath);
+
             await waitForRestoreDrain();
+
+            // Re-verify open POS sessions after all active operations have drained.
+            const openSession = this.db.prepare(`
+                SELECT id
+                FROM pos_sessions
+                WHERE status = 'OPEN'
+                LIMIT 1
+            `).get();
+            if (openSession) {
+                throw new AppError('POS_SESSIONS_OPEN', 409, { message: 'Cannot restore backup while POS sessions are open' });
+            }
 
             // Capture a consistent safety snapshot (including WAL committed frames) before closing SQLite.
             await this.db.backup(safetyBackupPath);
             this.assertIntegrity(safetyBackupPath);
+            safetyBackupVerified = true;
 
-            // Close SQLite connections before manipulating DB/WAL/SHM files.
-            resetDatabaseInstance();
+            // Close SQLite connections before manipulating DB/WAL/SHM files, preserving restore lock.
+            resetDatabaseInstance({ preserveRestoreLock: true });
             if (this.db.open) {
                 this.db.close();
             }
             connectionClosed = true;
-            // Keep restore lock active until process restart or rollback finishes.
             enterRestoreLock();
 
             // Clear old WAL/SHM after connection close so stale frames are never replayed over restored DB.
@@ -191,26 +198,57 @@ export class BackupService {
                 fs.rmSync(dbPath, { force: true });
                 fs.renameSync(stagedRestorePath, dbPath);
                 this.assertIntegrity(dbPath);
-                fs.rmSync(safetyBackupPath, { force: true });
+
+                restoreSucceeded = true;
+                restartRequired = true;
                 markRestartRequired();
-            } catch (err) {
+                fs.rmSync(safetyBackupPath, { force: true });
+            } catch (restoreErr) {
                 fs.rmSync(stagedRestorePath, { force: true });
                 this.removeSidecarFiles(dbPath);
-                if (fs.existsSync(safetyBackupPath)) {
-                    fs.copyFileSync(safetyBackupPath, dbPath);
-                    this.assertIntegrity(dbPath);
-                    fs.rmSync(safetyBackupPath, { force: true });
+
+                if (safetyBackupVerified && fs.existsSync(safetyBackupPath)) {
+                    try {
+                        fs.copyFileSync(safetyBackupPath, dbPath);
+                        this.assertIntegrity(dbPath);
+                        rollbackSucceeded = true;
+                        restartRequired = true;
+                        markRestartRequired();
+                        fs.rmSync(safetyBackupPath, { force: true });
+                    } catch (rollbackErr) {
+                        // Preserve safetyBackupPath intentionally so an administrator can rescue the database.
+                        console.error(
+                            `[RESTORE_ROLLBACK_FAILED] Rescue safety backup preserved at: ${safetyBackupPath}`,
+                            rollbackErr
+                        );
+                        enterRestoreLock();
+                        markRestartRequired();
+                        throw new AppError('RESTORE_ROLLBACK_FAILED', 500, {
+                            rescueBackupFilename: path.basename(safetyBackupPath),
+                            safetyBackupPath
+                        });
+                    }
                 }
-                throw err;
+                throw restoreErr;
             }
         } catch (err) {
             fs.rmSync(stagedRestorePath, { force: true });
-            fs.rmSync(safetyBackupPath, { force: true });
             if (!connectionClosed) {
+                if (safetyBackupVerified && fs.existsSync(safetyBackupPath)) {
+                    fs.rmSync(safetyBackupPath, { force: true });
+                }
                 exitRestoreLock();
-            } else {
-                // Connection is closed; callers must not continue using the closed connection.
+            } else if (restoreSucceeded || rollbackSucceeded) {
+                if (fs.existsSync(safetyBackupPath)) {
+                    fs.rmSync(safetyBackupPath, { force: true });
+                }
                 markRestartRequired();
+            } else {
+                // Keep restore lock & safety backup untouched on unrecovered failure.
+                enterRestoreLock();
+                if (!restartRequired) {
+                    markRestartRequired();
+                }
             }
             throw err;
         }

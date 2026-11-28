@@ -70,8 +70,9 @@ function migrationTableExists(db: Database): boolean {
     return Boolean(row);
 }
 
-export function migrateDatabase(db: Database, options: { dbPath: string; migrationsDir?: string }): MigrationRunResult {
-    const loaded = loadMigrations(options.migrationsDir);
+export function migrateDatabase(db: Database, options: { dbPath: string; migrationsDir?: string; maxVersion?: string }): MigrationRunResult {
+    const loaded = loadMigrations(options.migrationsDir)
+        .filter(({ migration }) => !options.maxVersion || migration.version <= options.maxVersion);
     const appliedVersions = migrationTableExists(db) ? getAppliedVersions(db) : new Set<string>();
     const pending = loaded.filter(({ migration }) => !appliedVersions.has(migration.version));
     const backup = pending.length > 0

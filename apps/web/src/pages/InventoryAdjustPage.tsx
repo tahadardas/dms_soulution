@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Card, CardContent, CardHeader, CardTitle, Column, Input, PageHeader, Select, Table, useToast } from '@dms/ui';
 import { BackButton } from '../components/BackButton';
 import PermissionGate from '../components/PermissionGate';
@@ -28,6 +28,7 @@ export const InventoryAdjustPage: React.FC = () => {
     const [description, setDescription] = useState('');
     const [isSaving, setIsSaving] = useState(false);
     const [error, setError] = useState('');
+    const opUuidRef = useRef<{ uuid: string; fingerprint: string } | null>(null);
 
     const loadItems = useCallback(async () => {
         try {
@@ -94,21 +95,30 @@ export const InventoryAdjustPage: React.FC = () => {
             setError(t('errors.inventory.adjustReasonRequired'));
             return;
         }
+        const payload = {
+            type,
+            product_id: Number(productId),
+            quantity: effectiveQuantity,
+            unit_cost: unitCost ? Number(unitCost) : undefined,
+            reason: reason.trim() || undefined,
+            reference_id: reference.trim() || undefined,
+            description: description.trim() || undefined,
+            branch_id: branchId ? Number(branchId) : undefined
+        };
+        const fingerprint = JSON.stringify(payload);
+        if (!opUuidRef.current || opUuidRef.current.fingerprint !== fingerprint) {
+            opUuidRef.current = { uuid: crypto.randomUUID(), fingerprint };
+        }
         setIsSaving(true);
         try {
             await api('/inventory/movements', {
                 method: 'POST',
                 body: JSON.stringify({
-                    type,
-                    product_id: Number(productId),
-                    quantity: effectiveQuantity,
-                    unit_cost: unitCost ? Number(unitCost) : undefined,
-                    reason: reason.trim() || undefined,
-                    reference_id: reference.trim() || undefined,
-                    description: description.trim() || undefined,
-                    branch_id: branchId ? Number(branchId) : undefined
+                    ...payload,
+                    clientOperationUuid: opUuidRef.current.uuid
                 })
             });
+            opUuidRef.current = null;
             toast.success(t('toast.inventory.adjustSaved'));
             setQuantity('1');
             setUnitCost('');
