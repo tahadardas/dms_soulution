@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { listTrackedSensitiveFiles } = require('./check-sensitive-files');
 
 const root = path.resolve(__dirname, '..');
 const apps = path.join(root, 'apps');
@@ -20,6 +21,15 @@ const checks = [
 console.log('--- DMS SOULUTION Package Verification ---');
 
 let failed = false;
+
+const trackedSensitiveFiles = listTrackedSensitiveFiles(root);
+if (trackedSensitiveFiles.length > 0) {
+  console.log(`[FAIL] Git tracks runtime data or secret-bearing files: ${trackedSensitiveFiles.join(', ')}`);
+  failed = true;
+} else {
+  console.log('[PASS] Git does not track runtime databases, backups, or environment files');
+}
+
 checks.forEach(check => {
   if (fs.existsSync(check.path)) {
     console.log(`[PASS] ${check.name}`);
@@ -53,6 +63,18 @@ assertContent('Desktop runtime contains isolated Host and Client policies', path
   /CONNECT_WORKSTATION/,
   /DMS-Agent/,
   /serverInstallationId/
+]);
+assertContent('Desktop main process wires the complete LAN setup contract', path.join(apps, 'desktop', 'src', 'main.ts'), [
+  /runtime:testServer/,
+  /runtime:pairWorkstation/,
+  /runtime:configureLocal/,
+  /runtime:getStatus/,
+  /runtime:requestModeSelection/,
+  /runtime:switchToSingle/,
+  /decideRuntimeStartup\(runtimeConfig, isHostServiceProcess\)/,
+  /safeStorage\.encryptString/,
+  /DMS-Agent/,
+  /\/lan\/pair/
 ]);
 assertContent('Upgraded Single PC installs receive the one-time LAN role selector', path.join(apps, 'desktop', 'src', 'runtimeConfig.ts'), [
   /lanModeSelectionVersion/,

@@ -8,48 +8,62 @@ export class ReportingService {
         this.db = db;
     }
 
-    getDashboardStats(startDate: string, endDate: string) {
-        // 1. Sales & Orders
-        // Query journal entries for Sales (Source = POS_SALES, Account Type = REVENUE)
-        // Or simpler: Aggregate inventory movements of type 'SALE' for Revenue/COGS approximation?
-        // Let's use Accounting data for financial accuracy.
+    getDashboardStats(startDate: string, endDate: string, branchId?: number) {
+        const branchJournalClause = branchId !== undefined ? 'AND je.branch_id = ?' : '';
+        const branchParams: any[] = branchId !== undefined ? [branchId] : [];
+        const baseDebitExpr = `
+            CASE
+                WHEN COALESCE(jl.base_debit, 0) != 0 OR COALESCE(jl.base_credit, 0) != 0 THEN COALESCE(jl.base_debit, 0)
+                WHEN COALESCE(NULLIF(je.currency_code, ''), 'SYP') = COALESCE(NULLIF(je.base_currency_code, ''), 'SYP')
+                     AND COALESCE(je.exchange_rate, 1) = 1 THEN COALESCE(jl.debit, 0)
+                ELSE COALESCE(jl.base_debit, 0)
+            END
+        `;
+        const baseCreditExpr = `
+            CASE
+                WHEN COALESCE(jl.base_debit, 0) != 0 OR COALESCE(jl.base_credit, 0) != 0 THEN COALESCE(jl.base_credit, 0)
+                WHEN COALESCE(NULLIF(je.currency_code, ''), 'SYP') = COALESCE(NULLIF(je.base_currency_code, ''), 'SYP')
+                     AND COALESCE(je.exchange_rate, 1) = 1 THEN COALESCE(jl.credit, 0)
+                ELSE COALESCE(jl.base_credit, 0)
+            END
+        `;
 
-        // Revenue: Credit sum on REVENUE accounts
         const revenue = this.db.prepare(`
-            SELECT SUM(jl.credit - jl.debit) as total
+            SELECT SUM((${baseCreditExpr}) - (${baseDebitExpr})) as total
             FROM journal_lines jl
             JOIN accounts a ON jl.account_id = a.id
             JOIN journal_entries je ON jl.entry_id = je.id
             WHERE a.type = 'REVENUE'
             AND datetime(je.date) BETWEEN datetime(?) AND datetime(?)
             AND je.posted = 1
-        `).get(startDate, endDate) as { total: number };
+            ${branchJournalClause}
+        `).get(startDate, endDate, ...branchParams) as { total: number };
 
-        // COGS: Debit sum on EXPENSE accounts (specifically COGS)
-        // Adjust filter for 'Cost of Goods Sold' code '5100' or similar
         const cogs = this.db.prepare(`
-            SELECT SUM(jl.debit - jl.credit) as total
+            SELECT SUM((${baseDebitExpr}) - (${baseCreditExpr})) as total
             FROM journal_lines jl
             JOIN accounts a ON jl.account_id = a.id
             JOIN journal_entries je ON jl.entry_id = je.id
             WHERE a.code LIKE '51%' 
             AND datetime(je.date) BETWEEN datetime(?) AND datetime(?)
             AND je.posted = 1
-        `).get(startDate, endDate) as { total: number };
+            ${branchJournalClause}
+        `).get(startDate, endDate, ...branchParams) as { total: number };
 
-        // Low Stock
+        const stockBranchFilter = branchId !== undefined ? 'WHERE branch_id = ?' : '';
         const lowStock = this.db.prepare(`
             SELECT count(*) as count
             FROM products p
             LEFT JOIN (
                 SELECT product_id, SUM(quantity_on_hand) as stock_quantity
                 FROM inventory_stock
+                ${stockBranchFilter}
                 GROUP BY product_id
             ) stock ON stock.product_id = p.id
             WHERE p.min_stock_level IS NOT NULL
               AND COALESCE(stock.stock_quantity, 0) <= p.min_stock_level
               AND p.type = 'RAW_MATERIAL'
-        `).get() as { count: number };
+        `).get(...branchParams) as { count: number };
 
         const lowStockItems = this.db.prepare(`
             SELECT p.id, p.name, COALESCE(stock.stock_quantity, 0) as stock_quantity, p.min_stock_level
@@ -57,6 +71,7 @@ export class ReportingService {
             LEFT JOIN (
                 SELECT product_id, SUM(quantity_on_hand) as stock_quantity
                 FROM inventory_stock
+                ${stockBranchFilter}
                 GROUP BY product_id
             ) stock ON stock.product_id = p.id
             WHERE p.min_stock_level IS NOT NULL
@@ -64,21 +79,22 @@ export class ReportingService {
               AND p.type = 'RAW_MATERIAL'
             ORDER BY stock_quantity ASC
             LIMIT 10
-        `).all();
+        `).all(...branchParams);
 
-        // Order Count (approx from movements or journals)
         const orders = this.db.prepare(`
             SELECT count(DISTINCT source_id) as count
-            FROM journal_entries
-            WHERE source_type = 'POS_SALES'
-            AND datetime(date) BETWEEN datetime(?) AND datetime(?)
-        `).get(startDate, endDate) as { count: number };
+            FROM journal_entries je
+            WHERE je.source_type = 'POS_SALES'
+            AND je.posted = 1
+            AND datetime(je.date) BETWEEN datetime(?) AND datetime(?)
+            ${branchJournalClause}
+        `).get(startDate, endDate, ...branchParams) as { count: number };
 
         const totalSales = revenue.total || 0;
         const totalCOGS = cogs.total || 0;
         const totalOrders = orders.count || 0;
 
-        const cashOnHand = new CashReconciliationService(this.db).getOpenSessions().expectedCash;
+        const cashOnHand = new CashReconciliationService(this.db).getOpenSessions(branchId).expectedCash;
 
         return {
             totalSales,
@@ -92,20 +108,40 @@ export class ReportingService {
         };
     }
 
-    getDailySales(startDate: string, endDate: string) {
+    getDailySales(startDate: string, endDate: string, branchId?: number) {
+        const branchClause = branchId !== undefined ? 'AND je.branch_id = ?' : '';
+        const params: any[] = [startDate, endDate];
+        if (branchId !== undefined) params.push(branchId);
+        const baseDebitExpr = `
+            CASE
+                WHEN COALESCE(jl.base_debit, 0) != 0 OR COALESCE(jl.base_credit, 0) != 0 THEN COALESCE(jl.base_debit, 0)
+                WHEN COALESCE(NULLIF(je.currency_code, ''), 'SYP') = COALESCE(NULLIF(je.base_currency_code, ''), 'SYP')
+                     AND COALESCE(je.exchange_rate, 1) = 1 THEN COALESCE(jl.debit, 0)
+                ELSE COALESCE(jl.base_debit, 0)
+            END
+        `;
+        const baseCreditExpr = `
+            CASE
+                WHEN COALESCE(jl.base_debit, 0) != 0 OR COALESCE(jl.base_credit, 0) != 0 THEN COALESCE(jl.base_credit, 0)
+                WHEN COALESCE(NULLIF(je.currency_code, ''), 'SYP') = COALESCE(NULLIF(je.base_currency_code, ''), 'SYP')
+                     AND COALESCE(je.exchange_rate, 1) = 1 THEN COALESCE(jl.credit, 0)
+                ELSE COALESCE(jl.base_credit, 0)
+            END
+        `;
         return this.db.prepare(`
             SELECT 
                 date(je.date) as date,
-                SUM(jl.credit - jl.debit) as revenue
+                SUM((${baseCreditExpr}) - (${baseDebitExpr})) as revenue
             FROM journal_entries je
             JOIN journal_lines jl ON je.id = jl.entry_id
             JOIN accounts a ON jl.account_id = a.id
             WHERE a.type = 'REVENUE'
             AND datetime(je.date) BETWEEN datetime(?) AND datetime(?)
             AND je.posted = 1
+            ${branchClause}
             GROUP BY date(je.date)
             ORDER BY date(je.date)
-        `).all(startDate, endDate);
+        `).all(...params);
     }
 
     getDailyExceptions() {
@@ -159,25 +195,73 @@ export class ReportingService {
         if (groupBy === 'payment') {
             const params: any[] = [filters.startDate, filters.endDate];
             if (filters.branchId) params.push(filters.branchId);
+            const basePaymentAmountExpr = `
+                CASE
+                    WHEN COALESCE(p.base_total_amount, 0) > 0 THEN p.base_total_amount
+                    WHEN COALESCE(NULLIF(p.currency_code, ''), 'SYP') = COALESCE(NULLIF(p.base_currency_code, ''), 'SYP')
+                         AND COALESCE(p.exchange_rate, 1) = 1 THEN ABS(p.amount)
+                    ELSE 0
+                END
+            `;
             const items = this.db.prepare(`
                 SELECT
                     COALESCE(p.method, 'CASH') as key,
                     COALESCE(p.method, 'CASH') as label,
                     COUNT(DISTINCT p.order_id) as orders,
-                    SUM(CASE WHEN p.type = 'REFUND' THEN -p.amount ELSE p.amount END) as revenue
+                    SUM(CASE WHEN p.type = 'REFUND' THEN -(${basePaymentAmountExpr}) ELSE (${basePaymentAmountExpr}) END) as revenue,
+                    SUM(CASE WHEN p.type IN ('PAYMENT', 'DELIVERY_COLLECTION') AND p.method <> 'CREDIT' THEN (${basePaymentAmountExpr}) ELSE 0 END) as collected_receipts,
+                    SUM(CASE WHEN p.type = 'PAYMENT' AND p.method = 'CREDIT' THEN (${basePaymentAmountExpr}) ELSE 0 END) as credit_sales,
+                    SUM(CASE WHEN p.type = 'REFUND' THEN (${basePaymentAmountExpr}) ELSE 0 END) as refunds
                 FROM payments p
                 LEFT JOIN orders o ON o.id = p.order_id
                 JOIN pos_sessions s ON s.id = COALESCE(p.session_id, o.session_id)
                 WHERE datetime(p.created_at) BETWEEN datetime(?) AND datetime(?)
                   AND (
-                    (p.type = 'PAYMENT' AND p.status = 'COMPLETED')
+                    (p.type IN ('PAYMENT', 'DELIVERY_COLLECTION') AND p.status = 'COMPLETED')
                     OR (p.type = 'REFUND' AND p.status = 'REFUNDED')
                   )
                   ${branchClause}
                 GROUP BY COALESCE(p.method, 'CASH')
                 ORDER BY revenue DESC
-            `).all(...params);
-            return { items, groupBy };
+            `).all(...params) as any[];
+
+            const pendingBranchClause = filters.branchId ? 'AND COALESCE(o.branch_id, s.branch_id) = ?' : '';
+            const pendingParams: any[] = [filters.startDate, filters.endDate];
+            if (filters.branchId) pendingParams.push(filters.branchId);
+            const pendingDelivery = this.db.prepare(`
+                SELECT COALESCE(SUM(
+                    CASE
+                        WHEN COALESCE(o.base_total_amount, 0) > 0 THEN o.base_total_amount
+                        WHEN COALESCE(NULLIF(o.currency_code, ''), 'SYP') = COALESCE(NULLIF(o.base_currency_code, ''), 'SYP')
+                             AND COALESCE(o.exchange_rate, 1) = 1 THEN o.total_amount
+                        ELSE 0
+                    END
+                ), 0) as amount
+                FROM orders o
+                LEFT JOIN pos_sessions s ON s.id = o.session_id
+                WHERE o.status = 'PENDING_DELIVERY'
+                  AND o.payment_status = 'UNPAID'
+                  AND datetime(o.created_at) BETWEEN datetime(?) AND datetime(?)
+                  ${pendingBranchClause}
+            `).get(...pendingParams) as { amount: number };
+
+            const summary = items.reduce((acc, row) => ({
+                revenue: acc.revenue + Number(row.revenue || 0),
+                collectedReceipts: acc.collectedReceipts + Number(row.collected_receipts || 0),
+                cashCollected: acc.cashCollected + (row.key === 'CASH' ? Number(row.collected_receipts || 0) : 0),
+                creditSales: acc.creditSales + Number(row.credit_sales || 0),
+                refunds: acc.refunds + Number(row.refunds || 0),
+                pendingDelivery: acc.pendingDelivery
+            }), {
+                revenue: 0,
+                collectedReceipts: 0,
+                cashCollected: 0,
+                creditSales: 0,
+                refunds: 0,
+                pendingDelivery: Number(pendingDelivery?.amount || 0)
+            });
+
+            return { items, groupBy, summary };
         }
 
         const activityParams: any[] = [filters.startDate, filters.endDate];
@@ -240,6 +324,14 @@ export class ReportingService {
         if (filters.groupBy === 'payment') {
             const paymentParams: any[] = [filters.startDate, filters.endDate, filters.key];
             if (filters.branchId) paymentParams.push(filters.branchId);
+            const basePaymentAmountExpr = `
+                CASE
+                    WHEN COALESCE(p.base_total_amount, 0) > 0 THEN p.base_total_amount
+                    WHEN COALESCE(NULLIF(p.currency_code, ''), 'SYP') = COALESCE(NULLIF(p.base_currency_code, ''), 'SYP')
+                         AND COALESCE(p.exchange_rate, 1) = 1 THEN ABS(p.amount)
+                    ELSE 0
+                END
+            `;
 
             const items = this.db.prepare(`
                 SELECT
@@ -247,7 +339,7 @@ export class ReportingService {
                     o.id as order_id,
                     o.order_number,
                     p.created_at,
-                    CASE WHEN p.type = 'REFUND' THEN -p.amount ELSE p.amount END as total_amount,
+                    CASE WHEN p.type = 'REFUND' THEN -(${basePaymentAmountExpr}) ELSE (${basePaymentAmountExpr}) END as total_amount,
                     COALESCE(p.method, 'CASH') as payment_method,
                     p.type as transaction_type,
                     je.id as journal_entry_id
@@ -262,11 +354,15 @@ export class ReportingService {
                     ORDER BY r.created_at DESC
                     LIMIT 1
                 ) ELSE p.order_id END
-                AND je.source_type = CASE WHEN p.type = 'REFUND' THEN 'POS_RETURNS' ELSE 'POS_SALES' END
+                AND je.source_type = CASE
+                    WHEN p.type = 'REFUND' THEN 'POS_RETURNS'
+                    WHEN p.type = 'DELIVERY_COLLECTION' THEN 'POS_DELIVERY_COLLECTION'
+                    ELSE 'POS_SALES'
+                END
                 WHERE datetime(p.created_at) BETWEEN datetime(?) AND datetime(?)
                   AND COALESCE(p.method, 'CASH') = ?
                   AND (
-                    (p.type = 'PAYMENT' AND p.status = 'COMPLETED')
+                    (p.type IN ('PAYMENT', 'DELIVERY_COLLECTION') AND p.status = 'COMPLETED')
                     OR (p.type = 'REFUND' AND p.status = 'REFUNDED')
                   )
                   ${branchClause}

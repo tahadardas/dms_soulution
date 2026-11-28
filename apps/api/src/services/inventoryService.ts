@@ -15,6 +15,7 @@ import {
     syncLegacyProductStock,
     upsertStockRow
 } from '../repositories/inventory.repository';
+import { normalizePagination } from '../utils/pagination';
 
 export interface ProductFilters {
     search?: string;
@@ -422,9 +423,7 @@ export class InventoryService {
     }
 
     getProducts(filters: ProductFilters = {}) {
-        const page = filters.page || 1;
-        const pageSize = filters.pageSize || 20;
-        const offset = (page - 1) * pageSize;
+        const { page, pageSize, offset } = normalizePagination(filters, { defaultPageSize: 20, maxPageSize: 200 });
         const clauses: string[] = [];
         const params: any[] = [];
         const search = (filters.search || '').trim();
@@ -472,7 +471,10 @@ export class InventoryService {
     }
 
     getPOSProducts(search: string, page: number, pageSize: number, categoryId?: number) {
-        const offset = (page - 1) * pageSize;
+        const pagination = normalizePagination({ page, pageSize }, { defaultPageSize: 20, maxPageSize: 200 });
+        page = pagination.page;
+        pageSize = pagination.pageSize;
+        const offset = pagination.offset;
         const clauses: string[] = ['p.is_active = 1', "p.type <> 'RAW_MATERIAL'"];
         const params: any[] = [];
         const q = (search || '').trim();
@@ -1466,9 +1468,7 @@ export class InventoryService {
     }
 
     listInventoryItems(filters: InventoryItemFilters = {}) {
-        const page = filters.page || 1;
-        const pageSize = filters.pageSize || 20;
-        const offset = (page - 1) * pageSize;
+        const { page, pageSize, offset } = normalizePagination(filters, { defaultPageSize: 20, maxPageSize: 200 });
         const clauses: string[] = [];
         const params: any[] = [];
 

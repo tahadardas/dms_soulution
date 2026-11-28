@@ -190,7 +190,7 @@
   border-radius: 999px;
   background: var(--pos-bg);
   color: var(--pos-text-secondary);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -220,7 +220,7 @@
 
 .pos-operation-field > small {
   color: var(--pos-text-tertiary);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -315,7 +315,7 @@ textarea.pos-operation-input {
   border-radius: 999px;
   background: var(--pos-warning-light);
   color: var(--pos-warning);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 750;
   vertical-align: middle;
 }
@@ -407,7 +407,7 @@ textarea.pos-operation-input {
 .pos-return-order__summary span,
 .pos-collect-summary span {
   color: var(--pos-text-tertiary);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .pos-return-order__summary strong,
@@ -581,7 +581,7 @@ textarea.pos-operation-input {
 
 .pos-order-card__header span {
   color: var(--pos-text-tertiary);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .pos-order-card__header strong {
@@ -643,7 +643,7 @@ textarea.pos-operation-input {
 .pos-order-card__detail small {
   direction: ltr;
   color: var(--pos-text-tertiary);
-  font-size: 11px;
+  font-size: 12px;
   text-align: start;
 }
 
@@ -1000,6 +1000,68 @@ textarea.pos-operation-input {
 }
 
 @media (max-width: 720px) {
+  .pos-activity-table-wrap {
+    overflow: visible;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .pos-activity-table {
+    min-width: 0;
+    display: block;
+  }
+
+  .pos-activity-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .pos-activity-table tbody,
+  .pos-activity-table tr,
+  .pos-activity-table td {
+    display: block;
+    width: 100%;
+  }
+
+  .pos-activity-table tr {
+    margin-bottom: 12px;
+    overflow: hidden;
+    border: 1px solid var(--pos-border);
+    border-radius: var(--pos-radius-md);
+    background: var(--pos-surface);
+    box-shadow: var(--pos-shadow-xs);
+  }
+
+  .pos-activity-table td {
+    min-height: 44px;
+    padding: 10px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    text-align: end;
+  }
+
+  .pos-activity-table td::before {
+    content: attr(data-label);
+    flex: 0 0 38%;
+    color: var(--pos-text-secondary);
+    font-weight: 700;
+    text-align: start;
+  }
+
+  .pos-activity-table td:last-child {
+    border-bottom: 0;
+  }
+
   .pos-activity-modal {
     height: calc(100dvh - 16px);
   }

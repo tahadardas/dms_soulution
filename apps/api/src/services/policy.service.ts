@@ -1,19 +1,24 @@
 import { Database as DatabaseType } from 'better-sqlite3';
 import { getDB } from '../database';
 import { SettingsService } from './settingsService';
-import { AuditService } from './audit';
 import bcrypt from 'bcryptjs';
 import { PERMISSIONS } from '../config/permissions';
+import type { PermissionCode } from '../config/permissions';
 import { PermissionService } from './permissionService';
 import { CashReconciliationService } from './cashReconciliationService';
+import { AccessScopeService } from './accessScopeService';
+import { AppError } from '../errors/errorContract';
+import { redactAuditDetails } from './audit';
 
 export class PolicyService {
     private db: DatabaseType;
     private settingsService: SettingsService;
+    private accessScope: AccessScopeService;
 
     constructor(db?: DatabaseType) {
         this.db = db || getDB();
         this.settingsService = new SettingsService(this.db);
+        this.accessScope = new AccessScopeService(this.db);
     }
 
     private getSettings() {
@@ -25,7 +30,7 @@ export class PolicyService {
     }
 
     // --- Approvals & Audits ---
-    
+
     async requireManagerApproval(
         managerUsername?: string,
         managerPassword?: string,
@@ -34,7 +39,7 @@ export class PolicyService {
         entityId?: string,
         requestedBy?: number,
         reason?: string,
-        requiredPermission?: string
+        requiredPermission?: PermissionCode
     ) {
         if (!managerUsername || !managerPassword) {
             throw new Error('Manager approval is required for this action.');
@@ -50,35 +55,19 @@ export class PolicyService {
             throw new Error('بيانات المدير غير صحيحة.');
         }
 
-        // Check if manager account is active (not deleted/disabled)
         if (manager.is_active !== undefined && manager.is_active !== null && Number(manager.is_active) === 0) {
             throw new Error('بيانات المدير غير صحيحة.');
         }
 
-        // Prevent self-approval if policy disallows it
         const settings = this.getSettings();
         if (settings.preventSelfApproval !== false && requestedBy && manager.id === requestedBy) {
             throw new Error('لا يمكن للمستخدم الموافقة على عمليته الخاصة.');
         }
 
-        // Strictly enforce permissions
-        const permCodes = new Set(new PermissionService(this.db).getEffectivePermissions(manager.id, manager.role_id));
-
-        // Manager must have either ALL_ACCESS, MANAGER_APPROVAL, or the specific required permission
-        const hasApprovalAuthority =
-            permCodes.has('ALL_ACCESS') ||
-            permCodes.has('MANAGER_APPROVAL') ||
-            (requiredPermission ? permCodes.has(requiredPermission) : false);
-
-        // Fallback: if no requiredPermission is passed, also accept legacy broad permissions
-        const hasLegacyAuthority = !requiredPermission && (
-            permCodes.has(PERMISSIONS.POS_VOID) ||
-            permCodes.has(PERMISSIONS.POS_DISCOUNT) ||
-            permCodes.has(PERMISSIONS.POS_CLOSE_SESSION) ||
-            permCodes.has(PERMISSIONS.POS_RETURNS)
-        );
-
-        if (!hasApprovalAuthority && !hasLegacyAuthority) {
+        const permissionService = new PermissionService(this.db);
+        const approvalPermissions: PermissionCode[] = [PERMISSIONS.MANAGER_APPROVAL];
+        if (requiredPermission) approvalPermissions.push(requiredPermission);
+        if (!permissionService.hasAnyPermission(manager.id, manager.role_id, approvalPermissions)) {
             throw new Error('هذا المستخدم لا يملك صلاحية الموافقة على هذه العملية.');
         }
 
@@ -89,7 +78,6 @@ export class PolicyService {
 
         const result = insert.run(action, entityType, entityId, requestedBy, manager.id, reason || null);
 
-        // Write audit log for the approval
         this.writeAuditLog({
             userId: manager.id,
             action: `MANAGER_APPROVAL:${action || 'UNKNOWN'}`,
@@ -102,7 +90,7 @@ export class PolicyService {
         return { approvalId: result.lastInsertRowid, managerId: manager.id };
     }
 
-    writeAuditLog(input: { userId: number, action: string, entityType: string, entityId?: string, oldValue?: any, newValue?: any, reason?: string, approvedBy?: number, ipAddress?: string, userAgent?: string }) {
+    writeAuditLog(input: { userId: number; action: string; entityType: string; entityId?: string; oldValue?: any; newValue?: any; reason?: string; approvedBy?: number; ipAddress?: string; userAgent?: string }) {
         this.db.prepare(`
             INSERT INTO audit_logs (user_id, action, entity_type, entity_id, old_value, new_value, reason, approved_by, ip_address, user_agent)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -111,8 +99,8 @@ export class PolicyService {
             input.action,
             input.entityType,
             input.entityId || null,
-            input.oldValue ? JSON.stringify(input.oldValue) : null,
-            input.newValue ? JSON.stringify(input.newValue) : null,
+            input.oldValue ? JSON.stringify(redactAuditDetails(input.oldValue)) : null,
+            input.newValue ? JSON.stringify(redactAuditDetails(input.newValue)) : null,
             input.reason || null,
             input.approvedBy || null,
             input.ipAddress || null,
@@ -122,13 +110,19 @@ export class PolicyService {
 
     // --- Session Policies ---
 
-    validateOpenSession(input: { userId: number, openingCash: number, stationId?: string }) {
+    validateOpenSession(input: { userId: number; openingCash: number; stationId?: string }) {
         if (input.stationId) {
-            const existingStation = this.db.prepare(
-                "SELECT id FROM pos_sessions WHERE station_id = ? AND status = 'OPEN'"
-            ).get(input.stationId);
-            if (existingStation) {
-                throw new Error('توجد جلسة مفتوحة بالفعل لنقطة البيع / المحطة الحالية.');
+            const existingOwnStation = this.db.prepare(
+                "SELECT id FROM pos_sessions WHERE station_id = ? AND user_id = ? AND status = 'OPEN'"
+            ).get(input.stationId, input.userId);
+            if (existingOwnStation) {
+                throw new Error('توجد جلسة مفتوحة بالفعل لهذا المستخدم على المحطة الحالية.');
+            }
+            const occupiedByOther = this.db.prepare(
+                "SELECT id FROM pos_sessions WHERE station_id = ? AND user_id != ? AND status = 'OPEN'"
+            ).get(input.stationId, input.userId);
+            if (occupiedByOther) {
+                throw new AppError('SESSION_OCCUPIED_BY_OTHER_USER', 409);
             }
         } else {
             const existingSession = this.db.prepare(
@@ -147,18 +141,25 @@ export class PolicyService {
         return new CashReconciliationService(this.db).getSession(sessionId).expectedCash;
     }
 
-    private isAdministrator(userId?: number): boolean {
+    isAdministrator(userId?: number): boolean {
         if (!userId) return false;
         const user = this.db.prepare('SELECT id, role_id, is_active FROM users WHERE id = ?').get(userId) as any;
         if (!user || Number(user.is_active ?? 1) === 0) return false;
-        // Same administrator test the rest of the system uses (PermissionService, RBAC).
         return user.role_id === 'admin';
     }
 
-    async validateCloseSession(input: { sessionId: string, actualCash: number, pendingDeliveryCount: number, managerUsername?: string, managerPassword?: string, reason?: string, userId: number }) {
+    async validateCloseSession(input: {
+        sessionId: string;
+        actualCash: number;
+        pendingDeliveryCount: number;
+        managerUsername?: string;
+        managerPassword?: string;
+        reason?: string;
+        userId: number;
+    }) {
         const settings = this.getSettings();
-        
-        if (input.actualCash == null || input.actualCash < 0) {
+
+        if (input.actualCash == null || !Number.isFinite(input.actualCash) || input.actualCash < 0) {
             throw new Error('يجب إدخال المبلغ الفعلي الموجود في الصندوق ويكون رقماً صحيحاً.');
         }
 
@@ -172,44 +173,69 @@ export class PolicyService {
             throw new Error('يجب إدخال سبب لفرق الصندوق.');
         }
 
-        // An administrator (ALL_ACCESS) is their own approver: no second manager,
-        // even when they are the user closing the shift or the shift is someone else's.
         const adminApprover = this.isAdministrator(input.userId);
         if (adminApprover) closeApprovedBy = input.userId;
 
-        if (!adminApprover && settings.cashDifferenceRequiresManager) {
-            const managerThreshold = Number(settings.managerRequiredCashDifferenceAmount ?? settings.cashDifferenceToleranceAmount ?? 0);
-            if (absCashDifference >= managerThreshold && managerThreshold > 0) {
+        const managerThreshold = Number(settings.managerRequiredCashDifferenceAmount ?? settings.cashDifferenceToleranceAmount ?? 0);
+        const requiresCashDiffApproval = !adminApprover
+            && Boolean(settings.cashDifferenceRequiresManager)
+            && managerThreshold > 0
+            && absCashDifference >= managerThreshold;
+
+        if (requiresCashDiffApproval) {
+            if (!input.managerUsername) {
+                throw new Error(`يوجد فرق صندوق بقيمة ${cashDifference}. يتطلب موافقة مدير.`);
+            }
+            const approval = await this.requireManagerApproval(
+                input.managerUsername,
+                input.managerPassword,
+                'CLOSE_SESSION_CASH_DIFF',
+                'POS_SESSION',
+                input.sessionId,
+                input.userId,
+                input.reason,
+                PERMISSIONS.POS_SESSION_CLOSE_APPROVE
+            );
+            closeApprovedBy = approval.managerId;
+        }
+
+        const requiresPendingDeliveryApproval = input.pendingDeliveryCount > 0
+            && !adminApprover
+            && !settings.allowCloseSessionWithPendingDelivery;
+
+        if (requiresPendingDeliveryApproval) {
+            if (!settings.pendingDeliveryCloseRequiresManager) {
+                throw new Error('لا يمكن إغلاق الجلسة، توجد طلبات توصيل معلقة غير محصلة.');
+            }
+            if (!closeApprovedBy) {
                 if (!input.managerUsername) {
-                    throw new Error(`يوجد فرق صندوق بقيمة ${cashDifference}. يتطلب موافقة مدير.`);
+                    throw new Error('يوجد طلبات توصيل معلقة. يتطلب موافقة مدير لإغلاق الجلسة.');
                 }
-                const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'CLOSE_SESSION_CASH_DIFF', 'POS_SESSION', input.sessionId, input.userId, input.reason, 'POS_SESSION_CLOSE_APPROVE');
+                const approval = await this.requireManagerApproval(
+                    input.managerUsername,
+                    input.managerPassword,
+                    'CLOSE_SESSION_PENDING_DELIVERY',
+                    'POS_SESSION',
+                    input.sessionId,
+                    input.userId,
+                    input.reason,
+                    PERMISSIONS.POS_SESSION_CLOSE_APPROVE
+                );
                 closeApprovedBy = approval.managerId;
             }
         }
 
-        // Pending deliveries check
-        if (input.pendingDeliveryCount > 0 && !adminApprover) {
-            if (!settings.allowCloseSessionWithPendingDelivery) {
-                if (!settings.pendingDeliveryCloseRequiresManager) {
-                    throw new Error('لا يمكن إغلاق الجلسة، توجد طلبات توصيل معلقة غير محصلة.');
-                }
-                if (!closeApprovedBy) { // If not already approved
-                    if (!input.managerUsername) {
-                        throw new Error('يوجد طلبات توصيل معلقة. يتطلب موافقة مدير لإغلاق الجلسة.');
-                    }
-                    const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'CLOSE_SESSION_PENDING_DELIVERY', 'POS_SESSION', input.sessionId, input.userId, input.reason, 'POS_SESSION_CLOSE_APPROVE');
-                    closeApprovedBy = approval.managerId;
-                }
-            }
-        }
-
-        return { expectedCash, cashDifference, closeApprovedBy };
+        return {
+            expectedCash,
+            cashDifference,
+            closeApprovedBy,
+            requiresApproval: requiresCashDiffApproval || requiresPendingDeliveryApproval
+        };
     }
 
     // --- Order & Delivery Policies ---
 
-    validateOrderSave(input: { sessionId: string, itemsCount: number, orderType: string, isPaid: boolean, paymentsTotal: number, orderTotal: number }) {
+    validateOrderSave(input: { sessionId: string; itemsCount: number; orderType: string; isPaid: boolean; paymentsTotal: number; orderTotal: number }) {
         const session = this.db.prepare("SELECT id FROM pos_sessions WHERE id = ? AND status = 'OPEN'").get(input.sessionId);
         if (!session) {
             throw new Error('لا يمكن حفظ الطلب. يجب فتح جلسة صندوق أولاً.');
@@ -222,18 +248,39 @@ export class PolicyService {
         }
     }
 
-    validateDeliveryCollection(input: { orderId: string, sessionId: string, amount: number }) {
-        const session = this.db.prepare("SELECT id FROM pos_sessions WHERE id = ? AND status = 'OPEN'").get(input.sessionId);
+    validateDeliveryCollection(input: { orderId: string; sessionId: string; amount: number; userId?: number }) {
+        const session = this.db.prepare("SELECT id, user_id, branch_id, status FROM pos_sessions WHERE id = ? AND status = 'OPEN'").get(input.sessionId) as {
+            id: string;
+            user_id: number;
+            branch_id: number | null;
+            status: string;
+        } | undefined;
         if (!session) {
             throw new Error('لا يمكن تحصيل الطلب بدون جلسة صندوق مفتوحة.');
         }
         if (!Number.isFinite(input.amount) || input.amount <= 0) {
             throw new Error('مبلغ التحصيل يجب أن يكون أكبر من صفر.');
         }
-        
-        const order = this.db.prepare("SELECT payment_status, order_type, status, total_amount FROM orders WHERE id = ?").get(input.orderId) as any;
+
+        const order = this.db.prepare(`
+            SELECT o.payment_status, o.order_type, o.status, o.total_amount,
+                   COALESCE(o.branch_id, s.branch_id) AS branch_id
+            FROM orders o
+            LEFT JOIN pos_sessions s ON s.id = o.session_id
+            WHERE o.id = ?
+        `).get(input.orderId) as any;
         if (!order) throw new Error('الطلب غير موجود.');
-        
+
+        if (input.userId !== undefined) {
+            this.accessScope.assertSessionAccess(input.userId, input.sessionId, { requireOpen: true });
+        }
+        if (order.branch_id !== null && order.branch_id !== undefined && Number(session.branch_id) !== Number(order.branch_id)) {
+            throw new AppError('BRANCH_ACCESS_DENIED', 403, {
+                sessionBranchId: session.branch_id,
+                orderBranchId: order.branch_id
+            });
+        }
+
         if (!['DELIVERY', 'PHONE_PICKUP'].includes(order.order_type)) {
             throw new Error('هذا الطلب ليس طلباً معلقاً قابلاً للتحصيل.');
         }
@@ -271,13 +318,13 @@ export class PolicyService {
 
     // --- Returns & Voids Policies ---
 
-    async validateReturn(input: { originalOrderId: string, returnTotal: number, reason?: string, sessionId?: string, isCashRefund: boolean, managerUsername?: string, managerPassword?: string, userId: number }) {
+    async validateReturn(input: { originalOrderId: string; returnTotal: number; reason?: string; sessionId?: string; isCashRefund: boolean; managerUsername?: string; managerPassword?: string; userId: number }) {
         const settings = this.getSettings();
 
-        const order = this.db.prepare("SELECT status, total_amount FROM orders WHERE id = ?").get(input.originalOrderId) as any;
+        const order = this.db.prepare("SELECT status, total_amount, branch_id FROM orders WHERE id = ?").get(input.originalOrderId) as any;
         if (!order) throw new Error('الطلب الأصلي غير موجود.');
         if (order.status === 'VOID') throw new Error('لا يمكن إرجاع طلب ملغى.');
-        
+
         if (settings.requireReasonForReturn && !input.reason) {
             throw new Error('سبب الإرجاع إلزامي.');
         }
@@ -285,20 +332,25 @@ export class PolicyService {
         let approvedBy: number | undefined;
         if (settings.managerRequiredReturnAmount > 0 && input.returnTotal >= settings.managerRequiredReturnAmount) {
             if (!input.managerUsername) throw new Error(`إرجاع مبلغ ${input.returnTotal} يتطلب موافقة مدير.`);
-            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'RETURN_ORDER', 'ORDER', input.originalOrderId, input.userId, input.reason, 'POS_RETURN_APPROVE');
+            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'RETURN_ORDER', 'ORDER', input.originalOrderId, input.userId, input.reason, PERMISSIONS.POS_RETURN_APPROVE);
             approvedBy = approval.managerId;
         }
 
         if (input.isCashRefund) {
             if (!input.sessionId) throw new Error('الاسترداد النقدي يتطلب جلسة صندوق مفتوحة.');
-            const session = this.db.prepare("SELECT id FROM pos_sessions WHERE id = ? AND status = 'OPEN'").get(input.sessionId);
-            if (!session) throw new Error('جلسة الصندوق مغلقة.');
+            const { session } = this.accessScope.assertSessionAccess(input.userId, input.sessionId, { requireOpen: true });
+            if (order.branch_id !== null && order.branch_id !== undefined && Number(session.branch_id) !== Number(order.branch_id)) {
+                throw new AppError('BRANCH_ACCESS_DENIED', 403, {
+                    sessionBranchId: session.branch_id,
+                    orderBranchId: order.branch_id
+                });
+            }
         }
 
         return { approvedBy };
     }
 
-    async validateVoid(input: { orderId: string, isPaid: boolean, isPrinted: boolean, reason?: string, managerUsername?: string, managerPassword?: string, userId: number }) {
+    async validateVoid(input: { orderId: string; isPaid: boolean; isPrinted: boolean; reason?: string; managerUsername?: string; managerPassword?: string; userId: number }) {
         const settings = this.getSettings();
         const order = this.db.prepare("SELECT status FROM orders WHERE id = ?").get(input.orderId) as any;
         if (!order) throw new Error('الطلب غير موجود.');
@@ -311,7 +363,7 @@ export class PolicyService {
         let approvedBy: number | undefined;
         if ((input.isPaid && settings.managerRequiredVoidAfterPayment) || input.isPrinted) {
             if (!input.managerUsername) throw new Error('إلغاء هذا الطلب يتطلب موافقة مدير.');
-            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'VOID_ORDER', 'ORDER', input.orderId, input.userId, input.reason, 'POS_ORDER_VOID_APPROVE');
+            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'VOID_ORDER', 'ORDER', input.orderId, input.userId, input.reason, PERMISSIONS.POS_ORDER_VOID_APPROVE);
             approvedBy = approval.managerId;
         }
 
@@ -320,9 +372,9 @@ export class PolicyService {
 
     // --- Discount Policy ---
 
-    async validateDiscount(input: { discountPercent: number, discountAmount: number, totalAmount: number, managerUsername?: string, managerPassword?: string, userId: number, reason?: string }) {
+    async validateDiscount(input: { discountPercent: number; discountAmount: number; totalAmount: number; managerUsername?: string; managerPassword?: string; userId: number; reason?: string }) {
         const settings = this.getSettings();
-        
+
         if (input.discountAmount < 0 || input.discountPercent < 0) {
             throw new Error('الخصم يجب أن يكون قيمة موجبة.');
         }
@@ -338,7 +390,7 @@ export class PolicyService {
 
         if (requiresManager) {
             if (!input.managerUsername) throw new Error('قيمة الخصم تتجاوز صلاحياتك وتتطلب موافقة مدير.');
-            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'APPLY_DISCOUNT', 'ORDER', undefined, input.userId, input.reason, 'POS_DISCOUNT_APPROVE');
+            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'APPLY_DISCOUNT', 'ORDER', undefined, input.userId, input.reason, PERMISSIONS.POS_DISCOUNT_APPROVE);
             approvedBy = approval.managerId;
         }
 
@@ -347,13 +399,13 @@ export class PolicyService {
 
     // --- Reprint Policy ---
 
-    async validateReprint(input: { orderId: string, reprintCount: number, managerUsername?: string, managerPassword?: string, userId: number, reason?: string }) {
+    async validateReprint(input: { orderId: string; reprintCount: number; managerUsername?: string; managerPassword?: string; userId: number; reason?: string }) {
         const settings = this.getSettings();
-        
+
         let approvedBy: number | undefined;
         if (input.reprintCount > 0 && settings.managerRequiredReprint) {
             if (!input.managerUsername) throw new Error('إعادة طباعة هذا الإيصال تتطلب موافقة مدير.');
-            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'REPRINT_RECEIPT', 'ORDER', input.orderId, input.userId, input.reason, 'POS_REPRINT_APPROVE');
+            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'REPRINT_RECEIPT', 'ORDER', input.orderId, input.userId, input.reason, PERMISSIONS.POS_REPRINT_APPROVE);
             approvedBy = approval.managerId;
         }
 
@@ -362,41 +414,59 @@ export class PolicyService {
 
     // --- Inventory & Accounting ---
 
-    validateInventoryAvailability(items: { productId: number, quantity: number }[], branchId?: number | null) {
+    validateInventoryAvailability(items: { productId: number; quantity: number }[], branchId?: number | null) {
         const invSettings = this.getInventorySettings();
         if (invSettings.allowNegativeStock) return;
+        if (items.length === 0) return;
 
+        const requestedByProduct = new Map<number, number>();
         for (const item of items) {
-            const product = this.db.prepare('SELECT name, type FROM products WHERE id = ?')
-                .get(item.productId) as { name: string; type: string } | undefined;
-            if (!product) {
-                throw new Error(`الصنف رقم ${item.productId} غير موجود.`);
-            }
-            if (String(product.type).toUpperCase() === 'SERVICE') {
-                continue;
-            }
+            const productId = Number(item.productId);
+            const quantity = Number(item.quantity);
+            requestedByProduct.set(productId, (requestedByProduct.get(productId) || 0) + quantity);
+        }
+        const productIds = Array.from(requestedByProduct.keys());
+        const placeholders = productIds.map(() => '?').join(', ');
+        const rows = this.db.prepare(`
+            SELECT
+                p.id,
+                p.name,
+                p.type,
+                CASE WHEN EXISTS (
+                    SELECT 1 FROM recipes r WHERE r.product_id = p.id
+                ) THEN 1 ELSE 0 END AS has_recipe,
+                COALESCE(SUM(CASE
+                    WHEN ? IS NULL OR s.branch_id = ? THEN s.quantity_on_hand
+                    ELSE 0
+                END), 0) AS quantity
+            FROM products p
+            LEFT JOIN inventory_stock s ON s.product_id = p.id
+            WHERE p.id IN (${placeholders})
+            GROUP BY p.id, p.name, p.type
+        `).all(branchId ?? null, branchId ?? null, ...productIds) as Array<{
+            id: number;
+            name: string;
+            type: string;
+            has_recipe: number;
+            quantity: number;
+        }>;
+        const productsById = new Map(rows.map(row => [Number(row.id), row]));
 
-            const recipe = this.db.prepare('SELECT 1 FROM recipes WHERE product_id = ? LIMIT 1').get(item.productId);
-            if (recipe) {
-                continue;
-            }
-
-            const stock = branchId
-                ? this.db.prepare('SELECT quantity_on_hand as quantity FROM inventory_stock WHERE branch_id = ? AND product_id = ?')
-                    .get(branchId, item.productId) as { quantity: number } | undefined
-                : this.db.prepare('SELECT COALESCE(SUM(quantity_on_hand), 0) as quantity FROM inventory_stock WHERE product_id = ?')
-                    .get(item.productId) as { quantity: number } | undefined;
-
-            if (!stock || stock.quantity < item.quantity) {
-                throw new Error(`الرصيد غير كافٍ للمنتج "${product.name}". الكمية المتوفرة: ${stock?.quantity || 0}`);
+        for (const [productId, requestedQuantity] of requestedByProduct.entries()) {
+            const product = productsById.get(productId);
+            if (!product) throw new Error(`الصنف رقم ${productId} غير موجود.`);
+            if (String(product.type).toUpperCase() === 'SERVICE' || Number(product.has_recipe) === 1) continue;
+            const available = Number(product.quantity || 0);
+            if (available < requestedQuantity) {
+                throw new Error(`الرصيد غير كافٍ للمنتج "${product.name}". الكمية المتوفرة: ${available}`);
             }
         }
     }
 
-    validateJournalEntry(input: { lines: { debit: number, credit: number }[], date: string }) {
+    validateJournalEntry(input: { lines: { debit: number; credit: number }[]; date: string }) {
         let totalDebit = 0;
         let totalCredit = 0;
-        
+
         if (input.lines.length < 2) {
             throw new Error('يجب أن يحتوي القيد على سطرين على الأقل.');
         }
@@ -411,7 +481,5 @@ export class PolicyService {
         if (Math.abs(totalDebit - totalCredit) > 0.01) {
             throw new Error('القيد غير متوازن.');
         }
-
-        // Future check: check if period is closed based on input.date
     }
 }

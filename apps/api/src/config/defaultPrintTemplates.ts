@@ -83,6 +83,7 @@ export const RECEIPT_80_CONTENT = [
     '<div style="border-top:0.25mm dashed #000; margin:1.5mm 0 1mm;"></div>',
     '{{receipt_totals_block}}',
     '{{receipt_payment_block}}',
+    '{{receipt_order_notes_block}}',
     '<div style="border-top:0.45mm solid #000; margin:1.7mm 0 1.2mm;"></div>',
     '{{receipt_footer_block}}',
     '</section>'
@@ -99,6 +100,7 @@ export const RECEIPT_58_CONTENT = [
     '<div style="border-top:0.25mm dashed #000; margin:1.1mm 0 0.8mm;"></div>',
     '{{receipt_totals_block}}',
     '{{receipt_payment_block}}',
+    '{{receipt_order_notes_block}}',
     '<div style="border-top:0.4mm solid #000; margin:1.3mm 0 1mm;"></div>',
     '{{receipt_footer_block}}',
     '</section>'
@@ -170,7 +172,12 @@ export const DEFAULT_PRINT_TEMPLATES: readonly DefaultPrintTemplate[] = [
             '--------------------------------',
             'عدد الطلبات: {{orders_count}}',
             'إجمالي المبيعات: {{total_sales}} {{currency_code}}',
-            'النقد عند الإغلاق: {{closing_cash}} {{currency_code}}',
+            'النقد الافتتاحي: {{opening_cash}} {{currency_code}}',
+            'النقد المتوقع: {{expected_cash}} {{currency_code}}',
+            'النقد الفعلي: {{actual_cash}} {{currency_code}}',
+            'فرق الصندوق: {{cash_difference}} {{currency_code}}',
+            '{{cash_difference_reason}}',
+            '{{notes}}',
             '================================'
         ].join('\n')
     }
@@ -218,8 +225,12 @@ export const LEGACY_DEFAULT_PRINT_TEMPLATES = [
             'Closed: {{end_time}}',
             'Orders: {{orders_count}}',
             'Sales: {{total_sales}}',
-            '',
-            'Cash: {{closing_cash}}'
+            'Opening cash: {{opening_cash}}',
+            'Expected cash: {{expected_cash}}',
+            'Actual cash: {{actual_cash}}',
+            'Cash difference: {{cash_difference}}',
+            '{{cash_difference_reason}}',
+            '{{notes}}'
         ].join('\n')
     }
 ] as const;

@@ -3,6 +3,7 @@ import { ApiError, NetworkError, apiFetch, setOnUnauthorized, buildApiUrl } from
 import { useAppConfig } from './AppConfigContext';
 import i18n from '../i18n';
 import { clearAuthSession, readAuthSession, writeAuthSession } from '../lib/authSessionStorage';
+import { setOutboxAuthRefreshHandler } from '../services/outboxSyncService';
 
 export interface AuthUser {
     id: number;
@@ -98,6 +99,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, []);
 
     const logout = useCallback((message?: string) => {
+        if (accessToken) {
+            void apiFetch(apiUrl, '/auth/logout', {
+                method: 'POST',
+                keepalive: true,
+                skipAuthRefresh: true
+            }, accessToken).catch(() => undefined);
+        }
         window.dispatchEvent(new CustomEvent('dms:auth-logout'));
         clearAuthSession(sessionStorage, localStorage);
         setUser(null);
@@ -111,7 +119,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } else {
             clearSessionMessage();
         }
-    }, [clearSessionMessage]);
+    }, [accessToken, apiUrl, clearSessionMessage]);
 
     const login = async (username: string, password: string) => {
         setIsLoading(true);
@@ -288,8 +296,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             if (path.startsWith('/auth/')) return null;
             return refreshSession(baseUrl);
         });
+        setOutboxAuthRefreshHandler(async (baseUrl) => refreshSession(baseUrl));
 
-        return () => setOnUnauthorized(null);
+        return () => {
+            setOnUnauthorized(null);
+            setOutboxAuthRefreshHandler(null);
+        };
     }, [refreshSession]);
 
     useEffect(() => {

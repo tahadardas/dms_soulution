@@ -5,6 +5,13 @@ build
 *.db
 *.db-shm
 *.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite3
+*.tsbuildinfo
+*.bak
+*.backup
 *.log
 .DS_Store
 *.zip
@@ -14,9 +21,12 @@ out
 release
 release*
 apps/desktop/release*
+deploy/
 output/
 test-results/
 tmp/
 *.server.lock
 .playwright-cli/
 .playwright-mcp/
+apps/api/backups/
+legacy-db-backups/

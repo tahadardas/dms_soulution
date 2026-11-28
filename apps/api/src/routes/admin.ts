@@ -1,16 +1,16 @@
 import { FastifyInstance } from 'fastify';
 import z from 'zod';
 import { AuditService } from '../services/audit';
-import { AuthService } from '../services/auth';
 import { authenticate } from '../middleware/auth';
 import { requirePermission } from '../middleware/rbac';
 import { auditAction } from '../middleware/audit';
 import { getDB } from '../database';
 import { PERMISSIONS } from '../config/permissions';
+import { UserService } from '../services/userService';
 
 const CreateUserSchema = z.object({
     username: z.string().min(3),
-    password: z.string().min(6),
+    password: z.string().min(1).max(128),
     roleId: z.string(),
     branchId: z.number().optional()
 });
@@ -38,17 +38,14 @@ export async function adminRoutes(fastify: FastifyInstance) {
         const body = CreateUserSchema.parse(request.body);
 
         try {
-            const db = getDB();
-            const hash = AuthService.hashPassword(body.password);
-
-            const result = db.prepare(`
-                INSERT INTO users (username, password_hash, role_id, branch_id)
-                VALUES (@username, @hash, @roleId, @branchId)
-            `).run({
+            const result = new UserService().createUser({
                 username: body.username,
-                hash,
-                roleId: body.roleId,
-                branchId: body.branchId || null
+                password: body.password,
+                role_id: body.roleId,
+                branch_id: body.branchId || null
+            }, {
+                userId: request.user!.userId,
+                roleId: request.user!.role
             });
 
             // Log it
@@ -56,10 +53,10 @@ export async function adminRoutes(fastify: FastifyInstance) {
                 userId: request.user!.userId,
                 action: 'USER.CREATE',
                 branchId: request.user!.branchId,
-                details: { newUserId: result.lastInsertRowid, role: body.roleId }
+                details: { newUserId: result.id, role: body.roleId }
             });
 
-            return { id: result.lastInsertRowid, username: body.username };
+            return { id: result.id, username: body.username };
         } catch (err: any) {
             if (err.message.includes('UNIQUE constraint failed')) {
                 return reply.code(400).send({ message: 'Username already exists' });

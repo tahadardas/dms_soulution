@@ -1,6 +1,7 @@
+import crypto from 'crypto';
 const DEFAULT_ACCESS_SECRET = 'super-secret-dev-key-change-in-prod';
 const DEFAULT_REFRESH_SECRET = 'super-refresh-dev-key-change-in-prod';
-const DEFAULT_RECOVERY_CODE = 'dms-recovery-' + Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 10);
+const DEFAULT_RECOVERY_CODE = 'dms-rec-' + crypto.randomBytes(12).toString('hex');
 
 // Fastify CORS defaults to GET, HEAD and POST only. The desktop renderer uses
 // PUT/PATCH/DELETE for settings and onboarding, so those methods must be
@@ -40,7 +41,7 @@ export function getRecoveryCode(): string {
     if (!_printedRecoveryCode) {
         console.log('═══════════════════════════════════════════════════');
         console.log('  DMS_RECOVERY_CODE not set. Using auto-generated:');
-        console.log(`  ${DEFAULT_RECOVERY_CODE}`);
+        // Recovery code intentionally never printed to logs.
         console.log('  Set DMS_RECOVERY_CODE env var for a custom code.');
         console.log('═══════════════════════════════════════════════════');
         _printedRecoveryCode = true;

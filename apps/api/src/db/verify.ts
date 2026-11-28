@@ -97,6 +97,10 @@ function verifyEmptyDatabaseMigration(): void {
             assert.equal(tableExists(db, table), true, `${table} should exist`);
         }
 
+        assert.equal(db.pragma('integrity_check', { simple: true }), 'ok');
+        const foreignKeyViolations = db.pragma('foreign_key_check') as Array<Record<string, unknown>>;
+        assert.deepEqual(foreignKeyViolations, [], 'fresh migrated database must not contain foreign-key violations');
+
         const second = migrateDatabase(db, { dbPath });
         assert.deepEqual(second.applied, []);
         assert.equal(second.backup.created, false);

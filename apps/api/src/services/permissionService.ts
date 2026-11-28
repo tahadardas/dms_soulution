@@ -1,4 +1,6 @@
 import type { Database } from 'better-sqlite3';
+import { PERMISSIONS } from '../config/permissions';
+import { AppError } from '../errors/errorContract';
 
 export type PermissionEffect = 'ALLOW' | 'DENY';
 
@@ -9,6 +11,16 @@ export interface PermissionOverride {
 
 export class PermissionService {
     constructor(private readonly db: Database) {}
+
+    private isActiveAdministrator(userId: number, roleId: string): boolean {
+        if (roleId !== 'admin') return false;
+        const user = this.db.prepare(`
+            SELECT 1
+            FROM users
+            WHERE id = ? AND role_id = 'admin' AND COALESCE(is_active, 1) = 1
+        `).get(userId);
+        return Boolean(user);
+    }
 
     listCatalog(): Array<{ code: string; description: string | null }> {
         return this.db.prepare(`
@@ -38,6 +50,9 @@ export class PermissionService {
     }
 
     getEffectivePermissions(userId: number, roleId: string): string[] {
+        if (this.isActiveAdministrator(userId, roleId)) {
+            return Object.values(PERMISSIONS).sort();
+        }
         const effective = new Set(this.getRolePermissions(roleId));
         for (const override of this.getOverrides(userId)) {
             if (override.effect === 'ALLOW') {
@@ -50,7 +65,7 @@ export class PermissionService {
     }
 
     hasPermission(userId: number, roleId: string, permissionCode: string): boolean {
-        if (roleId === 'admin') return true;
+        if (this.isActiveAdministrator(userId, roleId)) return true;
         const override = this.db.prepare(`
             SELECT effect
             FROM user_permission_overrides
@@ -66,13 +81,12 @@ export class PermissionService {
     }
 
     hasAnyPermission(userId: number, roleId: string, permissionCodes: string[]): boolean {
-        if (roleId === 'admin') return true;
         return permissionCodes.some(code => this.hasPermission(userId, roleId, code));
     }
 
     replaceWithExactPermissions(userId: number, roleId: string, permissions: string[] | null): void {
         if (roleId === 'admin' && permissions !== null) {
-            throw new Error('لا يمكن تقييد حساب المدير الكامل بصلاحيات مخصصة.');
+            throw new AppError('ADMIN_CUSTOM_PERMISSIONS_FORBIDDEN', 409);
         }
 
         const unique = Array.from(new Set(permissions || []));
@@ -82,7 +96,7 @@ export class PermissionService {
                 SELECT code FROM permissions WHERE code IN (${placeholders})
             `).all(...unique) as Array<{ code: string }>;
             if (validRows.length !== unique.length) {
-                throw new Error('تتضمن القائمة صلاحية غير معروفة.');
+                throw new AppError('UNKNOWN_PERMISSION', 422);
             }
         }
 

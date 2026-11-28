@@ -19,6 +19,23 @@ export default defineConfig({
         commonjsOptions: {
             include: [/packages\/ui/, /node_modules/],
             transformMixedEsModules: true
+        },
+        rollupOptions: {
+            output: {
+                manualChunks(id) {
+                    if (!id.includes('node_modules')) return undefined;
+                    if (/node_modules\/(react|react-dom|react-router|react-router-dom|scheduler)\//.test(id)) {
+                        return 'vendor-react';
+                    }
+                    if (id.includes('@tanstack')) return 'vendor-data';
+                    if (/node_modules\/(i18next|react-i18next)\//.test(id)) return 'vendor-i18n';
+                    if (/node_modules\/(react-hook-form|@hookform|zod)\//.test(id)) return 'vendor-forms';
+                    if (/node_modules\/(@dnd-kit|react-grid-layout|react-use|cmdk|driver\.js|lucide-react)\//.test(id)) {
+                        return 'vendor-ui';
+                    }
+                    return 'vendor';
+                }
+            }
         }
     },
     server: {

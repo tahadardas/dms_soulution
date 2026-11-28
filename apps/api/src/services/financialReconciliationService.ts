@@ -1,0 +1,299 @@
+import { Database as DatabaseType } from 'better-sqlite3';
+
+export interface ReconciliationFinding {
+    category: string;
+    severity: 'CRITICAL' | 'WARNING';
+    entityType: string;
+    entityId: string;
+    branchId: number | null;
+    message: string;
+    details?: Record<string, unknown>;
+}
+
+export interface FinancialReconciliationReport {
+    generatedAt: string;
+    branchId: number | null;
+    summary: {
+        totalFindings: number;
+        criticalCount: number;
+        warningCount: number;
+        byCategory: Record<string, number>;
+    };
+    findings: ReconciliationFinding[];
+}
+
+export class FinancialReconciliationService {
+    constructor(private readonly db: DatabaseType) {}
+
+    private getDeliveryAccountingPolicy(): 'RECOGNIZE_ON_ORDER' | 'RECOGNIZE_ON_COLLECTION' {
+        const row = this.db.prepare("SELECT value FROM settings WHERE key = 'pos'").get() as { value: string } | undefined;
+        if (!row) return 'RECOGNIZE_ON_COLLECTION';
+        try {
+            const parsed = JSON.parse(row.value);
+            return parsed?.deliveryAccountingPolicy === 'RECOGNIZE_ON_ORDER'
+                ? 'RECOGNIZE_ON_ORDER'
+                : 'RECOGNIZE_ON_COLLECTION';
+        } catch {
+            return 'RECOGNIZE_ON_COLLECTION';
+        }
+    }
+
+    runReport(filters: { branchId?: number | null; startDate?: string; endDate?: string } = {}): FinancialReconciliationReport {
+        const branchId = filters.branchId !== undefined && filters.branchId !== null
+            ? Number(filters.branchId)
+            : null;
+        const findings: ReconciliationFinding[] = [];
+        const branchFilter = (alias: string) => branchId !== null ? ` AND ${alias}.branch_id = ?` : '';
+        const branchParam = branchId !== null ? [branchId] : [];
+
+        // 1. Unbalanced journal entries
+        const unbalanced = this.db.prepare(`
+            SELECT je.id, je.branch_id, je.source_type, je.source_id, je.posted,
+                   COALESCE(SUM(COALESCE(jl.base_debit, jl.debit, 0)), 0) AS sum_debit,
+                   COALESCE(SUM(COALESCE(jl.base_credit, jl.credit, 0)), 0) AS sum_credit
+            FROM journal_entries je
+            LEFT JOIN journal_lines jl ON jl.entry_id = je.id
+            WHERE 1=1 ${branchFilter('je')}
+            GROUP BY je.id
+            HAVING ABS(sum_debit - sum_credit) > 0.005
+        `).all(...branchParam) as any[];
+        for (const row of unbalanced) {
+            findings.push({
+                category: 'UNBALANCED_JOURNAL',
+                severity: Number(row.posted) === 1 ? 'CRITICAL' : 'WARNING',
+                entityType: 'JOURNAL_ENTRY',
+                entityId: String(row.id),
+                branchId: row.branch_id ?? null,
+                message: `Journal entry ${row.id} is unbalanced (${row.sum_debit} vs ${row.sum_credit}).`,
+                details: { posted: Number(row.posted), sumDebit: row.sum_debit, sumCredit: row.sum_credit, sourceType: row.source_type, sourceId: row.source_id }
+            });
+        }
+
+        // 2. Orphan journal lines
+        const orphanLines = this.db.prepare(`
+            SELECT jl.id, jl.entry_id, jl.account_id
+            FROM journal_lines jl
+            LEFT JOIN journal_entries je ON je.id = jl.entry_id
+            LEFT JOIN accounts a ON a.id = jl.account_id
+            WHERE je.id IS NULL OR a.id IS NULL
+        `).all() as any[];
+        for (const row of orphanLines) {
+            findings.push({
+                category: 'ORPHAN_JOURNAL_LINE',
+                severity: 'CRITICAL',
+                entityType: 'JOURNAL_LINE',
+                entityId: String(row.id),
+                branchId: null,
+                message: `Journal line ${row.id} references missing entry (${row.entry_id}) or account (${row.account_id}).`,
+                details: { entryId: row.entry_id, accountId: row.account_id }
+            });
+        }
+
+        // 3. Unlinked payments (completed payments without journal on completed/posted order)
+        const unlinkedPayments = this.db.prepare(`
+            SELECT p.id, p.order_id, o.branch_id, p.type, p.method, COALESCE(p.base_total_amount, p.amount) AS base_amount
+            FROM payments p
+            LEFT JOIN orders o ON o.id = p.order_id
+            WHERE p.status IN ('COMPLETED', 'REFUNDED')
+              AND o.id IS NOT NULL
+              AND o.status = 'COMPLETED'
+              AND NOT EXISTS (
+                  SELECT 1 FROM journal_entries je
+                  WHERE je.source_id = p.order_id
+                    AND je.source_type IN ('POS_SALES', 'POS_DELIVERY_COLLECTION', 'POS_RETURNS')
+              )
+              ${branchId !== null ? ' AND o.branch_id = ?' : ''}
+        `).all(...branchParam) as any[];
+        for (const row of unlinkedPayments) {
+            findings.push({
+                category: 'UNLINKED_PAYMENT',
+                severity: 'CRITICAL',
+                entityType: 'PAYMENT',
+                entityId: String(row.id),
+                branchId: row.branch_id ?? null,
+                message: `Payment ${row.id} for completed order ${row.order_id} has no matching journal entry.`,
+                details: { orderId: row.order_id, type: row.type, method: row.method, baseAmount: row.base_amount }
+            });
+        }
+
+        // 4. Orders missing required journal (honoring deferred policies: UNPAID OPEN_CHECK & RECOGNIZE_ON_COLLECTION pending delivery)
+        const deliveryPolicy = this.getDeliveryAccountingPolicy();
+        const missingOrderJournals = this.db.prepare(`
+            SELECT o.id, o.order_number, o.branch_id, o.status, o.order_type, o.payment_status, o.total_amount
+            FROM orders o
+            WHERE o.total_amount > 0
+              AND o.status <> 'VOID'
+              AND (
+                  o.status IN ('COMPLETED', 'RETURNED')
+                  OR (? = 'RECOGNIZE_ON_ORDER' AND o.status = 'PENDING_DELIVERY' AND o.order_type = 'DELIVERY')
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM journal_entries je
+                  WHERE (je.id = o.journal_entry_id OR (je.source_id = o.id AND je.source_type IN ('POS_SALES', 'POS_DELIVERY_COLLECTION')))
+              )
+              ${branchFilter('o')}
+        `).all(deliveryPolicy, ...branchParam) as any[];
+        for (const row of missingOrderJournals) {
+            findings.push({
+                category: 'ORDER_MISSING_JOURNAL',
+                severity: 'CRITICAL',
+                entityType: 'ORDER',
+                entityId: String(row.id),
+                branchId: row.branch_id ?? null,
+                message: `Order ${row.order_number || row.id} (${row.status}) is missing its accounting journal entry.`,
+                details: { orderNumber: row.order_number, status: row.status, totalAmount: row.total_amount }
+            });
+        }
+
+        // 5. Over-refunded orders
+        const overRefunded = this.db.prepare(`
+            SELECT o.id, o.order_number, o.branch_id,
+                   COALESCE(SUM(CASE WHEN p.type IN ('PAYMENT', 'DELIVERY_COLLECTION') AND p.status = 'COMPLETED' THEN COALESCE(p.base_total_amount, p.amount) ELSE 0 END), 0) AS paid_total,
+                   COALESCE(SUM(CASE WHEN p.type = 'REFUND' AND p.status = 'REFUNDED' THEN COALESCE(p.base_total_amount, p.amount) ELSE 0 END), 0) AS refund_total
+            FROM orders o
+            JOIN payments p ON p.order_id = o.id
+            WHERE 1=1 ${branchFilter('o')}
+            GROUP BY o.id
+            HAVING refund_total > paid_total + 0.005
+        `).all(...branchParam) as any[];
+        for (const row of overRefunded) {
+            findings.push({
+                category: 'OVER_REFUNDED_ORDER',
+                severity: 'CRITICAL',
+                entityType: 'ORDER',
+                entityId: String(row.id),
+                branchId: row.branch_id ?? null,
+                message: `Order ${row.order_number || row.id} refunds (${row.refund_total}) exceed collected payments (${row.paid_total}).`,
+                details: { paidTotal: row.paid_total, refundTotal: row.refund_total }
+            });
+        }
+
+        // 6. Invalid session or cross-branch order/session links
+        const invalidSessions = this.db.prepare(`
+            SELECT o.id, o.order_number, o.branch_id, o.session_id, s.branch_id AS session_branch_id
+            FROM orders o
+            LEFT JOIN pos_sessions s ON s.id = o.session_id
+            WHERE o.session_id IS NOT NULL
+              AND (s.id IS NULL OR (o.branch_id IS NOT NULL AND s.branch_id IS NOT NULL AND o.branch_id <> s.branch_id))
+              ${branchFilter('o')}
+        `).all(...branchParam) as any[];
+        for (const row of invalidSessions) {
+            findings.push({
+                category: 'INVALID_SESSION_LINK',
+                severity: 'CRITICAL',
+                entityType: 'ORDER',
+                entityId: String(row.id),
+                branchId: row.branch_id ?? null,
+                message: `Order ${row.order_number || row.id} has missing or cross-branch session (${row.session_id}).`,
+                details: { orderBranchId: row.branch_id, sessionId: row.session_id, sessionBranchId: row.session_branch_id ?? null }
+            });
+        }
+
+        // 7. Currency / FX conversion mismatches in journal lines
+        const currencyMismatches = this.db.prepare(`
+            SELECT jl.id, jl.entry_id, je.branch_id, jl.currency_code, je.base_currency_code, jl.exchange_rate,
+                   jl.debit, jl.credit, jl.base_debit, jl.base_credit
+            FROM journal_lines jl
+            JOIN journal_entries je ON je.id = jl.entry_id
+            WHERE (
+                COALESCE(jl.exchange_rate, 1) <= 0
+                OR (
+                    jl.currency_code IS NOT NULL AND je.base_currency_code IS NOT NULL
+                    AND jl.currency_code = je.base_currency_code AND ABS(COALESCE(jl.exchange_rate, 1) - 1) > 0.000001
+                )
+                OR (
+                    jl.base_debit IS NOT NULL AND ABS(jl.base_debit - (jl.debit * COALESCE(jl.exchange_rate, 1))) > 0.05
+                )
+                OR (
+                    jl.base_credit IS NOT NULL AND ABS(jl.base_credit - (jl.credit * COALESCE(jl.exchange_rate, 1))) > 0.05
+                )
+            )
+            ${branchFilter('je')}
+        `).all(...branchParam) as any[];
+        for (const row of currencyMismatches) {
+            findings.push({
+                category: 'CURRENCY_MISMATCH',
+                severity: 'WARNING',
+                entityType: 'JOURNAL_LINE',
+                entityId: String(row.id),
+                branchId: row.branch_id ?? null,
+                message: `Journal line ${row.id} has inconsistent currency/FX conversion.`,
+                details: {
+                    entryId: row.entry_id,
+                    currencyCode: row.currency_code,
+                    baseCurrencyCode: row.base_currency_code,
+                    exchangeRate: row.exchange_rate
+                }
+            });
+        }
+
+        // 8. Duplicate documents on same source record
+        const duplicateDocs = this.db.prepare(`
+            SELECT source_table, source_id, document_type_code, MIN(branch_id) AS branch_id, COUNT(*) AS cnt
+            FROM documents
+            WHERE source_table IS NOT NULL AND source_id IS NOT NULL
+            ${branchId !== null ? ' AND branch_id = ?' : ''}
+            GROUP BY source_table, source_id, document_type_code
+            HAVING cnt > 1
+        `).all(...branchParam) as any[];
+        for (const row of duplicateDocs) {
+            findings.push({
+                category: 'DUPLICATE_DOCUMENT',
+                severity: 'WARNING',
+                entityType: 'DOCUMENT',
+                entityId: `${row.source_table}:${row.source_id}`,
+                branchId: row.branch_id ?? null,
+                message: `Duplicate documents (${row.cnt}) found for ${row.source_table} ${row.source_id}.`,
+                details: { documentTypeCode: row.document_type_code, count: row.cnt }
+            });
+        }
+
+        // 9. Inventory stock snapshot vs movement ledger mismatches
+        const stockMismatches = this.db.prepare(`
+            SELECT st.product_id, st.branch_id, st.quantity_on_hand AS snapshot_qty,
+                   COALESCE(SUM(CASE
+                       WHEN m.type IN ('IN', 'RETURN', 'TRANSFER_IN') THEN m.quantity
+                       WHEN m.type IN ('OUT', 'SALE', 'TRANSFER_OUT', 'RECIPE_CONSUMPTION') THEN -ABS(m.quantity)
+                       WHEN m.type = 'ADJUST' THEN m.quantity
+                       ELSE 0
+                   END), 0) AS ledger_qty
+            FROM inventory_stock st
+            LEFT JOIN inventory_movements m ON m.product_id = st.product_id AND m.branch_id = st.branch_id
+            WHERE 1=1 ${branchFilter('st')}
+            GROUP BY st.product_id, st.branch_id
+            HAVING ABS(snapshot_qty - ledger_qty) > 0.01
+        `).all(...branchParam) as any[];
+        for (const row of stockMismatches) {
+            findings.push({
+                category: 'INVENTORY_SNAPSHOT_MISMATCH',
+                severity: 'WARNING',
+                entityType: 'INVENTORY_STOCK',
+                entityId: `${row.product_id}:${row.branch_id}`,
+                branchId: row.branch_id ?? null,
+                message: `Product ${row.product_id} branch ${row.branch_id} stock snapshot (${row.snapshot_qty}) differs from movement ledger (${row.ledger_qty}).`,
+                details: { productId: row.product_id, snapshotQty: row.snapshot_qty, ledgerQty: row.ledger_qty }
+            });
+        }
+
+        const byCategory: Record<string, number> = {};
+        let criticalCount = 0;
+        let warningCount = 0;
+        for (const f of findings) {
+            byCategory[f.category] = (byCategory[f.category] || 0) + 1;
+            if (f.severity === 'CRITICAL') criticalCount += 1;
+            else warningCount += 1;
+        }
+
+        return {
+            generatedAt: new Date().toISOString(),
+            branchId,
+            summary: {
+                totalFindings: findings.length,
+                criticalCount,
+                warningCount,
+                byCategory
+            },
+            findings
+        };
+    }
+}

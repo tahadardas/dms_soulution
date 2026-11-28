@@ -18,6 +18,10 @@ export const initDB = (): DatabaseType => {
     const db = openDatabase(dbPath);
     migrateDatabase(db, { dbPath });
     seedDatabase(db);
+    // SQLite 3.46+ bounds the ANALYZE work performed by optimize. The 0x10002
+    // startup mask also considers tables not queried by this fresh connection,
+    // keeping planner statistics current after additive application upgrades.
+    db.pragma('optimize = 0x10002');
     recordApplicationRelease(db);
     return db;
 };

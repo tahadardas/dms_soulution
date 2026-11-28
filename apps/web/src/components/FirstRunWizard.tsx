@@ -389,7 +389,7 @@ export const FirstRunWizard: React.FC<{ initialStatus: OnboardingStatus; onCompl
                 {printerTestState === 'success' && <div className="first-run__success"><Check /> {t('onboarding.printers.testSuccess')}</div>}
                 {fullPathStages.length > 0 && (
                     <div className="first-run__fullpath" style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-                        {fullPathJobId && <div style={{ color: 'var(--text-muted)' }}>المهمة: <span dir="ltr">{fullPathJobId}</span></div>}
+                        {fullPathJobId && <div style={{ color: 'var(--text-muted)' }}>{t('onboarding.printers.jobLabel')}: <span dir="ltr">{fullPathJobId}</span></div>}
                         {fullPathStages.map((stage, index) => (
                             <div key={index} style={{ display: 'flex', gap: 6 }}>
                                 <span aria-hidden="true">{stage.status === 'ok' ? '✅' : stage.status === 'failed' ? '❌' : '⏳'}</span>
@@ -399,8 +399,7 @@ export const FirstRunWizard: React.FC<{ initialStatus: OnboardingStatus; onCompl
                     </div>
                 )}
                 <div className="first-run__notice" style={{ gridColumn: '1 / -1' }}>
-                    تنبيه مقاس الرول: اختيار 80/58 مم يصل فعلياً إلى محرك الطباعة الموحد، لكنه لا يغيّر تعريف الورق داخل Windows تلقائياً.
-                    إذا خرجت الطباعة بمقاس A4، افتح Printing Preferences للطابعة واختر 80mm Receipt أو عرّف نموذج ورق مخصصاً بالهوامش صفر، ثم أعد «اختبار مسار DMS الكامل».
+                    {t('onboarding.printers.rollWarning')}
                 </div>
             </div>
         );
@@ -514,7 +513,7 @@ const PrinterCard: React.FC<{
 }> = ({ title, value, width, printers, labelOf, onChange, onWidth, onConnectivityTest, onFullPathTest, testing, fullPathTesting }) => {
     const { t } = useTranslation();
     const label = (printer: { name: string; displayName?: string }) => labelOf ? labelOf(printer) : (printer.displayName || printer.name);
-    return <article className="first-run__printer-card"><div className="first-run__printer-title"><Printer /><strong>{title}</strong></div><label className="first-run__field"><span>{t('onboarding.printers.systemPrinter')}</span><select value={value} onChange={event => onChange(event.target.value)}><option value="">{t('onboarding.printers.none')}</option>{printers.map(printer => <option key={printer.name} value={printer.name}>{label(printer)}</option>)}</select></label><div className="first-run__paper"><span>{t('onboarding.printers.paper')} (يصل فعلياً للمحرك)</span>{([58, 80] as const).map(size => <button type="button" className={width === size ? 'is-selected' : ''} onClick={() => onWidth(size)} key={size}>{size}mm</button>)}</div><div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}><Button type="button" variant="secondary" disabled={!value} isLoading={testing} onClick={onConnectivityTest}>اختبار اتصال طابعة Windows</Button><Button type="button" variant="primary" disabled={!value} isLoading={fullPathTesting} onClick={onFullPathTest}>اختبار مسار DMS الكامل</Button></div></article>;
+    return <article className="first-run__printer-card"><div className="first-run__printer-title"><Printer /><strong>{title}</strong></div><label className="first-run__field"><span>{t('onboarding.printers.systemPrinter')}</span><select value={value} onChange={event => onChange(event.target.value)}><option value="">{t('onboarding.printers.none')}</option>{printers.map(printer => <option key={printer.name} value={printer.name}>{label(printer)}</option>)}</select></label><div className="first-run__paper"><span>{t('onboarding.printers.paper')} ({t('onboarding.printers.paperEngineHint')})</span>{([58, 80] as const).map(size => <button type="button" className={width === size ? 'is-selected' : ''} onClick={() => onWidth(size)} key={size}>{size} {t('onboarding.printers.millimeter')}</button>)}</div><div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}><Button type="button" variant="secondary" disabled={!value} isLoading={testing} onClick={onConnectivityTest}>{t('onboarding.printers.connectivityTest')}</Button><Button type="button" variant="primary" disabled={!value} isLoading={fullPathTesting} onClick={onFullPathTest}>{t('onboarding.printers.fullPathTest')}</Button></div></article>;
 };
 
 export const FirstRunGate: React.FC<{ children: React.ReactElement }> = ({ children }) => {

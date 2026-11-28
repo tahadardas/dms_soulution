@@ -149,7 +149,9 @@ export const CreatePOSOrderSchema = z.object({
     items: z.array(CreatePOSOrderItemSchema, {
         required_error: 'يجب إضافة صنف واحد على الأقل إلى الطلب.',
         invalid_type_error: 'الأصناف يجب أن تكون قائمة.'
-    }).min(1, 'يجب إضافة صنف واحد على الأقل إلى الطلب.'),
+    })
+        .min(1, 'يجب إضافة صنف واحد على الأقل إلى الطلب.')
+        .max(200, 'عدد الأصناف في الطلب يتجاوز الحد المسموح.'),
     tableId: optionalPositiveInt,
     tableNumber: optionalText(50),
     notes: z.array(z.string().trim().min(1, 'الملاحظة لا يمكن أن تكون فارغة.').max(1000, 'الملاحظة طويلة جداً.')).optional(),

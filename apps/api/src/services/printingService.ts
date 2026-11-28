@@ -6,7 +6,8 @@ import { PRINT_TEMPLATE_SYSTEM_KEYS } from '../config/defaultPrintTemplates';
 import { encodeEscPosText } from './escposEncoding';
 
 type JobType = 'RECEIPT' | 'KOT' | 'REPORT' | 'TEST';
-type PrintJobStatus = 'PENDING' | 'LOCKED' | 'PRINTING' | 'SUCCESS' | 'FAILED' | 'CANCELLED';
+type PrintJobStatus = 'PENDING' | 'LOCKED' | 'PRINTING' | 'UNKNOWN_OUTCOME' | 'SUCCESS' | 'FAILED' | 'CANCELLED';
+type PrintOutcomeStatus = 'PENDING' | 'DISPATCHED_TO_SPOOLER' | 'CONFIRMED' | 'FAILED' | 'UNKNOWN_OUTCOME';
 
 interface EnqueueInput {
     type: JobType;
@@ -17,6 +18,7 @@ interface EnqueueInput {
     categoryIds?: number[];
     reportName?: string;
     workstationKey?: string;
+    dedupKey?: string;
 }
 
 interface WorkstationInput {
@@ -52,6 +54,16 @@ export class PrintingService {
 
     constructor(db: DatabaseType) {
         this.db = db;
+    }
+
+    private hasPrintColumn(columnName: string): boolean {
+        const cols = this.db.prepare('PRAGMA table_info(print_jobs)').all() as Array<{ name: string }>;
+        return cols.some(col => col.name === columnName);
+    }
+
+    private syncOutcomeStatus(jobId: string, outcome: PrintOutcomeStatus): void {
+        if (!this.hasPrintColumn('outcome_status')) return;
+        this.db.prepare("UPDATE print_jobs SET outcome_status = ?, updated_at = datetime('now') WHERE id = ?").run(outcome, jobId);
     }
 
     private normalizeLimit(raw: unknown, fallback: number, maximum: number): number {
@@ -793,7 +805,7 @@ export class PrintingService {
         };
         const jobType: JobType = input.type === 'Z_REPORT' ? 'REPORT' : input.type;
         const payload = this.applyTemplateProfile(template, input.payload || {}, jobType);
-        const html = this.renderTemplate(content, payload);
+        const html = this.renderTemplateForJob(content, payload, jobType);
         this.assertSafeTemplateMarkup(html);
         return {
             html,
@@ -1087,37 +1099,66 @@ export class PrintingService {
     }
 
     retryJob(id: string) {
-        // Manual retry works from any non-terminal state, including after
-        // maxRetries: it resets counters/locks for a fresh start while the
-        // diagnostic history stays preserved in print_job_attempts.
-        const job = this.db.prepare('SELECT status, error_message, last_error FROM print_jobs WHERE id = ?').get(id) as any;
-        if (!job) throw new Error('Print job not found');
-        if (job.status === 'SUCCESS') throw new Error('المهمة مكتملة بالفعل ولا تحتاج إعادة.');
-        this.logJobAttempt(id, null, 'retry', job.error_message || job.last_error);
-        this.db.prepare(`
-            UPDATE print_jobs
-            SET status = 'PENDING',
-                attempts = 0,
-                retries = 0,
-                retry_count = 0,
-                error_message = NULL,
-                last_error = NULL,
-                last_attempt_at = NULL,
-                locked_by = NULL,
-                locked_at = NULL,
-                processed_at = NULL,
-                updated_at = datetime('now')
-            WHERE id = ?
-        `).run(id);
-        return { success: true };
+        const retryTxn = this.db.transaction(() => {
+            const job = this.db.prepare('SELECT status, error_message, last_error FROM print_jobs WHERE id = ?').get(id) as any;
+            if (!job) throw new Error('Print job not found');
+            if (job.status === 'SUCCESS') throw new Error('المهمة مكتملة بالفعل ولا تحتاج إعادة.');
+            if (job.status === 'LOCKED' || job.status === 'PRINTING') {
+                throw new Error('المهمة قيد التنفيذ حالياً ولا يمكن إعادتها بالتزامن.');
+            }
+            const info = this.db.prepare(`
+                UPDATE print_jobs
+                SET status = 'PENDING',
+                    attempts = 0,
+                    retries = 0,
+                    retry_count = 0,
+                    error_message = NULL,
+                    last_error = NULL,
+                    last_attempt_at = NULL,
+                    locked_by = NULL,
+                    locked_at = NULL,
+                    processed_at = NULL,
+                    updated_at = datetime('now')
+                WHERE id = ? AND status IN ('FAILED', 'UNKNOWN_OUTCOME', 'CANCELLED', 'PENDING')
+            `).run(id);
+            if (info.changes === 0) {
+                throw new Error('تعذر إعادة جدولة مهمة الطباعة بسبب تغير حالتها.');
+            }
+            this.syncOutcomeStatus(id, 'PENDING');
+            this.logJobAttempt(id, null, 'retry', job.error_message || job.last_error);
+            return { success: true };
+        });
+        return retryTxn();
     }
 
     enqueueJob(input: EnqueueInput) {
+        const hasDedup = Boolean(input.dedupKey) && this.hasPrintColumn('dedup_key');
+        if (hasDedup && input.dedupKey) {
+            const existing = this.db.prepare(`
+                SELECT id, printer_id, template_id, route_id, device_id, paper_width
+                FROM print_jobs
+                WHERE dedup_key = ? AND status IN ('PENDING', 'LOCKED', 'PRINTING', 'UNKNOWN_OUTCOME', 'SUCCESS')
+                LIMIT 1
+            `).get(input.dedupKey) as any;
+            if (existing) {
+                return {
+                    id: existing.id,
+                    printerId: Number(existing.printer_id),
+                    templateId: existing.template_id ?? undefined,
+                    routeId: existing.route_id ?? null,
+                    deviceId: existing.device_id ?? null,
+                    paperWidth: existing.paper_width ?? null,
+                    deduplicated: true
+                };
+            }
+        }
         const destination = this.resolveDestination(input);
         const templateId = destination.templateId;
         const template = templateId ? this.db.prepare('SELECT * FROM print_templates WHERE id = ?').get(templateId) as any : null;
         const effectivePayload = this.applyTemplateProfile(template, input.payload, input.type);
-        const content = template ? this.renderTemplate(template.content, effectivePayload) : this.renderTemplate('{{payload}}', { payload: JSON.stringify(effectivePayload, null, 2) });
+        const content = template
+            ? this.renderTemplateForJob(template.content, effectivePayload, input.type)
+            : this.renderTemplate('{{payload}}', { payload: JSON.stringify(effectivePayload, null, 2) });
         const id = crypto.randomUUID();
         const payload = JSON.stringify(effectivePayload);
         // Freeze the routing decision on the job itself: later settings changes
@@ -1141,6 +1182,10 @@ export class PrintingService {
             jobDeviceId, destination.paperWidth ?? null, destination.routeId ?? null,
             input.branchId ?? destination.branchId ?? null
         );
+        if (hasDedup && input.dedupKey) {
+            this.db.prepare('UPDATE print_jobs SET dedup_key = ? WHERE id = ?').run(input.dedupKey, id);
+        }
+        this.syncOutcomeStatus(id, 'PENDING');
 
         return {
             id,
@@ -1209,7 +1254,7 @@ export class PrintingService {
         const template = templateId ? this.db.prepare('SELECT * FROM print_templates WHERE id = ?').get(templateId) as any : null;
         const effectivePayload = this.applyTemplateProfile(template, input.payload, input.type);
         const content = input.content ?? (template
-            ? this.renderTemplate(template.content, effectivePayload)
+            ? this.renderTemplateForJob(template.content, effectivePayload, input.type)
             : this.renderTemplate('{{payload}}', { payload: JSON.stringify(effectivePayload, null, 2) }));
         const id = crypto.randomUUID();
 
@@ -1465,7 +1510,31 @@ export class PrintingService {
         if (info.changes === 0) {
             throw new Error('مهمة الطباعة غير محجوزة لمحطة العمل هذه.');
         }
+        this.syncOutcomeStatus(input.jobId, 'DISPATCHED_TO_SPOOLER');
 
+        return this.getJobStatus(input.jobId);
+    }
+
+    markLocalJobUnknownOutcome(input: LocalJobActionInput & { errorMessage?: string }) {
+        const message = String(input.errorMessage || 'تم إرسال المهمة لنظام الطباعة لكن نتيجة خروج الورق غير مؤكدة. راجع الطابعة قبل إعادة المحاولة.');
+        const info = this.db.prepare(`
+            UPDATE print_jobs
+            SET status = 'UNKNOWN_OUTCOME',
+                error_message = ?,
+                last_error = ?,
+                locked_by = NULL,
+                locked_at = NULL,
+                updated_at = datetime('now')
+            WHERE id = ?
+              AND status IN ('LOCKED', 'PRINTING')
+              AND locked_by = ?
+        `).run(message, message, input.jobId, input.deviceKey);
+
+        if (info.changes === 0) {
+            throw new Error('مهمة الطباعة غير محجوزة لمحطة العمل هذه.');
+        }
+        this.syncOutcomeStatus(input.jobId, 'UNKNOWN_OUTCOME');
+        this.logJobAttempt(input.jobId, input.deviceKey, 'unknown_outcome', message);
         return this.getJobStatus(input.jobId);
     }
 
@@ -1486,6 +1555,7 @@ export class PrintingService {
             throw new Error('مهمة الطباعة غير محجوزة لمحطة العمل هذه.');
         }
 
+        this.syncOutcomeStatus(input.jobId, 'CONFIRMED');
         this.logJobAttempt(input.jobId, input.deviceKey, 'success');
         return { success: true };
     }
@@ -1583,8 +1653,24 @@ export class PrintingService {
             this.maxRetries,
             `-${safeMinutes} minutes`
         );
+        const unknownInfo = this.db.prepare(`
+            UPDATE print_jobs
+            SET status = 'UNKNOWN_OUTCOME',
+                error_message = COALESCE(error_message, 'انقطع التأكيد بعد قبول نظام الطباعة للمهمة. تحقق من الورق قبل الإعادة.'),
+                last_error = COALESCE(last_error, 'انقطع التأكيد بعد قبول نظام الطباعة للمهمة. تحقق من الورق قبل الإعادة.'),
+                locked_by = NULL,
+                locked_at = NULL,
+                updated_at = datetime('now')
+            WHERE status = 'PRINTING'
+              AND COALESCE(spooler_accepted_at, updated_at, created_at) < datetime('now', ?)
+        `).run(`-${Math.max(safeMinutes, 10)} minutes`);
+        if (unknownInfo.changes > 0 && this.hasPrintColumn('outcome_status')) {
+            this.db.prepare(`
+                UPDATE print_jobs SET outcome_status = 'UNKNOWN_OUTCOME' WHERE status = 'UNKNOWN_OUTCOME' AND COALESCE(outcome_status, '') <> 'UNKNOWN_OUTCOME'
+            `).run();
+        }
         const failed = this.failExhaustedNetworkJobs();
-        return { recovered: info.changes, failed };
+        return { recovered: info.changes, unknownOutcome: unknownInfo.changes, failed };
     }
 
     upsertDeviceBinding(input: {
@@ -2302,6 +2388,32 @@ export class PrintingService {
         return rendered
             .replace(/<div[^>]*>\s*هاتف:\s*<\/div>\s*/g, '')
             .replace(/<div style="font-size:9pt;">\s*<\/div>\s*/g, '');
+    }
+
+    /**
+     * Historical and user-authored receipt templates may predate order notes.
+     * Preserve their content, but never silently discard a persisted operational
+     * note: append the already escaped block only when the template has no notes
+     * placeholder of its own. This keeps customized layouts intact and avoids
+     * duplicating notes in modern presets.
+     */
+    private renderTemplateForJob(template: string, payload: Record<string, any>, jobType: JobType) {
+        const rendered = this.renderTemplate(template, payload);
+        if (jobType !== 'RECEIPT') return rendered;
+
+        const notesBlock = String(payload.receipt_order_notes_block || '').trim();
+        if (!notesBlock) return rendered;
+        if (/\{\{\s*(?:receipt_order_notes_block|notes)\s*\}\}/i.test(template)) return rendered;
+
+        const sectionClose = rendered.lastIndexOf('</section>');
+        if (sectionClose >= 0) {
+            return `${rendered.slice(0, sectionClose)}${notesBlock}${rendered.slice(sectionClose)}`;
+        }
+        const divClose = rendered.lastIndexOf('</div>');
+        if (divClose >= 0) {
+            return `${rendered.slice(0, divClose)}${notesBlock}${rendered.slice(divClose)}`;
+        }
+        return `${rendered}\n${notesBlock}`;
     }
 
     private stripHtmlForNetwork(content: string): string {

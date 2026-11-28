@@ -125,7 +125,30 @@ export class KDSService {
                 kt.created_at ASC
         `).all(...params);
 
-        return { items: rows.map(row => this.withLines(row as any)) };
+        if (rows.length === 0) return { items: [] };
+
+        const ticketIds = rows.map((row: any) => String(row.id));
+        const placeholders = ticketIds.map(() => '?').join(', ');
+        const lineRows = this.db.prepare(`
+            SELECT id, ticket_id, order_line_id, product_id, product_name, quantity, note, status, created_at
+            FROM kitchen_ticket_lines
+            WHERE ticket_id IN (${placeholders})
+            ORDER BY ticket_id, id
+        `).all(...ticketIds) as any[];
+        const linesByTicket = new Map<string, any[]>();
+        for (const line of lineRows) {
+            const ticketId = String(line.ticket_id);
+            const lines = linesByTicket.get(ticketId) || [];
+            lines.push(line);
+            linesByTicket.set(ticketId, lines);
+        }
+
+        return {
+            items: rows.map((row: any) => ({
+                ...row,
+                lines: linesByTicket.get(String(row.id)) || []
+            }))
+        };
     }
 
     getTicket(id: string, branchId?: number) {

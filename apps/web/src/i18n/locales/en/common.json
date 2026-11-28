@@ -459,6 +459,8 @@
     "page": "Page",
     "pageOf": "{{page}} of {{totalPages}}",
     "pagination": {
+      "label": "Pagination",
+      "pageSize": "Records per page",
       "pageOf": "Page {{current}} of {{total}}",
       "totalRecords": "{{total}} records"
     },
@@ -627,7 +629,28 @@
         "managerSelfApproval": "You cannot approve your own action. Ask another manager.",
         "managerNotAuthorized": "This user is not allowed to approve closing the shift.",
         "cashAmountInvalid": "Enter the counted cash as a valid number (zero or more).",
-        "sessionAlreadyOpen": "A shift is already open for this station or user. Close it or continue working on it.",
+        "sessionAlreadyOpen": "You already have an open shift on this workstation. Refresh the screen to resume it; you do not need to open it again.",
+        "sessionNotFound": "The POS session was not found or is already closed. Refresh and try again.",
+        "sessionOwnershipRequired": "This session belongs to another employee. Use your own session or ask an authorized manager to manage it.",
+        "sessionBranchForbidden": "You cannot manage a session that belongs to another branch.",
+        "settingsCategoryForbidden": "You are not authorized to view or change this settings category.",
+        "settingsCategoryNotFound": "The requested settings category is unknown.",
+        "passwordWeak": "The password does not meet the security policy. Use at least 10 characters with letters, numbers, and a symbol.",
+        "lastActiveAdminRequired": "The last active system administrator cannot be disabled or deleted.",
+        "permissionManagementRequired": "This action requires permission-management access.",
+        "roleManagementRequired": "This action requires role-management access.",
+        "roleNotFound": "The selected role was not found. Refresh the list and select it again.",
+        "selfAccountMutationForbidden": "You cannot disable your own account or change your own role.",
+        "selfDeleteForbidden": "You cannot delete your own account.",
+        "selfPermissionMutationForbidden": "You cannot change your own permissions.",
+        "userNotFound": "The user was not found. Refresh the user list.",
+        "userPasswordRequired": "A password is required when creating a new user.",
+        "whatsappDisabled": "WhatsApp confirmation is disabled. A manager can enable it in POS settings.",
+        "whatsappPhoneRequired": "This order has no saved phone number. Add a phone number to the customer or order.",
+        "whatsappPhoneInvalid": "The phone number is invalid for WhatsApp. Check the country code and number.",
+        "orderBranchForbidden": "You cannot send a confirmation for an order from another branch.",
+        "orderOwnershipRequired": "You cannot open a confirmation for another employee's session order.",
+        "popupBlocked": "The browser blocked WhatsApp. Allow popups for this site and try again.",
         "userBranchRequired": "Your account is not linked to a branch. Ask a manager to assign a branch in user management.",
         "userBranchMismatch": "You cannot open a shift in a branch other than your own. Ask a manager to review your branch.",
         "userInactive": "The user account does not exist or is disabled. Contact a manager.",
@@ -665,7 +688,15 @@
         "wasteReasonRequired": "A reason for recording inventory waste is required.",
         "stockTransferSameBranch": "Cannot transfer inventory to the same branch.",
         "courierNotFound": "The selected delivery courier was not found.",
-        "courierOrderAlreadyAssigned": "The delivery order is already assigned to another courier."
+        "courierOrderAlreadyAssigned": "The delivery order is already assigned to another courier.",
+        "sessionOccupiedByOtherUser": "This workstation already has an active shift for another user.",
+        "sessionScopeMismatch": "This POS session is inaccessible or outside your active branch scope.",
+        "idempotencyConflict": "Duplicate operation key was reused with conflicting payload data.",
+        "outboxScopeMismatch": "Offline queued order does not match the active server, branch, user, or station.",
+        "currencyConfigurationInvalid": "POS currency configuration is incompatible with active ledger rules.",
+        "journalValidationFailed": "Journal entry lines failed balance or account validation.",
+        "backupIntegrityFailed": "Backup file failed SQLite integrity verification.",
+        "restoreRestartRequired": "Database restore completed; service restart is required."
       },
       "fields": {
         "customer": "Customer",
@@ -779,6 +810,7 @@
       "cashMovementReasonRequired": "Cash movement reason is required.",
       "closeFailed": "Failed to close POS.",
       "kitchenPrintFailed": "Failed to send kitchen order.",
+      "receiptPrintFailed": "Could not create the print job. Check the printer assignment and status.",
       "loadOrderFailed": "Failed to load order.",
       "loadProductsFailed": "Failed to load products.",
       "reorderFailed": "Failed to save the product order. Check the edit-products permission and try again.",
@@ -1463,6 +1495,11 @@
     }
   },
   "pos": {
+    "stationOccupiedTitle": "This station is assigned to another employee's shift",
+    "stationOccupiedBy": "Employee: {{name}}",
+    "stationOccupiedHidden": "There is an open shift on this station.",
+    "stationOccupiedManagerHint": "Close the shift administratively from the sessions page, or ask its owner to close it.",
+    "stationOccupiedCashierHint": "Ask the shift owner or a supervisor to close it before opening a new shift.",
     "addNote": "Add Note",
     "addItemNote": "Add Item Note",
     "editItemNote": "Edit Item Note",
@@ -1519,6 +1556,10 @@
       "savePermanently": "Save Permanently",
       "customerName": "Customer Name",
       "customerNamePlaceholder": "Enter customer name",
+      "addCustomer": "Add new customer",
+      "customerLookupFailed": "Could not search the customer directory.",
+      "newCustomerRequired": "Enter the customer's name, phone number, and address.",
+      "newCustomerFailed": "Could not save the new customer.",
       "customerPhone": "Customer Phone"
     },
     "closingNotesPlaceholder": "Enter closing notes",
@@ -1664,7 +1705,8 @@
       "pendingDelivery": "Pending Orders",
       "addons": "Priced Add-ons",
       "cashIn": "Cash In",
-      "cashOut": "Cash Out"
+      "cashOut": "Cash Out",
+      "whatsappConfirmation": "WhatsApp Confirmation"
     },
     "categories": {
       "loading": "Loading categories..."
@@ -2511,6 +2553,7 @@
       "negativeStock": "Control whether sales may continue after available inventory is exhausted.",
       "negativeStockPosBehavior": "When enabled, sales may create a negative balance. POS cards use a red halo for negative stock and a green halo for non-negative stock.",
       "posOps": "POS Ops",
+      "whatsappManual": "Opens WhatsApp with a prepared confirmation after the order is saved. Order saving never depends on the message.",
       "postingPolicies": "Posting Policies",
       "printingDefaults": "Printing Defaults",
       "printingAuto": "Control what prints automatically after an order is saved.",
@@ -2552,6 +2595,9 @@
       "allowManualJournal": "Allow Manual Journals",
       "allowNegativeStock": "Allow Negative Stock",
       "allowReturns": "Allow Returns",
+      "whatsappManualEnabled": "Show WhatsApp confirmation button",
+      "whatsappCountryCode": "Default country code",
+      "whatsappTemplate": "Confirmation message template",
       "autoCalculateUnitCost": "Auto Calculate Unit Cost",
       "autoDeductStock": "Auto Deduct Stock",
       "autoPrintKOT": "Auto Print KOT",
@@ -2594,6 +2640,9 @@
       "tipsEnabled": "Enable Tips",
       "unitConversionPolicy": "Unit Conversion Policy",
       "zReportTemplate": "Z Report Template"
+    },
+    "hints": {
+      "whatsappNotSent": "Opening WhatsApp does not mean the message was sent; the employee must review and send it manually. Available fields: business_name, order_number, and customer_name."
     },
     "loading": "Loading Settings...",
     "options": {
@@ -2860,6 +2909,7 @@
       "inventoryCosting": "Inventory Costing",
       "negativeStock": "Negative Stock",
       "posOps": "POS Ops",
+      "whatsappManual": "Manual WhatsApp Confirmation",
       "postingPolicies": "Posting Policies",
       "printingDefaults": "Printing Defaults",
       "printingAuto": "Automatic Printing",
@@ -3112,9 +3162,12 @@
       "printJobQueued": "Print job created.",
       "printBundleQueued": "Customer receipt and kitchen tickets were sent to their assigned printers.",
       "returnProcessed": "Return processed.",
+      "returnProcessedPrintFailed": "The return was saved, but its receipt was not printed: {{reason}}",
+      "sessionClosedPrintFailed": "The session was closed, but its closing report was not printed: {{reason}}",
       "sessionClosed": "Session closed.",
       "sessionOpened": "Session opened.",
-      "settingsSaved": "Settings saved."
+      "settingsSaved": "Settings saved.",
+      "whatsappOpenedNotSent": "WhatsApp was opened. The message is not recorded as sent until you send it manually."
     },
     "printJobs": {
       "processingStarted": "Processing started.",
@@ -3335,7 +3388,13 @@
       "systemPrinter": "Windows printer",
       "none": "No printer yet",
       "paper": "Paper width",
+      "paperEngineHint": "Sent to the print engine",
+      "millimeter": "mm",
       "test": "Test print",
+      "connectivityTest": "Test Windows printer connection",
+      "fullPathTest": "Test the full DMS print path",
+      "rollWarning": "Paper width note: choosing 80 or 58 mm is sent to the unified print engine, but it does not automatically change the Windows paper definition. If the output uses A4, open Printing Preferences, select 80mm Receipt or create a zero-margin custom paper size, then run the full DMS print-path test again.",
+      "jobLabel": "Job",
       "testSuccess": "The printer is working.",
       "testFailed": "The print test failed.",
       "desktopRequired": "Printer testing is available from the desktop app after selecting a printer.",

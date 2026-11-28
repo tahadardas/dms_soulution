@@ -25,7 +25,7 @@ describe('mapErrorToLocalizedMessage', () => {
         expect(mapErrorToLocalizedMessage(error, t)).toBe(expected);
     });
 
-    it('localizes Zod field paths and appends the request reference', () => {
+    it('localizes Zod field paths without exposing a support reference for a correctable business error', () => {
         const error = new ApiError({
             status: 422,
             code: 'VALIDATION_ERROR',
@@ -35,7 +35,19 @@ describe('mapErrorToLocalizedMessage', () => {
             requestId: 'req-123',
             details: [{ field: 'items.0.quantity', code: 'ZOD_INVALID_TYPE' }]
         });
-        expect(mapErrorToLocalizedMessage(error, t)).toBe('FIELD:errors.api.fields.quantity:errors.api.codes.validation\nREF:req-123');
+        expect(mapErrorToLocalizedMessage(error, t)).toBe('FIELD:errors.api.fields.quantity:errors.api.codes.validation');
+    });
+
+    it('keeps the request reference for a server failure that support must diagnose', () => {
+        const error = new ApiError({
+            status: 500,
+            code: 'INTERNAL_ERROR',
+            message: 'raw',
+            path: '/pos/sessions/open',
+            method: 'POST',
+            requestId: 'req-server'
+        });
+        expect(mapErrorToLocalizedMessage(error, t)).toBe('errors.api.codes.serverError\nREF:req-server');
     });
 
     it('maps connection failures without exposing browser exception text', () => {

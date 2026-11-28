@@ -72,6 +72,42 @@ export interface BalanceSheetResult {
     difference: number;
 }
 
+const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+function buildDateFilter(column: string, rawDate: string | undefined, bound: 'start' | 'end', params: any[]): string {
+    if (!rawDate) return '';
+    const trimmed = String(rawDate).trim();
+    if (!trimmed) return '';
+    if (DATE_ONLY_REGEX.test(trimmed)) {
+        params.push(trimmed);
+        return bound === 'start'
+            ? `AND substr(${column}, 1, 10) >= ?`
+            : `AND substr(${column}, 1, 10) <= ?`;
+    }
+    params.push(trimmed);
+    return bound === 'start'
+        ? `AND datetime(${column}) >= datetime(?)`
+        : `AND datetime(${column}) <= datetime(?)`;
+}
+
+const BASE_DEBIT_EXPR = `
+    CASE
+        WHEN COALESCE(jl.base_debit, 0) != 0 OR COALESCE(jl.base_credit, 0) != 0 THEN COALESCE(jl.base_debit, 0)
+        WHEN COALESCE(NULLIF(je.currency_code, ''), 'SYP') = COALESCE(NULLIF(je.base_currency_code, ''), 'SYP')
+             AND COALESCE(je.exchange_rate, 1) = 1 THEN COALESCE(jl.debit, 0)
+        ELSE COALESCE(jl.base_debit, 0)
+    END
+`;
+
+const BASE_CREDIT_EXPR = `
+    CASE
+        WHEN COALESCE(jl.base_debit, 0) != 0 OR COALESCE(jl.base_credit, 0) != 0 THEN COALESCE(jl.base_credit, 0)
+        WHEN COALESCE(NULLIF(je.currency_code, ''), 'SYP') = COALESCE(NULLIF(je.base_currency_code, ''), 'SYP')
+             AND COALESCE(je.exchange_rate, 1) = 1 THEN COALESCE(jl.credit, 0)
+        ELSE COALESCE(jl.base_credit, 0)
+    END
+`;
+
 export class FinancialStatementService {
     private db: DatabaseType;
 
@@ -80,32 +116,42 @@ export class FinancialStatementService {
     }
 
     getIncomeStatement(filters: { startDate?: string; endDate?: string; branchId?: number } = {}): IncomeStatementResult {
-        const branchClause = filters.branchId !== undefined ? 'AND je.branch_id = ?' : '';
         const params: any[] = [];
-        params.push(filters.startDate || null, filters.startDate || null);
-        params.push(filters.endDate || null, filters.endDate || null);
+        const startClause = buildDateFilter('je.date', filters.startDate, 'start', params);
+        const endClause = buildDateFilter('je.date', filters.endDate, 'end', params);
+        const branchClause = filters.branchId !== undefined ? 'AND je.branch_id = ?' : '';
         if (filters.branchId !== undefined) {
             params.push(filters.branchId);
         }
 
         const rows = this.db.prepare(`
-            SELECT 
+            WITH eligible_lines AS (
+                SELECT
+                    jl.account_id,
+                    ${BASE_DEBIT_EXPR} AS base_debit,
+                    ${BASE_CREDIT_EXPR} AS base_credit
+                FROM journal_lines jl
+                INNER JOIN journal_entries je
+                    ON je.id = jl.entry_id
+                WHERE je.posted = 1
+                ${startClause}
+                ${endClause}
+                ${branchClause}
+            )
+            SELECT
                 a.id as account_id,
                 a.code as account_code,
                 a.name as account_name,
                 a.type as account_type,
                 a.parent_id,
-                COALESCE(SUM(jl.debit), 0) as total_debit,
-                COALESCE(SUM(jl.credit), 0) as total_credit
+                COALESCE(SUM(el.base_debit), 0) as total_debit,
+                COALESCE(SUM(el.base_credit), 0) as total_credit
             FROM accounts a
-            LEFT JOIN journal_lines jl ON a.id = jl.account_id
-            LEFT JOIN journal_entries je ON jl.entry_id = je.id 
-                AND je.posted = 1
-                AND (? IS NULL OR je.date >= ?)
-                AND (? IS NULL OR je.date <= ?)
-                ${branchClause}
-            WHERE a.type IN ('REVENUE', 'EXPENSE') AND a.is_active = 1
+            LEFT JOIN eligible_lines el
+                ON el.account_id = a.id
+            WHERE a.type IN ('REVENUE', 'EXPENSE')
             GROUP BY a.id
+            HAVING a.is_active = 1 OR COUNT(el.account_id) > 0
             ORDER BY a.code ASC
         `).all(...params) as Array<{
             account_id: number;
@@ -283,29 +329,39 @@ export class FinancialStatementService {
 
     getBalanceSheet(filters: { asOfDate?: string; branchId?: number } = {}): BalanceSheetResult {
         const asOfDate = filters.asOfDate || new Date().toISOString().slice(0, 10);
+        const params: any[] = [];
+        const asOfClause = buildDateFilter('je.date', asOfDate, 'end', params);
         const branchClause = filters.branchId !== undefined ? 'AND je.branch_id = ?' : '';
-        const params: any[] = [asOfDate];
         if (filters.branchId !== undefined) {
             params.push(filters.branchId);
         }
 
         const rows = this.db.prepare(`
-            SELECT 
+            WITH eligible_lines AS (
+                SELECT
+                    jl.account_id,
+                    ${BASE_DEBIT_EXPR} AS base_debit,
+                    ${BASE_CREDIT_EXPR} AS base_credit
+                FROM journal_lines jl
+                INNER JOIN journal_entries je
+                    ON je.id = jl.entry_id
+                WHERE je.posted = 1
+                ${asOfClause}
+                ${branchClause}
+            )
+            SELECT
                 a.id as account_id,
                 a.code as account_code,
                 a.name as account_name,
                 a.type as account_type,
                 a.parent_id,
-                COALESCE(SUM(jl.debit), 0) as total_debit,
-                COALESCE(SUM(jl.credit), 0) as total_credit
+                COALESCE(SUM(el.base_debit), 0) as total_debit,
+                COALESCE(SUM(el.base_credit), 0) as total_credit
             FROM accounts a
-            LEFT JOIN journal_lines jl ON a.id = jl.account_id
-            LEFT JOIN journal_entries je ON jl.entry_id = je.id 
-                AND je.posted = 1
-                AND je.date <= ?
-                ${branchClause}
-            WHERE a.is_active = 1
+            LEFT JOIN eligible_lines el
+                ON el.account_id = a.id
             GROUP BY a.id
+            HAVING a.is_active = 1 OR COUNT(el.account_id) > 0
             ORDER BY a.code ASC
         `).all(...params) as Array<{
             account_id: number;

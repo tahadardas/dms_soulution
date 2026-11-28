@@ -72,3 +72,43 @@ test('a return prints a return slip on the receipt printer', async () => {
         db.close();
     }
 });
+
+test('closing a POS session queues a complete Z report with reconciliation amounts', async () => {
+    const { db, admin, pos, session, productId, receiptPrinter } = setup();
+    try {
+        pos.createOrder({
+            sessionId: session.id,
+            orderType: 'TAKEAWAY',
+            paymentMode: 'PAY_NOW',
+            paymentMethod: 'CASH',
+            printNow: false,
+            items: [{ productId, quantity: 1 }]
+        }, admin.id);
+
+        const result = await pos.closeSession({
+            sessionId: session.id,
+            closingCash: 25000,
+            notes: 'إغلاق الوردية التجريبي',
+            userId: admin.id
+        });
+
+        assert.equal(result.printErrors.length, 0);
+        assert.equal(result.printJobs.length, 1);
+        const report = db.prepare('SELECT type, content, payload, printer_id FROM print_jobs WHERE id = ?')
+            .get(result.printJobs[0].id);
+        const payload = JSON.parse(report.payload);
+        assert.equal(report.type, 'REPORT');
+        assert.equal(report.printer_id, receiptPrinter.id);
+        assert.equal(payload.orders_count, 1);
+        assert.equal(payload.total_sales, '25000.00');
+        assert.equal(payload.opening_cash, '0.00');
+        assert.equal(payload.expected_cash, '25000.00');
+        assert.equal(payload.actual_cash, '25000.00');
+        assert.equal(payload.cash_difference, '0.00');
+        assert.match(report.content, /تقرير الإغلاق اليومي Z/);
+        assert.match(report.content, /النقد المتوقع: 25000\.00/);
+        assert.match(report.content, /إغلاق الوردية التجريبي/);
+    } finally {
+        db.close();
+    }
+});

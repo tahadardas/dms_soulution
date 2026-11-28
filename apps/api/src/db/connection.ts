@@ -1,6 +1,7 @@
 import Database, { Database as DatabaseType } from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
+import { resetLifecycleState } from '../runtime/runtimeLifecycle';
 
 let dbInstance: DatabaseType | undefined;
 
@@ -17,7 +18,8 @@ export function applyPragmas(db: DatabaseType): void {
     db.pragma('foreign_keys = ON');
     db.pragma('journal_mode = WAL');
     db.pragma('busy_timeout = 5000');
-    db.pragma('synchronous = NORMAL');
+    const synchronousMode = process.env.DMS_SQLITE_SYNCHRONOUS === 'NORMAL' ? 'NORMAL' : 'FULL';
+    db.pragma(`synchronous = ${synchronousMode}`);
 }
 
 export function openDatabase(dbPath = resolveDbPath()): DatabaseType {
@@ -31,7 +33,7 @@ export function openDatabase(dbPath = resolveDbPath()): DatabaseType {
 }
 
 export function getDatabaseInstance(factory: () => DatabaseType): DatabaseType {
-    if (!dbInstance) {
+    if (!dbInstance || !dbInstance.open) {
         dbInstance = factory();
     }
     return dbInstance;
@@ -39,7 +41,13 @@ export function getDatabaseInstance(factory: () => DatabaseType): DatabaseType {
 
 export function resetDatabaseInstance(): void {
     if (dbInstance) {
-        dbInstance.close();
-        dbInstance = undefined;
+        try {
+            if (dbInstance.open) {
+                dbInstance.close();
+            }
+        } finally {
+            dbInstance = undefined;
+        }
     }
+    resetLifecycleState();
 }

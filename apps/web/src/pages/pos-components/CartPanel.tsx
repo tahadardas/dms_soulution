@@ -12,7 +12,7 @@ import { useApi } from '../../hooks/useApi';
 interface CartPanelProps {
     onEditItemNote: (item: CartItem) => void;
     isSubmitting: boolean;
-    onSubmit?: () => void;
+    onSubmit?: (pendingOrderNote?: string) => void;
     saveShortcut?: string;
 }
 
@@ -48,6 +48,7 @@ export const CartPanel: React.FC<CartPanelProps> = ({
     React.useEffect(() => {
         if (cart.length === 0) {
             setQuickPresets([]);
+            setNoteInput('');
             return;
         }
         let cancelled = false;
@@ -126,9 +127,11 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                         {t('pos.itemsCount', { count: cart.length })}
                     </span>
                 </div>
-                <div className="pos-cart__header-right">
-                    <CustomerSelector />
-                </div>
+                {(orderType !== 'DELIVERY' || cart.length === 0) && (
+                    <div className="pos-cart__header-right">
+                        <CustomerSelector />
+                    </div>
+                )}
             </div>
 
             <div
@@ -167,6 +170,7 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                             </div>
                             <div className="pos-cart-item__actions">
                                 <button
+                                    type="button"
                                     className="pos-cart-item__qty-btn pos-cart-item__qty-btn--danger"
                                     onClick={() => updateQuantity(item.lineKey, -1)}
                                 >
@@ -174,12 +178,14 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                                 </button>
                                 <span className="pos-cart-item__qty-value">{item.quantity}</span>
                                 <button
+                                    type="button"
                                     className="pos-cart-item__qty-btn"
                                     onClick={() => updateQuantity(item.lineKey, 1)}
                                 >
                                     +
                                 </button>
                                 <button
+                                    type="button"
                                     className="pos-cart-item__note-btn"
                                     onClick={() => onEditItemNote(item)}
                                     title={item.note ? t('pos.editItemNote', 'تعديل ملاحظة الصنف') : t('pos.addItemNote', 'إضافة ملاحظة للصنف')}
@@ -192,6 +198,7 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                                     {formatCurrency(item.quantity * getCartItemUnitPrice(item))}
                                 </div>
                                 <button
+                                    type="button"
                                     className="pos-cart-item__qty-btn pos-cart-item__qty-btn--danger"
                                     onClick={() => removeFromCart(item.lineKey)}
                                 >
@@ -232,7 +239,7 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                                         onChange={(e) => setNoteInput(e.target.value)}
                                         onKeyDown={(e) => { if (e.key === 'Enter') handleAddNote(); }}
                                     />
-                                    <button className="pos-cart__section-btn" onClick={handleAddNote} disabled={!noteInput.trim()}>
+                                    <button type="button" className="pos-cart__section-btn" onClick={handleAddNote} disabled={!noteInput.trim()}>
                                         {t('pos.addNote')}
                                     </button>
                                 </div>
@@ -256,7 +263,7 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                                         {notes.map((note: string, index: number) => (
                                             <span key={`${note}-${index}`} className="pos-cart__note-chip">
                                                 {note}
-                                                <button onClick={() => removeNote(index)} className="pos-cart__note-chip-remove">×</button>
+                                                <button type="button" onClick={() => removeNote(index)} className="pos-cart__note-chip-remove" aria-label={t('common.remove', 'إزالة')}>×</button>
                                             </span>
                                         ))}
                                     </div>
@@ -275,7 +282,7 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                                     {bestDiscount && (
                                         <div style={{ fontSize: 11, color: 'var(--pos-accent)', background: 'var(--pos-accent-light)', padding: '6px 8px', borderRadius: 6, border: '1px solid var(--pos-accent)' }}>
                                             ✓ تم تطبيق: {bestDiscount.type === 'COUPON' ? `${bestDiscount.code} - ${bestDiscount.name}` : bestDiscount.name} ({bestDiscount.ruleType === 'PERCENTAGE' ? `${bestDiscount.ruleValue}%` : formatCurrency(bestDiscount.amount)}) للزبون الحالي
-                                            <button onClick={() => clearCustomerDiscount()} style={{ marginInlineStart: 8, fontSize: 11, color: 'var(--pos-danger)', background: 'none', border: 'none', cursor: 'pointer', textDecoration: 'underline' }}>إلغاء</button>
+                                            <button type="button" onClick={() => clearCustomerDiscount()} style={{ marginInlineStart: 8, fontSize: 12, color: 'var(--pos-danger)', background: 'none', border: 'none', cursor: 'pointer', textDecoration: 'underline' }}>إلغاء</button>
                                         </div>
                                     )}
                                     <div className="pos-cart__chips-wrap">
@@ -312,6 +319,7 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                         {allowDiscount && (
                             <div className="pos-cart__section">
                                 <button
+                                    type="button"
                                     className="pos-cart__section-header pos-cart__section-header--clickable"
                                     onClick={() => setPricingExpanded(!pricingExpanded)}
                                 >
@@ -337,12 +345,14 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                                                     className="pos-cart__notes-input pos-cart__pricing-input"
                                                 />
                                                 <button
+                                                    type="button"
                                                     className={`pos-cart__pricing-toggle ${discount.type === 'PERCENTAGE' ? 'active' : ''}`}
                                                     onClick={() => setDiscount(discount.amount, 'PERCENTAGE')}
                                                 >
                                                     %
                                                 </button>
                                                 <button
+                                                    type="button"
                                                     className={`pos-cart__pricing-toggle ${discount.type === 'FIXED' ? 'active' : ''}`}
                                                     onClick={() => setDiscount(discount.amount, 'FIXED')}
                                                 >
@@ -397,6 +407,7 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                 <div className="pos-cart__payment-method">
                     {methods.map((method) => (
                         <button
+                            type="button"
                             key={method}
                             className={`pos-cart__payment-btn ${paymentMethod === method ? 'pos-cart__payment-btn--active' : ''}`}
                             onClick={() => setPaymentMethod(method)}
@@ -445,10 +456,15 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                     tooltip={t('errors.pos.noSubmitPermission')}
                 >
                     <button
+                        type="button"
                         className={`pos-cart__submit ${cart.length === 0 ? 'pos-cart__submit--disabled' : ''}`}
                         data-tour="pos-submit"
                         disabled={cart.length === 0 || isSubmitting}
-                        onClick={() => onSubmit ? onSubmit() : submitOrder()}
+                        onClick={() => {
+                            const pendingOrderNote = noteInput.trim() || undefined;
+                            if (onSubmit) onSubmit(pendingOrderNote);
+                            else void submitOrder(undefined, { pendingOrderNote });
+                        }}
                     >
                         {isSubmitting ? (
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="pos-cart__submit-spinner">

@@ -122,7 +122,8 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({ order, onClose, 
                         ...(line.note ? { note: line.note } : {}),
                         ...(line.addons.length > 0 ? { addons: line.addons } : {})
                     })),
-                    printNow: true
+                    printNow: true,
+                    printTypes: ['RECEIPT', 'KOT']
                 })
             });
             toast.success(`تم تعديل الطلب. الطلب الجديد: ${result?.orderNumber || ''}`);

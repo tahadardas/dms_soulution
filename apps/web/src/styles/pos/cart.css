@@ -40,7 +40,7 @@
   border-radius: 6px;
   background: var(--pos-surface);
   color: var(--pos-text-secondary);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   transition: all var(--pos-transition);
@@ -149,7 +149,7 @@
   border-radius: 6px;
   background: var(--pos-surface);
   color: var(--pos-text-secondary);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   transition: all var(--pos-transition);
@@ -250,7 +250,7 @@
 }
 
 .pos-cart-item__modifiers {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--pos-text-tertiary);
   line-height: 1.3;
 }
@@ -284,7 +284,7 @@
 }
 
 .pos-cart-item__addons small {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -513,7 +513,7 @@
 }
 
 .pos-cart__submit-shortcut {
-  font-size: 11px;
+  font-size: 12px;
   opacity: 0.8;
   font-weight: 500;
 }
@@ -648,7 +648,7 @@
   gap: 4px;
   padding: 2px 8px;
   border-radius: 4px;
-  font-size: 11px;
+  font-size: 12px;
   background: var(--pos-bg);
   color: var(--pos-text-secondary);
 }
@@ -779,7 +779,7 @@
 }
 
 .pos-cart-item__note-btn span {
-  font-size: 10px;
+  font-size: 12px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -805,7 +805,7 @@
   border: 1px solid var(--pos-border);
   background: var(--pos-bg);
   color: var(--pos-text-secondary);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   transition: all var(--pos-transition);
@@ -839,7 +839,7 @@
 .pos-line-note-modal__hint {
   margin: 0 0 8px;
   color: var(--pos-text-tertiary);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -851,7 +851,7 @@
 }
 
 .pos-line-note-modal__loading {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--pos-text-tertiary);
   padding: 4px;
 }

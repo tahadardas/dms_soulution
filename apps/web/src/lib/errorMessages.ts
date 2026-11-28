@@ -52,6 +52,9 @@ const CODE_KEYS: Record<string, string> = {
     MANAGER_NOT_AUTHORIZED: 'errors.api.codes.managerNotAuthorized',
     CASH_AMOUNT_INVALID: 'errors.api.codes.cashAmountInvalid',
     SESSION_ALREADY_OPEN: 'errors.api.codes.sessionAlreadyOpen',
+    SESSION_NOT_FOUND: 'errors.api.codes.sessionNotFound',
+    SESSION_OWNERSHIP_REQUIRED: 'errors.api.codes.sessionOwnershipRequired',
+    SESSION_BRANCH_FORBIDDEN: 'errors.api.codes.sessionBranchForbidden',
     USER_BRANCH_REQUIRED: 'errors.api.codes.userBranchRequired',
     USER_BRANCH_MISMATCH: 'errors.api.codes.userBranchMismatch',
     USER_INACTIVE: 'errors.api.codes.userInactive',
@@ -89,7 +92,24 @@ const CODE_KEYS: Record<string, string> = {
     WASTE_REASON_REQUIRED: 'errors.api.codes.wasteReasonRequired',
     STOCK_TRANSFER_SAME_BRANCH: 'errors.api.codes.stockTransferSameBranch',
     COURIER_NOT_FOUND: 'errors.api.codes.courierNotFound',
-    COURIER_ORDER_ALREADY_ASSIGNED: 'errors.api.codes.courierOrderAlreadyAssigned'
+    COURIER_ORDER_ALREADY_ASSIGNED: 'errors.api.codes.courierOrderAlreadyAssigned',
+    SETTINGS_CATEGORY_FORBIDDEN: 'errors.api.codes.settingsCategoryForbidden',
+    SETTINGS_CATEGORY_NOT_FOUND: 'errors.api.codes.settingsCategoryNotFound',
+    PASSWORD_WEAK: 'errors.api.codes.passwordWeak',
+    LAST_ACTIVE_ADMIN_REQUIRED: 'errors.api.codes.lastActiveAdminRequired',
+    PERMISSION_MANAGEMENT_REQUIRED: 'errors.api.codes.permissionManagementRequired',
+    ROLE_MANAGEMENT_REQUIRED: 'errors.api.codes.roleManagementRequired',
+    ROLE_NOT_FOUND: 'errors.api.codes.roleNotFound',
+    SELF_ACCOUNT_MUTATION_FORBIDDEN: 'errors.api.codes.selfAccountMutationForbidden',
+    SELF_DELETE_FORBIDDEN: 'errors.api.codes.selfDeleteForbidden',
+    SELF_PERMISSION_MUTATION_FORBIDDEN: 'errors.api.codes.selfPermissionMutationForbidden',
+    USER_NOT_FOUND: 'errors.api.codes.userNotFound',
+    USER_PASSWORD_REQUIRED: 'errors.api.codes.userPasswordRequired',
+    WHATSAPP_DISABLED: 'errors.api.codes.whatsappDisabled',
+    WHATSAPP_PHONE_REQUIRED: 'errors.api.codes.whatsappPhoneRequired',
+    WHATSAPP_PHONE_INVALID: 'errors.api.codes.whatsappPhoneInvalid',
+    ORDER_BRANCH_FORBIDDEN: 'errors.api.codes.orderBranchForbidden',
+    ORDER_OWNERSHIP_REQUIRED: 'errors.api.codes.orderOwnershipRequired'
 };
 
 const FIELD_KEYS: Record<string, string> = {
@@ -135,6 +155,7 @@ export function mapErrorToLocalizedMessage(error: unknown, t: TFunction): string
     }
     if (!(error instanceof ApiError)) return t('errors.api.codes.generic');
 
+    const hasKnownCode = Boolean(CODE_KEYS[error.code]);
     const key = CODE_KEYS[error.code] || statusKey(error.status);
     let message = t(key);
     if (error.code === 'VALIDATION_ERROR' && Array.isArray(error.details)) {
@@ -142,6 +163,11 @@ export function mapErrorToLocalizedMessage(error: unknown, t: TFunction): string
         const field = localizedField(first?.field, t);
         if (field) message = t('errors.api.validationField', { field, reason: message });
     }
-    if (error.requestId) message = `${message}\n${t('errors.api.requestReference', { requestId: error.requestId })}`;
+    // A request reference helps support diagnose server/unknown failures, but is
+    // noise for ordinary business validation and previously produced alarming
+    // stacks of nearly identical red toasts.
+    if (error.requestId && (error.status >= 500 || !hasKnownCode)) {
+        message = `${message}\n${t('errors.api.requestReference', { requestId: error.requestId })}`;
+    }
     return message;
 }

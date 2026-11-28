@@ -1,4 +1,5 @@
 import type { Database } from 'better-sqlite3';
+import { AppError } from '../errors/errorContract';
 
 export interface CurrencyConfiguration {
     currencyCode: string;
@@ -41,6 +42,18 @@ export class CurrencyService {
     toBase(amount: number, transactionCurrency?: string | null, exchangeRate?: number | null): number {
         const resolved = this.resolve(transactionCurrency, exchangeRate);
         return amount * resolved.exchangeRate;
+    }
+
+    assertPosBaseCurrencyCompatible(): CurrencyConfiguration {
+        const config = this.getConfiguration();
+        if (config.currencyCode !== config.baseCurrencyCode || Math.abs(config.exchangeRate - 1) > 0.000001) {
+            throw new AppError('CURRENCY_CONFIGURATION_INVALID', 409, {
+                currencyCode: config.currencyCode,
+                baseCurrencyCode: config.baseCurrencyCode,
+                exchangeRate: config.exchangeRate
+            });
+        }
+        return config;
     }
 
     private normalizeCode(value: unknown, fallback: string): string {

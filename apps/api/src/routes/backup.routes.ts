@@ -5,9 +5,10 @@ import { requirePermission } from '../middleware/rbac';
 import { auditAction } from '../middleware/audit';
 import { PERMISSIONS } from '../config/permissions';
 import { LanIdentityService } from '../services/lanIdentityService';
+import { hasRestartHandler, triggerApiRestart } from '../runtime/runtimeLifecycle';
 
 export async function backupRoutes(fastify: FastifyInstance) {
-    const db = (fastify as any).db; // Assume db is available on fastify or use getDB()
+    const db = (fastify as any).db;
     const backupService = new BackupService(db);
 
     fastify.get('/admin/backups', {
@@ -28,17 +29,45 @@ export async function backupRoutes(fastify: FastifyInstance) {
     }, async (request, reply) => {
         const { filename } = request.body as { filename: string };
         if (!filename) {
-            reply.status(400).send({ error: 'Filename is required' });
-            return;
+            return reply.status(400).send({ error: 'Filename is required' });
         }
-        if (process.env.DMS_INSTALLATION_MODE === 'HOST') {
-            const runtime = new LanIdentityService(db).getRuntimeState();
-            if (!runtime.maintenanceMode) {
-                return reply.status(409).send({ error: 'يجب تفعيل وضع صيانة HOST قبل استعادة النسخة الاحتياطية.' });
+        const lanService = new LanIdentityService(db);
+        const initialRuntime = lanService.getRuntimeState();
+        if (process.env.DMS_INSTALLATION_MODE === 'HOST' && !initialRuntime.maintenanceMode) {
+            return reply.status(409).send({ error: 'يجب تفعيل وضع صيانة HOST قبل استعادة النسخة الاحتياطية.' });
+        }
+
+        const userId = request.user?.userId ?? 0;
+        let enabledTemporaryMaintenance = false;
+        if (!initialRuntime.maintenanceMode && userId > 0) {
+            lanService.setMaintenanceMode(true, 'استعادة نسخة احتياطية لقاعدة البيانات', userId);
+            enabledTemporaryMaintenance = true;
+        }
+
+        try {
+            await backupService.restoreBackup(filename);
+        } catch (error) {
+            if (enabledTemporaryMaintenance && db.open) {
+                try {
+                    lanService.setMaintenanceMode(false, null, userId);
+                } catch {
+                    // Best effort cleanup if DB is still open
+                }
             }
+            throw error;
         }
-        await backupService.restoreBackup(filename);
-        return { success: true, message: 'Database restored. Please restart the application.' };
+
+        if (hasRestartHandler()) {
+            setTimeout(() => {
+                void triggerApiRestart();
+            }, 150).unref();
+        }
+
+        return {
+            success: true,
+            restartRequired: true,
+            message: 'Database restored. API is restarting.'
+        };
     });
 
     fastify.delete('/admin/backups/:filename', {

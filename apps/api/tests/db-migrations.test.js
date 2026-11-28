@@ -545,6 +545,18 @@ test('0054 restaurant copy upgrades through LAN schema with orders and custom te
             INSERT INTO products (name, sku, type, price, cost, stock_quantity, min_stock_level, is_active)
             VALUES ('شاورما محفوظة من 0054', 'LEGACY-0054-SKU', 'FINISHED_GOOD', 1250000, 500000, 9, 1, 1)
         `).run().lastInsertRowid);
+        const customerId = Number(db.prepare(`
+            INSERT INTO customers (name, phone, address)
+            VALUES ('زبون الترقية', '0990000000', 'عنوان محفوظ')
+        `).run().lastInsertRowid);
+        const cashAccountId = Number(db.prepare(`
+            INSERT INTO accounts (code, name, type, is_system, is_active, branch_id)
+            VALUES ('UPGRADE-CASH', 'صندوق الترقية', 'ASSET', 0, 1, ?)
+        `).run(branchId).lastInsertRowid);
+        const revenueAccountId = Number(db.prepare(`
+            INSERT INTO accounts (code, name, type, is_system, is_active, branch_id)
+            VALUES ('UPGRADE-REVENUE', 'إيراد الترقية', 'REVENUE', 0, 1, ?)
+        `).run(branchId).lastInsertRowid);
         db.prepare(`
             INSERT INTO pos_sessions (id, user_id, branch_id, start_time, opening_cash, status)
             VALUES ('LEGACY-SESSION-0054', ?, ?, datetime('now'), 250000, 'CLOSED')
@@ -562,6 +574,51 @@ test('0054 restaurant copy upgrades through LAN schema with orders and custom te
             INSERT INTO order_lines (order_id, product_id, quantity, unit_price, cost_at_time, total_price, notes)
             VALUES ('LEGACY-ORDER-0054', ?, 1, 1250000, 500000, 1250000, 'بدون ثوم + صوص')
         `).run(productId);
+        db.prepare(`
+            INSERT INTO payments (
+                id, order_id, session_id, method, type, amount, currency_code,
+                exchange_rate, status, created_by
+            ) VALUES (
+                'LEGACY-PAYMENT-0054', 'LEGACY-ORDER-0054', 'LEGACY-SESSION-0054',
+                'CASH', 'PAYMENT', 1250000, 'SYP', 1, 'COMPLETED', ?
+            )
+        `).run(userId);
+        db.prepare(`
+            INSERT INTO inventory_stock (branch_id, product_id, quantity_on_hand, average_cost)
+            VALUES (?, ?, 9, 500000)
+        `).run(branchId, productId);
+        db.prepare(`
+            INSERT INTO journal_entries (
+                id, date, description, posted, posted_at, posted_by,
+                branch_id, source_type, source_id
+            ) VALUES (
+                'LEGACY-JOURNAL-0054', '2026-01-01', 'قيد محفوظ من نسخة قديمة',
+                1, '2026-01-01 12:00:00', ?, ?, 'POS_ORDER', 'LEGACY-ORDER-0054'
+            )
+        `).run(userId, branchId);
+        db.prepare(`
+            INSERT INTO journal_lines (entry_id, account_id, debit, credit, description)
+            VALUES
+                ('LEGACY-JOURNAL-0054', ?, 1250000, 0, 'نقد محفوظ'),
+                ('LEGACY-JOURNAL-0054', ?, 0, 1250000, 'إيراد محفوظ')
+        `).run(cashAccountId, revenueAccountId);
+        db.prepare(`
+            INSERT INTO sales_invoices (
+                id, customer_id, branch_id, invoice_number, date, status,
+                total_amount, tax_amount, payment_status, paid_amount,
+                journal_entry_id, posted_by, posted_at, created_by
+            ) VALUES (
+                'LEGACY-INVOICE-0054', ?, ?, 'SI-LEGACY-0054', '2026-01-01', 'POSTED',
+                1250000, 0, 'PAID', 1250000, 'LEGACY-JOURNAL-0054', ?,
+                '2026-01-01 12:00:00', ?
+            )
+        `).run(customerId, branchId, userId, userId);
+        db.prepare(`
+            INSERT INTO sales_invoice_lines (
+                invoice_id, product_id, quantity, unit_price, cost_at_time,
+                total_price, tax_amount, discount_amount, discount_rate
+            ) VALUES ('LEGACY-INVOICE-0054', ?, 1, 1250000, 500000, 1250000, 0, 0, 0)
+        `).run(productId);
         const customTemplateId = Number(db.prepare(`
             INSERT INTO print_templates (name, type, content, is_default, is_active)
             VALUES ('قالب مطعم محفوظ', 'RECEIPT', 'CUSTOM-0054 {{items}} {{total}}', 1, 1)
@@ -571,7 +628,11 @@ test('0054 restaurant copy upgrades through LAN schema with orders and custom te
             users: db.prepare('SELECT COUNT(*) AS count FROM users').get().count,
             products: db.prepare('SELECT COUNT(*) AS count FROM products').get().count,
             orders: db.prepare('SELECT COUNT(*) AS count FROM orders').get().count,
-            orderLines: db.prepare('SELECT COUNT(*) AS count FROM order_lines').get().count
+            orderLines: db.prepare('SELECT COUNT(*) AS count FROM order_lines').get().count,
+            payments: db.prepare('SELECT COUNT(*) AS count FROM payments').get().count,
+            invoices: db.prepare('SELECT COUNT(*) AS count FROM sales_invoices').get().count,
+            journals: db.prepare('SELECT COUNT(*) AS count FROM journal_entries').get().count,
+            stockRows: db.prepare('SELECT COUNT(*) AS count FROM inventory_stock').get().count
         };
         const result = migrateDatabase(db, { dbPath });
 
@@ -583,13 +644,55 @@ test('0054 restaurant copy upgrades through LAN schema with orders and custom te
             users: db.prepare('SELECT COUNT(*) AS count FROM users').get().count,
             products: db.prepare('SELECT COUNT(*) AS count FROM products').get().count,
             orders: db.prepare('SELECT COUNT(*) AS count FROM orders').get().count,
-            orderLines: db.prepare('SELECT COUNT(*) AS count FROM order_lines').get().count
+            orderLines: db.prepare('SELECT COUNT(*) AS count FROM order_lines').get().count,
+            payments: db.prepare('SELECT COUNT(*) AS count FROM payments').get().count,
+            invoices: db.prepare('SELECT COUNT(*) AS count FROM sales_invoices').get().count,
+            journals: db.prepare('SELECT COUNT(*) AS count FROM journal_entries').get().count,
+            stockRows: db.prepare('SELECT COUNT(*) AS count FROM inventory_stock').get().count
         }, before);
         assert.deepEqual(db.prepare(`
             SELECT order_number, total_amount, payment_status FROM orders WHERE id = 'LEGACY-ORDER-0054'
         `).get(), { order_number: 'OLD-0054-1', total_amount: 1250000, payment_status: 'PAID' });
         assert.equal(db.prepare('SELECT notes FROM order_lines WHERE order_id = ?').get('LEGACY-ORDER-0054').notes, 'بدون ثوم + صوص');
+        assert.deepEqual(db.prepare(`
+            SELECT method, amount, status FROM payments WHERE id = 'LEGACY-PAYMENT-0054'
+        `).get(), { method: 'CASH', amount: 1250000, status: 'COMPLETED' });
+        assert.deepEqual(db.prepare(`
+            SELECT invoice_number, total_amount, paid_amount, payment_status
+            FROM sales_invoices WHERE id = 'LEGACY-INVOICE-0054'
+        `).get(), {
+            invoice_number: 'SI-LEGACY-0054',
+            total_amount: 1250000,
+            paid_amount: 1250000,
+            payment_status: 'PAID'
+        });
+        assert.deepEqual(db.prepare(`
+            SELECT quantity_on_hand, average_cost
+            FROM inventory_stock WHERE branch_id = ? AND product_id = ?
+        `).get(branchId, productId), { quantity_on_hand: 9, average_cost: 500000 });
+        assert.deepEqual(db.prepare(`
+            SELECT SUM(debit) AS debit, SUM(credit) AS credit
+            FROM journal_lines WHERE entry_id = 'LEGACY-JOURNAL-0054'
+        `).get(), { debit: 1250000, credit: 1250000 });
         assert.equal(db.prepare('SELECT content FROM print_templates WHERE id = ?').get(customTemplateId).content, 'CUSTOM-0054 {{items}} {{total}}');
+
+        const backup = openDatabase(result.backup.path);
+        try {
+            assert.equal(backup.pragma('integrity_check', { simple: true }), 'ok');
+            assert.equal(backup.pragma('foreign_key_check').length, 0);
+            assert.equal(backup.prepare("SELECT amount FROM payments WHERE id = 'LEGACY-PAYMENT-0054'").get().amount, 1250000);
+            assert.equal(backup.prepare("SELECT total_amount FROM sales_invoices WHERE id = 'LEGACY-INVOICE-0054'").get().total_amount, 1250000);
+            assert.deepEqual(backup.prepare(`
+                SELECT quantity_on_hand, average_cost
+                FROM inventory_stock WHERE branch_id = ? AND product_id = ?
+            `).get(branchId, productId), { quantity_on_hand: 9, average_cost: 500000 });
+            assert.deepEqual(backup.prepare(`
+                SELECT SUM(debit) AS debit, SUM(credit) AS credit
+                FROM journal_lines WHERE entry_id = 'LEGACY-JOURNAL-0054'
+            `).get(), { debit: 1250000, credit: 1250000 });
+        } finally {
+            backup.close();
+        }
         assert.deepEqual(migrateDatabase(db, { dbPath }).applied, []);
     } finally {
         db.close();

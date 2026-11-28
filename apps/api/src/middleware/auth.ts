@@ -44,13 +44,34 @@ export const authenticate = async (request: FastifyRequest, reply: FastifyReply)
             return reply.code(401).send({ message: 'Invalid or expired token' });
         }
 
+        if (decoded.sid) {
+            const hasSessionsTable = db.prepare(
+                "SELECT 1 as ok FROM sqlite_master WHERE type = 'table' AND name = 'auth_sessions'"
+            ).get() as { ok: number } | undefined;
+            if (hasSessionsTable?.ok) {
+                const authSession = db.prepare(`
+                    SELECT id, revoked_at, expires_at
+                    FROM auth_sessions
+                    WHERE id = ? AND user_id = ?
+                `).get(decoded.sid, user.id) as { id: string; revoked_at: string | null; expires_at: string } | undefined;
+                if (!authSession || authSession.revoked_at) {
+                    return reply.code(401).send({ message: 'Session has been revoked' });
+                }
+                const expiresMs = new Date(authSession.expires_at.replace(' ', 'T') + (authSession.expires_at.includes('Z') ? '' : 'Z')).getTime();
+                if (Number.isFinite(expiresMs) && expiresMs <= Date.now()) {
+                    return reply.code(401).send({ message: 'Session expired' });
+                }
+            }
+        }
+
         const requestUser: TokenPayload = {
             userId: user.id,
             username: user.username,
             role: user.role_id,
             branchId: user.branch_id ?? undefined,
             mustChangePassword: Number(user.must_change_password || 0) === 1,
-            tokenVersion: Number(user.token_version || 0)
+            tokenVersion: Number(user.token_version || 0),
+            sid: decoded.sid
         };
 
         const path = request.url.split('?')[0];

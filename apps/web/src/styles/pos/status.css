@@ -10,7 +10,7 @@
   background: var(--pos-surface);
   border-top: 1px solid var(--pos-border);
   color: var(--pos-text-tertiary);
-  font-size: 11px;
+  font-size: 12px;
   user-select: none;
 }
 

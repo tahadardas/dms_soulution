@@ -4,43 +4,37 @@ import { useTranslation } from 'react-i18next';
 import { usePOS } from '../../context/POSContext';
 import { useApi } from '../../hooks/useApi';
 import './CustomerSelector.css';
+import type { SelectedPOSCustomer } from './posCustomerState';
 
-interface CustomerSuggestion {
-    id: number;
-    name: string;
-    phone?: string | null;
-    address?: string | null;
-    receivable_account_id?: number | null;
-}
+type CustomerSuggestion = SelectedPOSCustomer;
 
 export const CustomerSelector: React.FC = () => {
     const { t } = useTranslation();
-    const { customerId, setCustomerId, orderType, setDeliveryInfo, deliveryInfo } = usePOS();
+    const { customerId, selectedCustomer, selectCustomer } = usePOS();
     const api = useApi();
     
-    const [searchQuery, setSearchQuery] = useState('');
-    const [selectedCustomer, setSelectedCustomer] = useState<CustomerSuggestion | null>(null);
+    const [searchQuery, setSearchQuery] = useState(selectedCustomer?.name ?? '');
     const [suggestions, setSuggestions] = useState<CustomerSuggestion[]>([]);
     const [showSuggestions, setShowSuggestions] = useState(false);
     const [loading, setLoading] = useState(false);
     const [activeIndex, setActiveIndex] = useState(-1);
     
     const suggestionsRef = useRef<HTMLDivElement>(null);
+    const selectionRequestRef = useRef(0);
 
     // Load initial customer if customerId exists
     useEffect(() => {
         if (customerId && !selectedCustomer) {
+            const requestNumber = ++selectionRequestRef.current;
             api<CustomerSuggestion>(`/customers/${customerId}`)
                 .then(data => {
-                    setSelectedCustomer(data);
+                    if (selectionRequestRef.current !== requestNumber) return;
+                    selectCustomer(data);
                     setSearchQuery(data.name);
                 })
                 .catch(err => console.error('Failed to load customer', err));
-        } else if (!customerId) {
-            setSelectedCustomer(null);
-            setSearchQuery('');
         }
-    }, [customerId, api, selectedCustomer]);
+    }, [customerId, api, selectedCustomer, selectCustomer]);
 
     useEffect(() => {
         const normalizedQuery = searchQuery.trim();
@@ -75,24 +69,28 @@ export const CustomerSelector: React.FC = () => {
         }
     }, [searchQuery, api, selectedCustomer]);
 
-    const handleSelectCustomer = (customer: CustomerSuggestion) => {
-        setCustomerId(customer.id);
-        setSelectedCustomer(customer);
-        setSearchQuery(customer.name);
+    const handleSelectCustomer = async (customer: CustomerSuggestion) => {
+        const requestNumber = ++selectionRequestRef.current;
         setShowSuggestions(false);
-        if (orderType === 'DELIVERY') {
-            setDeliveryInfo({
-                customerName: customer.name,
-                customerPhone: customer.phone || deliveryInfo.customerPhone || '',
-                address: customer.address || deliveryInfo.address || ''
-            });
+        setLoading(true);
+        try {
+            const authoritative = await api<CustomerSuggestion>(`/customers/${customer.id}`);
+            if (selectionRequestRef.current !== requestNumber) return;
+            selectCustomer(authoritative);
+            setSearchQuery(authoritative.name);
+        } catch {
+            if (selectionRequestRef.current !== requestNumber) return;
+            selectCustomer(customer);
+            setSearchQuery(customer.name);
+        } finally {
+            if (selectionRequestRef.current === requestNumber) setLoading(false);
         }
     };
 
 
     const handleClearCustomer = () => {
-        setCustomerId(null);
-        setSelectedCustomer(null);
+        selectionRequestRef.current += 1;
+        selectCustomer(null);
         setSearchQuery('');
     };
 
@@ -127,8 +125,8 @@ export const CustomerSelector: React.FC = () => {
                     onChange={(e) => {
                         setSearchQuery(e.target.value);
                         if (selectedCustomer && e.target.value !== selectedCustomer.name) {
-                            setSelectedCustomer(null);
-                            setCustomerId(null);
+                            selectionRequestRef.current += 1;
+                            selectCustomer(null);
                         }
                     }}
                     onKeyDown={handleKeyDown}
@@ -161,7 +159,7 @@ export const CustomerSelector: React.FC = () => {
                             role="option"
                             aria-selected={suggestions[activeIndex]?.id === customer.id}
                             onMouseDown={(event) => event.preventDefault()}
-                            onClick={() => handleSelectCustomer(customer)}
+                            onClick={() => void handleSelectCustomer(customer)}
                         >
                             <div className="pos-customer-suggestion-name">{customer.name}</div>
                             {customer.phone && <div className="pos-customer-suggestion-phone">{customer.phone}</div>}
@@ -181,6 +179,8 @@ export const CustomerSelector: React.FC = () => {
                     <span className="pos-customer-tag">
                         👤 {selectedCustomer.name}
                     </span>
+                    {selectedCustomer.phone && <span className="pos-customer-detail" dir="ltr">{selectedCustomer.phone}</span>}
+                    {selectedCustomer.address && <span className="pos-customer-detail">{selectedCustomer.address}</span>}
                     {selectedCustomer.receivable_account_id && (
                         <span className="pos-customer-account-tag" title={t('customers.accountLinked', 'Account Linked')}>
                             ✅ {t('customers.accountLinked', 'Account Linked')}

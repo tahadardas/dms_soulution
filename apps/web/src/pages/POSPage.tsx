@@ -41,7 +41,7 @@ import '../components/pos-layout/POSLayoutBuilder.css';
 
 export const POSPage: React.FC = () => {
     const {
-        session, cart, addToCart, submitOrder, openSession, closeSession,
+        session, stationConflict, cart, addToCart, submitOrder, openSession, closeSession, pendingSyncCount, needsAttentionCount,
         lastOrder, updateItemNote, setTable, setOrderType
     } = usePOS();
     const { formatCurrency } = useCurrencyFormatter();
@@ -57,6 +57,7 @@ export const POSPage: React.FC = () => {
     const canReorderProducts = useCan(PERMISSIONS.PRD_EDIT);
 
     const [openingCash, setOpeningCash] = useState('0');
+    const [openingError, setOpeningError] = useState('');
     const [closingCash, setClosingCash] = useState('0');
     const [closingNotes, setClosingNotes] = useState('');
     const [closingReason, setClosingReason] = useState('');
@@ -66,6 +67,7 @@ export const POSPage: React.FC = () => {
     const [drawerReportOpen, setDrawerReportOpen] = useState(false);
     const [isOpening, setIsOpening] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);
+    const [whatsappManualEnabled, setWhatsappManualEnabled] = useState(false);
     const [isClosing, setIsClosing] = useState(false);
     const [lineNoteModalOpen, setLineNoteModalOpen] = useState(false);
     const [lineNoteItem, setLineNoteItem] = useState<CartItem | null>(null);
@@ -200,10 +202,11 @@ export const POSPage: React.FC = () => {
 
     useEffect(() => {
         let mounted = true;
-        const loadShortcuts = () => api<{ shortcuts?: Partial<typeof posShortcuts> }>('/settings/pos')
+        const loadShortcuts = () => api<{ shortcuts?: Partial<typeof posShortcuts>; whatsappManualEnabled?: boolean }>('/settings/pos')
             .then(settings => {
-                if (!mounted || !settings?.shortcuts) return;
-                setPosShortcuts(current => ({ ...current, ...settings.shortcuts }));
+                if (!mounted) return;
+                if (settings?.shortcuts) setPosShortcuts(current => ({ ...current, ...settings.shortcuts }));
+                setWhatsappManualEnabled(settings?.whatsappManualEnabled === true);
             })
             .catch(() => undefined);
         void loadShortcuts();
@@ -229,6 +232,24 @@ export const POSPage: React.FC = () => {
         setInventoryRevision(current => current + 1);
     }, []);
 
+    const handleWhatsAppConfirmation = useCallback(async () => {
+        if (!lastOrder?.orderId || String(lastOrder.orderId).startsWith('offline-')) return;
+        try {
+            const result = await api<{ url: string; deliveryState: 'NOT_SENT' }>(
+                `/notifications/whatsapp/manual-link/${encodeURIComponent(lastOrder.orderId)}`
+            );
+            if (window.electronAPI?.openWhatsApp) {
+                await window.electronAPI.openWhatsApp(result.url);
+            } else {
+                const opened = window.open(result.url, '_blank', 'noopener,noreferrer');
+                if (!opened) throw new Error(t('errors.api.codes.popupBlocked'));
+            }
+            toast.info(t('toast.pos.whatsappOpenedNotSent'));
+        } catch (error: any) {
+            toast.error(error?.message || t('errors.api.codes.generic'));
+        }
+    }, [api, lastOrder, t, toast]);
+
     const handleInventoryOperationCompleted = useCallback(() => {
         void loadStats();
         refreshInventory();
@@ -252,12 +273,20 @@ export const POSPage: React.FC = () => {
     };
 
     const handleOpenSession = async () => {
+        const amount = Number(openingCash);
+        if (!Number.isFinite(amount) || amount < 0) {
+            setOpeningError(t('errors.api.codes.openingCashInvalid'));
+            return;
+        }
         setIsOpening(true);
+        setOpeningError('');
         try {
-            await openSession(parseFloat(openingCash) || 0);
+            await openSession(amount);
             toast.success(t('toast.pos.sessionOpened'));
         } catch (err: any) {
-            toast.error(err?.message || t('errors.pos.openFailed'));
+            // Keep a single actionable message beside the field. Repeating the
+            // same business error as stacked toasts made recovery harder.
+            setOpeningError(err?.message || t('errors.pos.openFailed'));
         } finally {
             setIsOpening(false);
         }
@@ -346,8 +375,11 @@ export const POSPage: React.FC = () => {
         }
     };
 
-    const handleSaveOrder = async () => {
+    const pendingOrderNoteRef = useRef<string | undefined>(undefined);
+
+    const handleSaveOrder = async (pendingOrderNote?: string) => {
         if (isSubmitting || cart.length === 0) return;
+        if (pendingOrderNote?.trim()) pendingOrderNoteRef.current = pendingOrderNote.trim();
         const fresh = await refreshPrintSetting();
         // The receipt question only ever covers the receipt. KOT keeps its own
         // configured policy and is never asked about here.
@@ -360,16 +392,20 @@ export const POSPage: React.FC = () => {
 
         await handleSubmitOrder(undefined, {
             receiptIntent: fresh.receipt === 'AUTO' ? 'PRINT' : 'NONE',
-            kitchenIntent
+            kitchenIntent,
+            pendingOrderNote: pendingOrderNoteRef.current
         });
+        pendingOrderNoteRef.current = undefined;
     };
 
     const handlePrintDecision = async (shouldPrintReceipt: boolean) => {
         setShowPrintDecision(false);
         await handleSubmitOrder(undefined, {
             receiptIntent: shouldPrintReceipt ? 'PRINT' : 'NONE',
-            kitchenIntent: printDecisionKitchen
+            kitchenIntent: printDecisionKitchen,
+            pendingOrderNote: pendingOrderNoteRef.current
         });
+        pendingOrderNoteRef.current = undefined;
     };
 
     const queueOrderPrint = async (
@@ -489,6 +525,11 @@ export const POSPage: React.FC = () => {
             });
             setClosePhase('summary');
             toast.success(t('toast.pos.sessionClosed'));
+            if (Array.isArray(result?.printErrors) && result.printErrors.length > 0) {
+                toast.warning(t('toast.pos.sessionClosedPrintFailed', {
+                    reason: result.printErrors[0]?.message || t('errors.pos.receiptPrintFailed')
+                }));
+            }
         } catch (err: any) {
             const msg = err?.message || '';
             const isManagerRequired = err?.code === 'MANAGER_APPROVAL_REQUIRED'
@@ -535,19 +576,30 @@ export const POSPage: React.FC = () => {
             return;
         }
         const difference = enteredCash - Number(sessionStats.expectedCash || 0);
+        const unsyncedCount = Number(pendingSyncCount || 0) + Number(needsAttentionCount || 0);
+        const details: Array<{ label: string; value: string; tone?: 'danger' | 'success' | 'warning' }> = [
+            { label: t('pos.sessionSales', 'مبيعات الوردية'), value: formatCurrency(sessionStats.totalSales) },
+            { label: t('pos.expectedTotal'), value: formatCurrency(sessionStats.expectedCash) },
+            { label: t('pos.closingCash'), value: formatCurrency(enteredCash) },
+            { label: t('pos.cashDifference'), value: formatCurrency(difference), tone: Math.abs(difference) > 0.001 ? 'danger' : 'success' }
+        ];
+        if (unsyncedCount > 0) {
+            details.push({
+                label: t('pos.unsyncedOrdersWarningLabel', 'طلبات غير متزامنة'),
+                value: t('pos.unsyncedOrdersWarningCount', { count: unsyncedCount, defaultValue: `${unsyncedCount} طلبات بانتظار المزامنة` }),
+                tone: 'danger'
+            });
+        }
         const accepted = await confirm({
             title: t('pos.closeSessionConfirmTitle', 'تأكيد إغلاق الوردية'),
-            message: t('pos.closeSessionConfirmMessage', 'راجع ملخص الوردية. سيؤدي التأكيد إلى إغلاقها ومنع مزيد من العمليات عليها.'),
+            message: unsyncedCount > 0
+                ? t('pos.closeSessionOfflineWarning', 'تحذير: توجد طلبات محفوظة محلياً لم تتم مزامنتها بعد. يُنصح بمزامنتها قبل إغلاق الوردية.')
+                : t('pos.closeSessionConfirmMessage', 'راجع ملخص الوردية. سيؤدي التأكيد إلى إغلاقها ومنع مزيد من العمليات عليها.'),
             confirmLabel: t('pos.closeSession'),
             cancelLabel: t('common.cancel'),
             destructive: true,
             critical: true,
-            details: [
-                { label: t('pos.sessionSales', 'مبيعات الوردية'), value: formatCurrency(sessionStats.totalSales) },
-                { label: t('pos.expectedTotal'), value: formatCurrency(sessionStats.expectedCash) },
-                { label: t('pos.closingCash'), value: formatCurrency(enteredCash) },
-                { label: t('pos.cashDifference'), value: formatCurrency(difference), tone: Math.abs(difference) > 0.001 ? 'danger' : 'success' }
-            ]
+            details: details as any
         });
         if (accepted) await handleCloseSession();
     };
@@ -718,9 +770,14 @@ export const POSPage: React.FC = () => {
                 </div>
                 <POSSessionStart
                     openingCash={openingCash}
-                    onOpeningCashChange={setOpeningCash}
+                    onOpeningCashChange={(value) => {
+                        setOpeningCash(value);
+                        if (openingError) setOpeningError('');
+                    }}
                     onOpen={handleOpenSession}
                     isOpening={isOpening}
+                    stationConflict={stationConflict}
+                    error={openingError}
                 />
             </div>
         );
@@ -812,6 +869,8 @@ export const POSPage: React.FC = () => {
                     onSendKitchen={handleSendKitchen}
                     onCashIn={() => openCashMovement('CASH_IN')}
                     onCashOut={() => openCashMovement('CASH_OUT')}
+                    onWhatsApp={handleWhatsAppConfirmation}
+                    whatsappEnabled={whatsappManualEnabled}
                     isSubmitting={isSubmitting}
                     lastOrder={lastOrder}
                     hasPendingCart={cart.length > 0}

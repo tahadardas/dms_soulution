@@ -63,7 +63,7 @@
 .pos-customer-selector__empty {
     padding: 8px 12px;
     color: var(--pos-text-tertiary, #64748b);
-    font-size: 11px;
+    font-size: 12px;
     background: var(--pos-surface-muted, #f8fafc);
 }
 
@@ -100,7 +100,7 @@
 .pos-customer-suggestion-address {
     margin-top: 2px;
     color: var(--pos-text-tertiary, #94a3b8);
-    font-size: 10px;
+    font-size: 12px;
 }
 
 .pos-customer-selected-info {
@@ -126,6 +126,15 @@
     border-radius: 0.375rem;
     font-size: 0.75rem;
     font-weight: 500;
+}
+
+.pos-customer-detail {
+    background: var(--pos-surface-muted, #f8fafc);
+    color: var(--pos-text-secondary);
+    padding: 0.25rem 0.5rem;
+    border-radius: 0.375rem;
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
 }
 
 [dir="rtl"] .pos-customer-selector__clear {

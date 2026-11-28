@@ -5,13 +5,38 @@ export interface AuditEntry {
     action: string;
     branchId?: number;
     deviceId?: string;
+    outcome?: 'ATTEMPT' | 'SUCCESS' | 'DENIED' | 'FAILED';
     details?: object;
+}
+
+const REDACTED_KEY_PATTERN = /(password|token|secret|recovery.?code|authorization|api.?key|cookie|credential)/i;
+
+export function redactAuditDetails(value: unknown): unknown {
+    if (value === null || value === undefined || typeof value !== 'object') {
+        return value;
+    }
+    if (Array.isArray(value)) {
+        return value.map(item => redactAuditDetails(item));
+    }
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        if (REDACTED_KEY_PATTERN.test(k)) {
+            clean[k] = '[REDACTED]';
+        } else {
+            clean[k] = redactAuditDetails(v);
+        }
+    }
+    return clean;
 }
 
 export class AuditService {
     static log(entry: AuditEntry) {
         const db = getDB();
         try {
+            const sanitized = redactAuditDetails({
+                ...(entry.details || {}),
+                ...(entry.outcome ? { outcome: entry.outcome } : {})
+            });
             db.prepare(`
                 INSERT INTO audit_logs (user_id, action, branch_id, device_id, details)
                 VALUES (@userId, @action, @branchId, @deviceId, @details)
@@ -20,12 +45,10 @@ export class AuditService {
                 action: entry.action,
                 branchId: entry.branchId || null,
                 deviceId: entry.deviceId || 'unknown',
-                details: JSON.stringify(entry.details || {})
+                details: JSON.stringify(sanitized)
             });
         } catch (err) {
             console.error('Failed to log audit event', err);
-            // Don't throw, we don't want to break the app flow for logging failure?
-            // Actually for strict Audit, we MIGHT want to throw. But for now logging to console is safe fallback.
         }
     }
 

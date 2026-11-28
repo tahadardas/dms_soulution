@@ -10,13 +10,17 @@ interface POSSessionStartProps {
     onOpeningCashChange: (value: string) => void;
     onOpen: () => void;
     isOpening: boolean;
+    stationConflict?: { userName?: string; startedAt?: string; manageable: boolean } | null;
+    error?: string;
 }
 
 export const POSSessionStart: React.FC<POSSessionStartProps> = ({
     openingCash,
     onOpeningCashChange,
     onOpen,
-    isOpening
+    isOpening,
+    stationConflict,
+    error
 }) => {
     const { t } = useTranslation();
 
@@ -30,6 +34,28 @@ export const POSSessionStart: React.FC<POSSessionStartProps> = ({
                     <h1>{t('pos.startSession')}</h1>
                     <p>{t('pos.sessionStartHint')}</p>
                 </div>
+                {stationConflict && (
+                    <div role="alert" className="pos-session-start__conflict">
+                        <strong>{t('pos.stationOccupiedTitle')}</strong>
+                        <span>
+                            {stationConflict.userName
+                                ? t('pos.stationOccupiedBy', { name: stationConflict.userName })
+                                : t('pos.stationOccupiedHidden')}
+                        </span>
+                        <small>
+                            {stationConflict.manageable
+                                ? t('pos.stationOccupiedManagerHint')
+                                : t('pos.stationOccupiedCashierHint')}
+                        </small>
+                    </div>
+                )}
+                {error && (
+                    <div role="alert" aria-live="polite" className="pos-session-start__conflict">
+                        <strong>{t('errors.pos.openFailed')}</strong>
+                        <span>{error}</span>
+                    </div>
+                )}
+                <form onSubmit={(event) => { event.preventDefault(); onOpen(); }}>
                 <div className="pos-operation-field">
                     <label htmlFor="pos-opening-cash">{t('pos.openingCash')}</label>
                     <div className="pos-session-start__input">
@@ -49,15 +75,17 @@ export const POSSessionStart: React.FC<POSSessionStartProps> = ({
                 </div>
                 <PermissionGate perm={PERMISSIONS.POS_SALE} tooltip={t('errors.pos.noOpenPermission')}>
                     <Button
-                        type="button"
+                        type="submit"
                         size="lg"
                         className="pos-session-start__submit"
                         onClick={onOpen}
                         isLoading={isOpening}
+                        disabled={Boolean(stationConflict)}
                     >
                         {t('pos.startSession')}
                     </Button>
                 </PermissionGate>
+                </form>
                 <div className="pos-session-start__safety">
                     <ShieldCheck aria-hidden="true" />
                     <span>{t('pos.sessionStartSafety')}</span>

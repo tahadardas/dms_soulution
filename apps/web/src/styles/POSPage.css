@@ -59,6 +59,21 @@
     line-height: 1.7;
 }
 
+.pos-session-start__conflict {
+    display: grid;
+    gap: 0.35rem;
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--color-warning, #d97706);
+    border-radius: 0.75rem;
+    background: color-mix(in srgb, var(--color-warning, #d97706) 10%, var(--pos-surface, #fff));
+    color: var(--pos-text-primary);
+}
+
+.pos-session-start__conflict small {
+    color: var(--pos-text-secondary);
+    line-height: 1.6;
+}
+
 .pos-session-start__input {
     position: relative;
 }

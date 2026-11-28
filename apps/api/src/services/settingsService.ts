@@ -9,6 +9,19 @@ import {
   PrintingSettingsSchema,
   ThemeSettingsSchema,
 } from "@dms/shared/src/schemas/settings";
+import { AppError } from "../errors/errorContract";
+
+export const SETTINGS_CATEGORIES = [
+  "business",
+  "accounting",
+  "costing",
+  "inventory",
+  "pos",
+  "printing",
+  "theme",
+  "navigation",
+] as const;
+export type SettingsCategory = (typeof SETTINGS_CATEGORIES)[number];
 
 export class SettingsService {
   private db: DatabaseType;
@@ -61,17 +74,7 @@ export class SettingsService {
    */
   updateSettings(category: string, data: any, userId: number): void {
     // Validate if category is valid
-    const validCategories = [
-      "business",
-      "accounting",
-      "costing",
-      "inventory",
-      "pos",
-      "printing",
-      "theme",
-      "navigation",
-    ];
-    if (!validCategories.includes(category)) {
+    if (!(SETTINGS_CATEGORIES as readonly string[]).includes(category)) {
       throw new Error(`Invalid settings category: ${category}`);
     }
 
@@ -164,6 +167,47 @@ export class SettingsService {
     const current = this.db
       .prepare("SELECT value, version FROM settings WHERE key = ?")
       .get(category) as { value: string; version: number } | undefined;
+
+    if (category === "accounting") {
+      let currentValue: Record<string, unknown> = {};
+      try {
+        currentValue = current ? JSON.parse(current.value) : {};
+      } catch {
+        currentValue = {};
+      }
+      const previousBaseCurrency = String(
+        currentValue.baseCurrencyCode || currentValue.currencyCode || "SYP"
+      ).trim().toUpperCase();
+      const nextBaseCurrency = String(normalized.baseCurrencyCode || "SYP").trim().toUpperCase();
+      if (previousBaseCurrency !== nextBaseCurrency) {
+        const openSession = this.db
+          .prepare("SELECT id FROM pos_sessions WHERE status = 'OPEN' LIMIT 1")
+          .get();
+        if (openSession) {
+          throw new AppError("CURRENCY_CONFIGURATION_INVALID", 409, {
+            reason: "open_pos_session",
+          });
+        }
+        const hasLedgers = this.db
+          .prepare(`
+            SELECT 1 FROM journal_entries
+            UNION ALL
+            SELECT 1 FROM orders
+            UNION ALL
+            SELECT 1 FROM purchase_invoices
+            UNION ALL
+            SELECT 1 FROM sales_invoices
+            LIMIT 1
+          `)
+          .get();
+        if (hasLedgers && normalizedInput.approvedCurrencyConversion !== true) {
+          throw new AppError("CURRENCY_CONFIGURATION_INVALID", 409, {
+            reason: "existing_financial_ledgers",
+          });
+        }
+      }
+    }
+
     const newVersion = (current?.version || 0) + 1;
     const valueJson = JSON.stringify(normalized);
 

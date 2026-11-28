@@ -118,9 +118,18 @@ test('TABLE_SERVICE full cycle: open, initial items, KDS, later addition, delta 
     assert.equal(boardTable.session.payment_status, 'UNPAID');
 
     // 2. Later addition joins the SAME account (no second check).
-    const added = posService.addItemsToCheck(order.orderId, [{ productId: fries, quantity: 2 }], admin.id);
+    const added = posService.addItemsToCheck(
+        order.orderId,
+        [{ productId: fries, quantity: 2 }],
+        admin.id,
+        { notes: ['ملاحظة أضيفت إلى الحساب المفتوح'] }
+    );
     assert.equal(added.orderId, order.orderId);
     assert.equal(added.replayed, false);
+    assert.equal(
+        db.prepare('SELECT content FROM order_notes WHERE order_id = ? ORDER BY id DESC LIMIT 1').get(order.orderId).content,
+        'ملاحظة أضيفت إلى الحساب المفتوح'
+    );
     orderRow = db.prepare('SELECT status, payment_status, total_amount FROM orders WHERE id = ?').get(order.orderId);
     assert.equal(orderRow.status, 'OPEN_CHECK');
     assert.equal(orderRow.total_amount, 110000);

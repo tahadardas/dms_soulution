@@ -82,6 +82,10 @@ const DEFAULT_SETTINGS: any = {
     allowReturns: true,
     returnWindowMinutes: 1440,
     returnReasonRequired: true,
+    whatsappManualEnabled: false,
+    whatsappDefaultCountryCode: "963",
+    whatsappConfirmationTemplate:
+      "مرحباً {{customer_name}}، تم استلام طلبك رقم {{order_number}} من {{business_name}}.",
   },
   printing: {
     defaultReceiptTemplate: "standard",

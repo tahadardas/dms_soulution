@@ -6,15 +6,25 @@ import { CreatePOSOrderSchema } from '@dms/shared';
 import { withQuery } from '../lib/query';
 import { NetworkError } from '../lib/api';
 import {
+    clearCustomerDerivedContacts,
+    contactsFromCustomer,
+    type SelectedPOSCustomer
+} from '../pages/pos-components/posCustomerState';
+import {
     saveOrderOffline,
     saveAddItemsOffline,
     generateClientOrderUuid,
     startSyncScheduler,
     stopSyncScheduler,
     getPendingCount,
+    getNeedsAttentionCount,
     onPendingCountChanged,
-    syncPendingOrders
+    onOutboxCountsChanged,
+    syncPendingOrders,
+    setOutboxRuntimeScopeProvider,
+    ensureServerInstallationId
 } from '../services/outboxSyncService';
+import type { OutboxScope } from '../services/outboxStore';
 
 export interface Product {
     id: number;
@@ -64,6 +74,8 @@ export interface POSSubmitOptions {
     printTypes?: Array<'RECEIPT' | 'KOT'>;
     receiptIntent?: 'NONE' | 'PRINT' | 'DEFAULT';
     kitchenIntent?: 'NONE' | 'PRINT' | 'DEFAULT';
+    /** Uncommitted text still visible in the order-note input when Send is pressed. */
+    pendingOrderNote?: string;
 }
 
 export interface POSSession {
@@ -71,8 +83,15 @@ export interface POSSession {
     status: 'OPEN' | 'CLOSED';
 }
 
+export interface POSStationConflict {
+    userName?: string;
+    startedAt?: string;
+    manageable: boolean;
+}
+
 interface POSContextType {
     session: POSSession | null;
+    stationConflict: POSStationConflict | null;
     cart: CartItem[];
     activeTable: string | null;
     activeTableId: number | null;
@@ -81,7 +100,8 @@ interface POSContextType {
     paymentMode: 'PAY_NOW' | 'PAY_LATER';
     paymentMethod: 'CASH' | 'CARD' | 'TRANSFER' | 'CREDIT';
     customerId: number | null;
-    setCustomerId: (id: number | null) => void;
+    selectedCustomer: SelectedPOSCustomer | null;
+    selectCustomer: (customer: SelectedPOSCustomer | null) => void;
     deliveryInfo: {
         customerName?: string;
         customerPhone?: string;
@@ -131,6 +151,7 @@ interface POSContextType {
     lastOrder: { orderId: string; orderNumber: string; totalAmount: number } | null;
     isOnline: boolean;
     pendingSyncCount: number;
+    needsAttentionCount: number;
     retryFailedSync: () => Promise<void>;
     applicableDiscounts: { rules: any[]; coupons: any[] } | null;
     bestDiscount: any | null;
@@ -142,6 +163,7 @@ const POSContext = createContext<POSContextType | undefined>(undefined);
 
 export const POSProvider = ({ children }: { children: ReactNode }) => {
     const [session, setSession] = useState<POSSession | null>(null);
+    const [stationConflict, setStationConflict] = useState<POSStationConflict | null>(null);
     const [cart, setCart] = useState<CartItem[]>([]);
     const [activeTable, setActiveTable] = useState<string | null>(null);
     const [activeTableId, setActiveTableId] = useState<number | null>(null);
@@ -150,6 +172,8 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     const [paymentMode, setPaymentMode] = useState<'PAY_NOW' | 'PAY_LATER'>('PAY_NOW');
     const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CARD' | 'TRANSFER' | 'CREDIT'>('CASH');
     const [customerId, setCustomerId] = useState<number | null>(null);
+    const [selectedCustomer, setSelectedCustomer] = useState<SelectedPOSCustomer | null>(null);
+    const selectedCustomerRef = useRef<SelectedPOSCustomer | null>(null);
     const [deliveryInfo, setDeliveryInfoState] = useState<POSContextType['deliveryInfo']>({});
     const [pickupInfo, setPickupInfoState] = useState<POSContextType['pickupInfo']>({});
     const [discount, setDiscountState] = useState<{ amount: number; type: 'PERCENTAGE' | 'FIXED' }>({ amount: 0, type: 'PERCENTAGE' });
@@ -174,6 +198,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     // of truth instead.
     const [isOnline, setIsOnline] = useState(true);
     const [pendingSyncCount, setPendingSyncCount] = useState(0);
+    const [needsAttentionCount, setNeedsAttentionCount] = useState(0);
     const autoAppliedRef = useRef<{ customerId: number | null; type: 'RULE' | 'COUPON'; id: number; code?: string } | null>(null);
     const discountRef = useRef(discount);
     const couponRef = useRef(couponCode);
@@ -183,6 +208,30 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     const [bestDiscount, setBestDiscount] = useState<any | null>(null);
     const autoApplyDisabledRef = useRef(false);
     const prevCustomerIdRef = useRef<number | null>(null);
+    const openSessionRequestRef = useRef<Promise<void> | null>(null);
+
+    const selectCustomer = useCallback((customer: SelectedPOSCustomer | null) => {
+        const previousCustomer = selectedCustomerRef.current;
+        if (!customer && previousCustomer) {
+            setDeliveryInfoState(previous => clearCustomerDerivedContacts(previous, previousCustomer));
+            setPickupInfoState(previous => {
+                const cleared = clearCustomerDerivedContacts(previous, previousCustomer);
+                return { customerName: cleared.customerName, customerPhone: cleared.customerPhone };
+            });
+        }
+        selectedCustomerRef.current = customer;
+        setSelectedCustomer(customer);
+        setCustomerId(customer?.id ?? null);
+        if (customer) {
+            const contacts = contactsFromCustomer(customer);
+            setDeliveryInfoState(previous => ({ ...previous, ...contacts }));
+            setPickupInfoState(previous => ({
+                ...previous,
+                customerName: contacts.customerName,
+                customerPhone: contacts.customerPhone
+            }));
+        }
+    }, []);
 
     useEffect(() => {
         let mounted = true;
@@ -201,6 +250,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     useEffect(() => {
         startSyncScheduler();
         getPendingCount().then(setPendingSyncCount);
+        getNeedsAttentionCount().then(setNeedsAttentionCount);
         const unsub = onPendingCountChanged((count) => {
             setPendingSyncCount(count);
             if (count > 0) {
@@ -209,13 +259,32 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
                 localStorage.removeItem('dms_pending_sync');
             }
         });
+        const unsubCounts = onOutboxCountsChanged((counts) => {
+            setPendingSyncCount(counts.pending);
+            setNeedsAttentionCount(counts.needsAttention);
+        });
         const stored = localStorage.getItem('dms_pending_sync');
         if (stored) setPendingSyncCount(Number(stored));
         return () => {
             stopSyncScheduler();
             unsub();
+            unsubCounts();
         };
     }, []);
+
+    useEffect(() => {
+        if (!user) {
+            setOutboxRuntimeScopeProvider(null);
+            return;
+        }
+        setOutboxRuntimeScopeProvider(() => ({
+            branchId: user.branch_id ?? null,
+            userId: user.id,
+            stationId,
+            sessionId: session?.id ?? null
+        }));
+        void ensureServerInstallationId();
+    }, [user, stationId, session?.id]);
 
     useEffect(() => {
         if (!user || user.mustChangePassword) return;
@@ -249,17 +318,36 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             setSession(null);
             return;
         }
-        api<{ id: string; status: POSSession['status'] } | null>(withQuery('/pos/sessions/active', { stationId, strictStation: 'true' }))
-            .then((data) => {
-                if (mounted && data?.id) {
-                    setSession({ id: data.id, status: data.status || 'OPEN' });
-                }
-            })
-            .catch(() => {
-                // ignore for now
-            });
+        const verifyStationStatus = () => {
+            api<any>(withQuery('/pos/sessions/station-status', { stationId }))
+                .then((data) => {
+                    if (!mounted) return;
+                    if (data?.state === 'OWN_SESSION' && data.session?.id && Number(data.session.user_id) === Number(user.id)) {
+                        setSession({ id: data.session.id, status: 'OPEN' });
+                        setStationConflict(null);
+                    } else if (data?.state === 'OCCUPIED_BY_OTHER') {
+                        setSession(null);
+                        setStationConflict({
+                            userName: data.occupiedBy?.userName,
+                            startedAt: data.occupiedBy?.startedAt,
+                            manageable: Boolean(data.manageable)
+                        });
+                    } else {
+                        setSession(prev => (prev ? null : prev));
+                        setStationConflict(null);
+                    }
+                })
+                .catch(() => {
+                    // Keep active local session state when offline.
+                });
+        };
+        verifyStationStatus();
+        const interval = window.setInterval(verifyStationStatus, 30000);
+        window.addEventListener('focus', verifyStationStatus);
         return () => {
             mounted = false;
+            window.clearInterval(interval);
+            window.removeEventListener('focus', verifyStationStatus);
         };
     }, [api, stationId, user]);
 
@@ -404,30 +492,59 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
 
     const clearNotes = () => setNotes([]);
 
-    const openSession = async (openingCash: number) => {
-        try {
-            const data = await api<{ id: string; status: POSSession['status'] }>('/pos/sessions/open', {
-                method: 'POST',
-                body: JSON.stringify({
-                    openingCash,
-                    branchId: user?.branch_id || 1,
-                    stationId
-                })
-            });
-            if (data?.id) {
-                setSession({ id: data.id, status: 'OPEN' });
-            }
-        } catch (err: any) {
-            // The API now answers with a code (the free-text message is not exposed).
-            if (err?.code === 'SESSION_ALREADY_OPEN' || String(err?.message || '').includes('open session')) {
-                const active = await api<{ id: string; status: POSSession['status'] } | null>(withQuery('/pos/sessions/active', { stationId, strictStation: 'true' }));
-                if (active?.id) {
-                    setSession({ id: active.id, status: active.status || 'OPEN' });
-                    return;
+    const openSession = (openingCash: number): Promise<void> => {
+        if (openSessionRequestRef.current) return openSessionRequestRef.current;
+
+        const request = (async () => {
+            try {
+                const data = await api<{ id: string; status: POSSession['status'] }>('/pos/sessions/open', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        openingCash,
+                        branchId: user?.branch_id ?? undefined,
+                        stationId
+                    })
+                });
+                if (data?.id) {
+                    setSession({ id: data.id, status: 'OPEN' });
+                    setStationConflict(null);
                 }
+            } catch (err: any) {
+                if (err?.code === 'SESSION_OCCUPIED_BY_OTHER_USER') {
+                    setSession(null);
+                    setStationConflict({
+                        userName: err?.details?.userName,
+                        startedAt: err?.details?.startedAt,
+                        manageable: Boolean(user?.role === 'admin')
+                    });
+                    throw err;
+                }
+                if (err?.code === 'SESSION_ALREADY_OPEN') {
+                    const status = await api<any>(withQuery('/pos/sessions/station-status', { stationId }));
+                    if (status?.state === 'OWN_SESSION' && Number(status.session?.user_id) === Number(user?.id) && status.session?.id) {
+                        setSession({ id: status.session.id, status: 'OPEN' });
+                        setStationConflict(null);
+                        return;
+                    }
+                    if (status?.state === 'OCCUPIED_BY_OTHER') {
+                        setSession(null);
+                        setStationConflict({
+                            userName: status.occupiedBy?.userName,
+                            startedAt: status.occupiedBy?.startedAt,
+                            manageable: Boolean(status.manageable)
+                        });
+                    }
+                }
+                throw err;
             }
-            throw err;
-        }
+        })();
+        const trackedRequest = request.finally(() => {
+            if (openSessionRequestRef.current === trackedRequest) {
+                openSessionRequestRef.current = null;
+            }
+        });
+        openSessionRequestRef.current = trackedRequest;
+        return trackedRequest;
     };
 
     const closeSession = async (closingCash: number, options: {
@@ -462,6 +579,8 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         setPaymentMode('PAY_NOW');
         setPaymentMethod('CASH');
         setCustomerId(null);
+        selectedCustomerRef.current = null;
+        setSelectedCustomer(null);
         setDeliveryInfoState({});
         setPickupInfoState({});
         setDiscountState({ amount: 0, type: 'PERCENTAGE' });
@@ -507,8 +626,25 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         }
     };
 
+    const buildCurrentOutboxScope = async (): Promise<OutboxScope | undefined> => {
+        if (!user) return undefined;
+        const installationId = await ensureServerInstallationId();
+        if (!installationId) return undefined;
+        return {
+            installationId,
+            branchId: user.branch_id ?? null,
+            userId: user.id,
+            stationId,
+            sessionId: session?.id ?? null
+        };
+    };
+
     const queueOfflineOrder = async (orderData: Record<string, unknown>, clientOrderUuid: string) => {
-        await saveOrderOffline(orderData, clientOrderUuid);
+        if (orderData.managerUsername || orderData.managerPassword) {
+            throw new Error('لا يمكن حفظ طلب يتطلب موافقة مدير في وضع عدم الاتصال.');
+        }
+        const scope = await buildCurrentOutboxScope();
+        await saveOrderOffline(orderData, clientOrderUuid, scope);
         setLastOrder({
             orderId: `offline-${clientOrderUuid}`,
             orderNumber: `OFFLINE-${clientOrderUuid.slice(0, 8)}`,
@@ -528,6 +664,9 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         options?: POSSubmitOptions
     ) => {
         const clientOperationUuid = generateClientOrderUuid();
+        const pendingOrderNote = String(options?.pendingOrderNote || '').trim();
+        const orderNotes = [...notes, ...(pendingOrderNote ? [pendingOrderNote] : [])]
+            .filter((note, index, all) => all.indexOf(note) === index);
         const payload = {
             items: cart.map(i => ({
                 productId: i.id,
@@ -535,6 +674,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
                 note: i.note,
                 addons: i.addons.map(addon => ({ addonId: addon.id, quantity: addon.quantity }))
             })),
+            notes: orderNotes.length > 0 ? orderNotes : undefined,
             clientOperationUuid
         };
         try {
@@ -569,11 +709,15 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
                 || (err && typeof err === 'object' && 'name' in err && (err as any).name === 'NetworkError');
             if (isNetworkError) {
                 setIsOnline(false);
-                await saveAddItemsOffline(orderId, payload as Record<string, unknown>, clientOperationUuid);
+                const scope = await buildCurrentOutboxScope();
+                await saveAddItemsOffline(orderId, payload as Record<string, unknown>, clientOperationUuid, scope);
                 setLastOrder({ orderId, orderNumber: orderId.slice(0, 8), totalAmount: 0 });
                 clearCart();
                 clearNotes();
                 return { offline: true as const, orderId, clientOperationUuid };
+            }
+            if ((err as any)?.code === 'SESSION_CLOSED') {
+                setSession(null);
             }
             throw err;
         }
@@ -614,6 +758,9 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         const clientOrderUuid = generateClientOrderUuid();
         const clientSubmittedAt = new Date().toISOString();
 
+        const pendingOrderNote = String(options?.pendingOrderNote || '').trim();
+        const orderNotes = [...notes, ...(pendingOrderNote ? [pendingOrderNote] : [])]
+            .filter((note, index, all) => all.indexOf(note) === index);
         const orderData = {
             sessionId: session.id,
             items: cart.map(i => ({
@@ -624,24 +771,28 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             })),
             tableId: activeTableId || undefined,
             tableNumber: activeTable,
-            notes,
+            notes: orderNotes,
             orderType,
             paymentMode,
             paymentMethod,
             customerName: orderType === 'DELIVERY'
-                ? (deliveryInfo.customerName || pickupInfo.customerName)
-                : (pickupInfo.customerName || deliveryInfo.customerName),
+                ? deliveryInfo.customerName
+                : orderType === 'PHONE_PICKUP'
+                    ? pickupInfo.customerName
+                    : selectedCustomer?.name,
             customerPhone: orderType === 'DELIVERY'
-                ? (deliveryInfo.customerPhone || pickupInfo.customerPhone)
-                : (pickupInfo.customerPhone || deliveryInfo.customerPhone),
-            deliveryPersonName: deliveryInfo.personName,
-            deliveryPhone: deliveryInfo.phone,
-            deliveryAddress: deliveryInfo.address,
-            deliveryNotes: deliveryInfo.notes,
-            deliveryCourierId: deliveryInfo.courierId,
-            deliveryCourierOneTime: deliveryInfo.courierOneTime,
-            deliveryCommissionAmount: deliveryInfo.commissionAmount,
-            deliveryCommissionType: deliveryInfo.commissionType,
+                ? deliveryInfo.customerPhone
+                : orderType === 'PHONE_PICKUP'
+                    ? pickupInfo.customerPhone
+                    : selectedCustomer?.phone || undefined,
+            deliveryPersonName: orderType === 'DELIVERY' ? deliveryInfo.personName : undefined,
+            deliveryPhone: orderType === 'DELIVERY' ? deliveryInfo.customerPhone : undefined,
+            deliveryAddress: orderType === 'DELIVERY' ? deliveryInfo.address : undefined,
+            deliveryNotes: orderType === 'DELIVERY' ? deliveryInfo.notes : undefined,
+            deliveryCourierId: orderType === 'DELIVERY' ? deliveryInfo.courierId : undefined,
+            deliveryCourierOneTime: orderType === 'DELIVERY' ? deliveryInfo.courierOneTime : undefined,
+            deliveryCommissionAmount: orderType === 'DELIVERY' ? deliveryInfo.commissionAmount : undefined,
+            deliveryCommissionType: orderType === 'DELIVERY' ? deliveryInfo.commissionType : undefined,
             discountAmount: discount.amount,
             discountType: discount.type,
             discountRuleId: autoAppliedRef.current?.type === 'RULE' ? autoAppliedRef.current.id : undefined,
@@ -696,6 +847,9 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
                 setIsOnline(false);
                 return queueOfflineOrder(validation.data as Record<string, unknown>, clientOrderUuid);
             }
+            if ((err as any)?.code === 'SESSION_CLOSED') {
+                setSession(null);
+            }
             console.error('Order submission failed:', err);
             throw err;
         }
@@ -704,6 +858,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     return (
         <POSContext.Provider value={{
             session,
+            stationConflict,
             cart,
             activeTable,
             activeTableId,
@@ -736,13 +891,15 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             tipsAmount,
             setTipsAmount,
             customerId,
-            setCustomerId,
+            selectedCustomer,
+            selectCustomer,
             openSession,
             closeSession,
             submitOrder,
             lastOrder,
             isOnline,
             pendingSyncCount,
+            needsAttentionCount,
             retryFailedSync,
             applicableDiscounts,
             bestDiscount,
