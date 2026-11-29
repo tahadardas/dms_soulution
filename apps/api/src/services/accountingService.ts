@@ -604,9 +604,42 @@ export class AccountingService {
         } as JournalEntry;
     }
 
+    private hasJournalCancelColumns(): boolean {
+        const cols = this.db.prepare('PRAGMA table_info(journal_entries)').all() as Array<{ name: string }>;
+        return cols.some(col => col.name === 'cancelled_at');
+    }
+
+    cancelDraftEntry(id: string, userId?: number | null, reason?: string | null): void {
+        if (!this.hasJournalCancelColumns()) {
+            throw new AppError('DATABASE_UPGRADE_REQUIRED', 503, { reason: 'journal_cancel_columns_missing' });
+        }
+        const entry = this.db.prepare(`
+            SELECT id, posted, cancelled_at
+            FROM journal_entries
+            WHERE id = ?
+        `).get(id) as { id: string; posted: number; cancelled_at?: string | null } | undefined;
+        if (!entry) throw new Error('Entry not found');
+        if (entry.posted) throw new Error('Posted journal entries cannot be cancelled; use reverseEntry instead');
+        if (entry.cancelled_at) return;
+
+        const info = this.db.prepare(`
+            UPDATE journal_entries
+            SET cancelled_at = datetime('now'),
+                cancelled_by = ?,
+                cancellation_reason = ?,
+                updated_at = datetime('now')
+            WHERE id = ? AND posted = 0 AND cancelled_at IS NULL
+        `).run(userId ?? null, reason || 'Source document cancelled', id);
+        if (info.changes !== 1) {
+            throw new Error('Unable to cancel unposted journal entry');
+        }
+    }
+
     postEntry(id: string, userId?: number): void {
+        const hasCancel = this.hasJournalCancelColumns();
         const entry = this.db.prepare(`
             SELECT id, posted, source_type, source_id, reversed_of, currency_code, base_currency_code, exchange_rate
+                   ${hasCancel ? ', cancelled_at' : ', NULL AS cancelled_at'}
             FROM journal_entries
             WHERE id = ?
         `).get(id) as {
@@ -618,9 +651,13 @@ export class AccountingService {
             currency_code: string;
             base_currency_code: string;
             exchange_rate: number;
+            cancelled_at?: string | null;
         } | undefined;
         if (!entry) {
             throw new Error('Entry not found');
+        }
+        if (entry.cancelled_at) {
+            throw new AppError('JOURNAL_CANCELLED', 409, { entryId: id });
         }
         if (entry.posted) {
             throw new Error('Entry is already posted');
@@ -652,17 +689,35 @@ export class AccountingService {
         const stmt = this.db.prepare(`
             UPDATE journal_entries
             SET posted = 1, posted_at = datetime('now'), posted_by = ?
-            WHERE id = ? AND posted = 0
+            WHERE id = ? AND posted = 0${hasCancel ? ' AND cancelled_at IS NULL' : ''}
         `);
         const info = stmt.run(userId ?? null, id);
         if (info.changes !== 1) {
-            throw new Error('Entry is already posted');
+            throw new AppError('JOURNAL_CANCELLED', 409, { entryId: id });
         }
     }
 
     private assertSourceCanBeUsed(sourceType: string, sourceId?: string | null, currentEntryId?: string): void {
         if (!sourceId || sourceType === 'MANUAL' || sourceType === 'REVERSAL') {
             return;
+        }
+        if (sourceType === 'POS_SALES' || sourceType === 'POS_DELIVERY_COLLECTION') {
+            const ord = this.db.prepare('SELECT status FROM orders WHERE id = ?').get(sourceId) as { status?: string } | undefined;
+            if (ord && String(ord.status) === 'VOID') {
+                throw new AppError('JOURNAL_CANCELLED', 409, {
+                    reason: 'source_order_voided',
+                    sourceType,
+                    sourceId
+                });
+            }
+        }
+        if (this.hasJournalCancelColumns() && currentEntryId) {
+            const currentCancelled = this.db.prepare(
+                'SELECT cancelled_at FROM journal_entries WHERE id = ?'
+            ).get(currentEntryId) as { cancelled_at?: string | null } | undefined;
+            if (currentCancelled?.cancelled_at) {
+                throw new AppError('JOURNAL_CANCELLED', 409, { entryId: currentEntryId });
+            }
         }
         const duplicate = this.db.prepare(`
             SELECT id
@@ -943,8 +998,10 @@ export class AccountingService {
     }
 
     updateJournalEntry(id: string, data: { date: string; description: string; lines: JournalLine[]; unbalancedReason?: string | null; allowUnbalanced?: boolean }) {
+        const hasCancel = this.hasJournalCancelColumns();
         const entry = this.db.prepare(`
             SELECT posted, source_type, currency_code, base_currency_code, exchange_rate
+                   ${hasCancel ? ', cancelled_at' : ', NULL AS cancelled_at'}
             FROM journal_entries
             WHERE id = ?
         `).get(id) as {
@@ -953,8 +1010,10 @@ export class AccountingService {
             currency_code: string;
             base_currency_code: string;
             exchange_rate: number;
+            cancelled_at?: string | null;
         } | undefined;
         if (!entry) throw new Error('Entry not found');
+        if (entry.cancelled_at) throw new AppError('JOURNAL_CANCELLED', 409, { entryId: id });
         if (entry.posted) throw new Error('Posted journal entries cannot be edited');
 
         const currencyCode = entry.currency_code || 'SYP';

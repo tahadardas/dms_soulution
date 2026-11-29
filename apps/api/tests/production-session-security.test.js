@@ -408,3 +408,139 @@ test('legacy JWT without sid is rejected on 0075-migrated database and inactive 
         (err) => err && err.code === 'PRODUCT_INACTIVE'
     );
 });
+
+test('1.4.21 Phase 21.1: lost-response lookup, scope mismatch, branch manager approval, concurrent void race, return void guard, and non-owner SALE block', async () => {
+    const db = openTestDb();
+    const { prodId } = seedUsersAndProducts(db);
+    const passHash = AuthService.hashPassword('StrongPass!123');
+    db.prepare(`
+        INSERT OR IGNORE INTO users (id, username, password_hash, role_id, branch_id, is_active, token_version)
+        VALUES (201, 'mgr_b1', ?, 'supervisor', 1, 1, 0),
+               (202, 'mgr_b2', ?, 'supervisor', 2, 1, 0)
+    `).run(passHash, passHash);
+    const stockedProdId = Number(db.prepare(`
+        INSERT INTO products (name, sku, price, cost, type, is_active)
+        VALUES ('Burger Combo', 'BGR-211', 100, 40, 'PRODUCT', 1)
+    `).run().lastInsertRowid);
+    db.prepare(`
+        INSERT INTO inventory_stock (product_id, branch_id, quantity_on_hand)
+        VALUES (?, 1, 10)
+    `).run(stockedProdId);
+
+    const pos = new POSService(db);
+    const s1 = pos.openSession({ userId: 101, branchId: 1, openingCash: 100, stationId: 'SEC-P21-1' });
+    const s1Other = pos.openSession({ userId: 101, branchId: 1, openingCash: 100, stationId: 'SEC-P21-1B' });
+    const s2 = pos.openSession({ userId: 102, branchId: 1, openingCash: 100, stationId: 'SEC-P21-2' });
+
+    // 1) Lost response retry + operation status lookup requires matching operationType and actor scope
+    const opUuid = randomUUID();
+    const created = await pos.submitOrder({
+        sessionId: s1.id,
+        clientOrderUuid: opUuid,
+        items: [{ productId: stockedProdId, quantity: 2 }],
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH'
+    }, 101);
+    assert.equal(pos.getOperationStatusForActor(opUuid, 101, 'POS_ORDER').status, 'COMMITTED');
+    assert.equal(pos.getOperationStatusForActor(opUuid, 101, 'POS_VOID').status, 'NOT_FOUND');
+
+    const retried = await pos.submitOrder({
+        sessionId: s1.id,
+        clientOrderUuid: opUuid,
+        items: [{ productId: stockedProdId, quantity: 2 }],
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH'
+    }, 101);
+    assert.equal(retried.orderId, created.orderId);
+    assert.equal(retried.idempotent, true);
+
+    // 2) Reject idempotency UUID reuse across another session/scope or actor
+    assert.throws(() => pos.createOrder({
+        sessionId: s1Other.id,
+        clientOrderUuid: opUuid,
+        items: [{ productId: stockedProdId, quantity: 2 }],
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH'
+    }, 101), (err) => err && err.code === 'IDEMPOTENCY_SCOPE_MISMATCH');
+    assert.throws(() => pos.createOrder({
+        sessionId: s2.id,
+        clientOrderUuid: opUuid,
+        items: [{ productId: stockedProdId, quantity: 2 }],
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH'
+    }, 102), (err) => err && err.code === 'FORBIDDEN');
+
+    // 3) Block non-owner SALE even for admin on sibling open session
+    const adminRow = db.prepare("SELECT id FROM users WHERE role_id = 'admin' LIMIT 1").get();
+    assert.throws(() => pos.createOrder({
+        sessionId: s1.id,
+        items: [{ productId: prodId, quantity: 1 }],
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH'
+    }, adminRow.id), (err) => err && err.code === 'SESSION_OWNERSHIP_REQUIRED');
+
+    // 4) Reject cross-branch manager approval on voidOrder
+    await assert.rejects(() => pos.voidOrder({
+        orderId: created.orderId,
+        reason: 'wrong branch manager',
+        managerUsername: 'mgr_b2',
+        managerPassword: 'StrongPass!123'
+    }, 101), (err) => err && err.code === 'BRANCH_ACCESS_DENIED');
+
+    // 5) Concurrent voidOrder race: exactly one succeeds and stock is restored exactly once (from 8 back to 10)
+    const voidResults = await Promise.allSettled([
+        pos.voidOrder({
+            orderId: created.orderId,
+            reason: 'concurrent void A',
+            managerUsername: 'mgr_b1',
+            managerPassword: 'StrongPass!123'
+        }, 101),
+        pos.voidOrder({
+            orderId: created.orderId,
+            reason: 'concurrent void B',
+            managerUsername: 'mgr_b1',
+            managerPassword: 'StrongPass!123'
+        }, 101)
+    ]);
+    assert.equal(voidResults.filter(r => r.status === 'fulfilled').length, 1);
+    assert.equal(voidResults.filter(r => r.status === 'rejected').length, 1);
+    const stockAfterVoid = Number(db.prepare('SELECT quantity_on_hand FROM inventory_stock WHERE product_id = ? AND branch_id = 1').get(stockedProdId).quantity_on_hand);
+    assert.equal(stockAfterVoid, 10);
+
+    // 6) Reject voidOrder when return already exists on order, and block replay into a closed session
+    const orderForReturn = await pos.submitOrder({
+        sessionId: s1.id,
+        clientOperationUuid: randomUUID(),
+        items: [{ productId: prodId, quantity: 1 }],
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH'
+    }, 101);
+    const orderLine = db.prepare('SELECT id FROM order_lines WHERE order_id = ?').get(orderForReturn.orderId);
+    await pos.createReturn({
+        orderId: orderForReturn.orderId,
+        reason: 'customer returned item',
+        sessionId: s1.id,
+        items: [{ orderLineId: orderLine.id, quantity: 1 }]
+    }, 101);
+    await assert.rejects(() => pos.voidOrder({
+        orderId: orderForReturn.orderId,
+        reason: 'try void after return',
+        managerUsername: 'mgr_b1',
+        managerPassword: 'StrongPass!123'
+    }, 101), (err) => err && err.code === 'ORDER_HAS_EXISTING_RETURNS');
+
+    await pos.closeSession({ sessionId: s1.id, userId: 101, closingCash: 100 });
+    assert.throws(() => pos.createOrder({
+        sessionId: s1.id,
+        items: [{ productId: prodId, quantity: 1 }],
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH'
+    }, 101), (err) => err && (err.code === 'SESSION_CLOSED' || err.code === 'SESSION_NOT_OPEN'));
+});

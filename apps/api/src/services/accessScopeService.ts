@@ -131,7 +131,7 @@ export class AccessScopeService {
         userId: number,
         sessionId: string,
         options: {
-            action?: 'OPEN' | 'VIEW' | 'CLOSE' | 'CASH_MOVEMENT';
+            action?: 'OPEN' | 'VIEW' | 'CLOSE' | 'CASH_MOVEMENT' | 'SALE';
             allowViewAllPermission?: boolean;
             allowAdminClosePermission?: boolean;
             requireOpen?: boolean;
@@ -163,8 +163,12 @@ export class AccessScopeService {
         }
 
         const isOwner = Number(session.user_id) === Number(scope.userId);
+        const ownerStrictlyRequired = Boolean(options.requireOwner) || options.action === 'OPEN' || options.action === 'SALE';
+        if (ownerStrictlyRequired && !isOwner) {
+            throw new AppError('SESSION_OWNERSHIP_REQUIRED', 403, { reason: 'session_owner_mismatch' });
+        }
         if (!scope.isAdmin && !isOwner) {
-            if (options.requireOwner || options.action === 'OPEN' || options.action === 'CASH_MOVEMENT') {
+            if (options.action === 'CASH_MOVEMENT') {
                 throw new AppError('SESSION_OWNERSHIP_REQUIRED', 403, { reason: 'session_owner_mismatch' });
             }
             const allowedPermissions = [];

@@ -41,9 +41,11 @@ import { acquireServerLock } from './runtime/serverLock';
 import { registerPackagedWebHosting } from './runtime/webHosting';
 import { registerErrorHandling } from './errors/errorContract';
 import {
+    beginActiveDbOperation,
     beginMutatingOperation,
     clearRestartRequired,
     isPrintingPaused,
+    isRecoveryRequired,
     isRestartRequired,
     isRestoreInProgress,
     registerRestartHandler,
@@ -56,8 +58,10 @@ const isHostRuntime = process.env.DMS_INSTALLATION_MODE === 'HOST';
 let activeServer: {
     fastify: FastifyInstance;
     printingTimer: NodeJS.Timeout;
+    zReportTimer: NodeJS.Timeout;
     hostHeartbeatTimer: NodeJS.Timeout | null;
     lanIdentityService: LanIdentityService;
+    posService: POSService;
 } | null = null;
 
 const registerRoutes = async (instance: FastifyInstance) => {
@@ -126,13 +130,39 @@ const createServerInstance = () => {
     }
     fastify.register(registerRoutes, { prefix: '/api' });
 
-    const healthResponse = () => ({
-        status: 'ok',
-        timestamp: new Date().toISOString()
-    });
+    const healthResponse = () => {
+        if (isRecoveryRequired()) {
+            return {
+                statusCode: 503,
+                body: { status: 'RECOVERY_REQUIRED', timestamp: new Date().toISOString() }
+            };
+        }
+        if (isRestoreInProgress()) {
+            return {
+                statusCode: 503,
+                body: { status: 'RESTORING', timestamp: new Date().toISOString() }
+            };
+        }
+        if (isRestartRequired() || !db.open) {
+            return {
+                statusCode: 503,
+                body: { status: 'RESTART_REQUIRED', timestamp: new Date().toISOString() }
+            };
+        }
+        return {
+            statusCode: 200,
+            body: { status: 'READY', timestamp: new Date().toISOString() }
+        };
+    };
 
-    fastify.get('/health', async () => healthResponse());
-    fastify.get('/api/health', async () => healthResponse());
+    fastify.get('/health', async (_request, reply) => {
+        const res = healthResponse();
+        return reply.code(res.statusCode).send(res.body);
+    });
+    fastify.get('/api/health', async (_request, reply) => {
+        const res = healthResponse();
+        return reply.code(res.statusCode).send(res.body);
+    });
 
     fastify.get('/api/meta', async () => ({
         appName: 'DMS Soulution',
@@ -143,12 +173,20 @@ const createServerInstance = () => {
     }));
 
     const lanIdentityService = new LanIdentityService(db);
+    const posService = new POSService(db);
     if (isHostRuntime) lanIdentityService.setHostLifecycle('STARTING', process.pid);
 
     fastify.addHook('onRequest', async (request, reply) => {
         const routePath = request.url.split('?')[0];
         if (routePath === '/health' || routePath === '/api/health') {
             return;
+        }
+
+        if (isRecoveryRequired()) {
+            return reply.code(503).send({
+                code: 'RESTORE_RECOVERY_REQUIRED',
+                error: 'تعذر إكمال استعادة قاعدة البيانات تلقائياً ويلزم تدخل إداري.'
+            });
         }
 
         if (isRestartRequired() || !db.open) {
@@ -166,11 +204,15 @@ const createServerInstance = () => {
             });
         }
 
-        if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) return;
-
         if (!isRestoreRoute) {
-            (request as any).__releaseMutatingOp = beginMutatingOperation();
+            if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) {
+                (request as any).__releaseDbOp = beginMutatingOperation();
+            } else {
+                (request as any).__releaseDbOp = beginActiveDbOperation();
+            }
         }
+
+        if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) return;
 
         const allowedDuringMaintenance = [
             '/api/auth/login', '/api/auth/refresh', '/api/lan/maintenance',
@@ -187,12 +229,12 @@ const createServerInstance = () => {
     });
 
     fastify.addHook('onResponse', async (request) => {
-        const release = (request as any).__releaseMutatingOp as (() => void) | undefined;
+        const release = (request as any).__releaseDbOp as (() => void) | undefined;
         if (release) release();
     });
 
     fastify.addHook('onError', async (request) => {
-        const release = (request as any).__releaseMutatingOp as (() => void) | undefined;
+        const release = (request as any).__releaseDbOp as (() => void) | undefined;
         if (release) release();
     });
 
@@ -204,7 +246,7 @@ const createServerInstance = () => {
     const printingService = new PrintingService(db);
     let printQueueTickRunning = false;
     const printingTimer = setInterval(() => {
-        if (printQueueTickRunning || isPrintingPaused() || isRestoreInProgress() || isRestartRequired() || !db.open) {
+        if (printQueueTickRunning || isPrintingPaused() || isRestoreInProgress() || isRestartRequired() || isRecoveryRequired() || !db.open) {
             return;
         }
         printQueueTickRunning = true;
@@ -220,6 +262,22 @@ const createServerInstance = () => {
     }, 5000);
     printingTimer.unref();
 
+    let zReportTickRunning = false;
+    const zReportTimer = setInterval(() => {
+        if (zReportTickRunning || isPrintingPaused() || isRestoreInProgress() || isRestartRequired() || isRecoveryRequired() || !db.open) {
+            return;
+        }
+        zReportTickRunning = true;
+        try {
+            posService.processPendingZReportRequests();
+        } catch (err) {
+            fastify.log.error({ err }, 'Background Z-report recovery error');
+        } finally {
+            zReportTickRunning = false;
+        }
+    }, 15_000);
+    zReportTimer.unref();
+
     const hostHeartbeatTimer = isHostRuntime
         ? setInterval(() => {
             if (!db.open || isRestartRequired()) return;
@@ -232,7 +290,7 @@ const createServerInstance = () => {
         : null;
     hostHeartbeatTimer?.unref();
 
-    return { fastify, printingTimer, hostHeartbeatTimer, lanIdentityService };
+    return { fastify, printingTimer, zReportTimer, hostHeartbeatTimer, lanIdentityService, posService };
 };
 
 const stopActiveServer = async () => {
@@ -240,6 +298,7 @@ const stopActiveServer = async () => {
     const current = activeServer;
     activeServer = null;
     clearInterval(current.printingTimer);
+    clearInterval(current.zReportTimer);
     if (current.hostHeartbeatTimer) clearInterval(current.hostHeartbeatTimer);
     await current.fastify.close();
 };
@@ -253,7 +312,7 @@ const start = async () => {
         const host = process.env.DMS_HOST || '0.0.0.0';
         await server.fastify.listen({ port, host });
         try {
-            new POSService((server.fastify as any).db).processPendingZReportRequests();
+            server.posService.processPendingZReportRequests();
         } catch (err) {
             server.fastify.log.error({ err }, 'Pending Z-report recovery error');
         }

@@ -2,12 +2,20 @@ import { outboxStore, OutboxEntry, OutboxScope, buildOutboxScopeKey } from './ou
 import { ApiError, apiFetch, NetworkError } from '../lib/api';
 import { getDefaultApiBaseUrl } from '../config/apiConfig';
 import { readAuthSession } from '../lib/authSessionStorage';
+import { generateOperationUuid } from '../lib/operationUuid';
+import {
+    pendingFinancialOperationService,
+    isUncertainSubmissionError,
+    type FinancialOperationType
+} from './pendingFinancialOperationService';
 
 const SYNC_INTERVAL_MS = 30000;
 const MAX_RETRIES = 5;
 const INSTALLATION_ID_STORAGE_KEY = 'dms-outbox-installation-map';
-const CROSS_TAB_LOCK_KEY = 'dms-outbox-sync-lease';
+const EPOCH_STORAGE_KEY = 'dms-outbox-epoch-map';
+const OUTBOX_AUDIT_STORAGE_KEY = 'dms-outbox-audit-log';
 const CROSS_TAB_LOCK_TTL_MS = 45000;
+const CROSS_TAB_HEARTBEAT_MS = 10000;
 
 export const ORDER_OUTBOX_ALLOWED_KEYS = [
     'sessionId',
@@ -34,6 +42,7 @@ export const ORDER_OUTBOX_ALLOWED_KEYS = [
     'discountType',
     'discountRuleId',
     'couponCode',
+    'discountReason',
     'serviceCharge',
     'tipsAmount',
     'clientOrderUuid',
@@ -92,7 +101,7 @@ export interface OutboxCounts {
 }
 
 let configuredApiBaseUrl: string | null = null;
-let runtimeScopeProvider: (() => Omit<OutboxScope, 'installationId'> | null) | null = null;
+let runtimeScopeProvider: (() => Omit<OutboxScope, 'installationId' | 'databaseEpoch'> | null) | null = null;
 let outboxAuthRefreshHandler: ((baseUrl: string) => Promise<string | null>) | null = null;
 
 export function setOutboxSyncBaseUrl(url: string | null): void {
@@ -100,7 +109,7 @@ export function setOutboxSyncBaseUrl(url: string | null): void {
 }
 
 export function setOutboxRuntimeScopeProvider(
-    provider: (() => Omit<OutboxScope, 'installationId'> | null) | null
+    provider: (() => Omit<OutboxScope, 'installationId' | 'databaseEpoch'> | null) | null
 ): void {
     runtimeScopeProvider = provider;
 }
@@ -141,6 +150,18 @@ export function getCachedInstallationId(baseUrl: string = resolveActiveApiBaseUr
     }
 }
 
+export function getCachedDatabaseEpoch(baseUrl: string = resolveActiveApiBaseUrl()): string | null {
+    try {
+        if (typeof localStorage === 'undefined') return null;
+        const raw = localStorage.getItem(EPOCH_STORAGE_KEY);
+        if (!raw) return null;
+        const map = JSON.parse(raw) as Record<string, string>;
+        return map[baseUrl] || null;
+    } catch {
+        return null;
+    }
+}
+
 function setCachedInstallationId(baseUrl: string, installationId: string): void {
     try {
         if (typeof localStorage === 'undefined') return;
@@ -153,61 +174,104 @@ function setCachedInstallationId(baseUrl: string, installationId: string): void 
     }
 }
 
-export async function ensureServerInstallationId(
+function setCachedDatabaseEpoch(baseUrl: string, databaseEpoch: string): void {
+    try {
+        if (typeof localStorage === 'undefined') return;
+        const raw = localStorage.getItem(EPOCH_STORAGE_KEY);
+        const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+        map[baseUrl] = databaseEpoch;
+        localStorage.setItem(EPOCH_STORAGE_KEY, JSON.stringify(map));
+    } catch {
+        // Best-effort cache
+    }
+}
+
+export async function ensureServerIdentityInfo(
     baseUrl: string = resolveActiveApiBaseUrl(),
     options: { requireLiveIdentity?: boolean } = {}
-): Promise<string | null> {
-    const cached = options.requireLiveIdentity ? null : getCachedInstallationId(baseUrl);
+): Promise<{ installationId: string; databaseEpoch?: string } | null> {
+    const cachedInst = options.requireLiveIdentity ? null : getCachedInstallationId(baseUrl);
+    const cachedEpoch = options.requireLiveIdentity ? null : getCachedDatabaseEpoch(baseUrl);
     try {
-        const info = await apiFetch<{ installationId?: string }>(baseUrl, '/server-info', {
+        const info = await apiFetch<{ installationId?: string; databaseEpoch?: string }>(baseUrl, '/server-info', {
             method: 'GET',
             timeoutMs: 4000,
             skipAuthRefresh: true
         });
         if (info?.installationId) {
             setCachedInstallationId(baseUrl, info.installationId);
-            return info.installationId;
+            if (info.databaseEpoch) {
+                setCachedDatabaseEpoch(baseUrl, info.databaseEpoch);
+                await pendingFinancialOperationService.reconcileDatabaseEpoch(info.databaseEpoch);
+            }
+            return {
+                installationId: info.installationId,
+                databaseEpoch: info.databaseEpoch
+            };
         }
     } catch {
-        return cached;
+        return cachedInst ? { installationId: cachedInst, databaseEpoch: cachedEpoch ?? undefined } : null;
     }
-    return cached;
+    return cachedInst ? { installationId: cachedInst, databaseEpoch: cachedEpoch ?? undefined } : null;
+}
+
+export async function ensureServerInstallationId(
+    baseUrl: string = resolveActiveApiBaseUrl(),
+    options: { requireLiveIdentity?: boolean } = {}
+): Promise<string | null> {
+    const identity = await ensureServerIdentityInfo(baseUrl, options);
+    return identity?.installationId ?? null;
+}
+
+export function canLookupEntryInCurrentEnvironment(
+    entryScope: OutboxScope | undefined,
+    currentScope: OutboxScope | null
+): { allowed: boolean; reason?: string } {
+    if (!currentScope) {
+        return { allowed: false, reason: 'OUTBOX_SCOPE_MISMATCH:missing_current_scope' };
+    }
+    if (!entryScope) {
+        return { allowed: false, reason: 'OUTBOX_SCOPE_MISMATCH:missing_scope' };
+    }
+    if (
+        !entryScope.installationId || !currentScope.installationId
+        || !Number.isInteger(Number(entryScope.userId)) || Number(entryScope.userId) <= 0
+        || !Number.isInteger(Number(currentScope.userId)) || Number(currentScope.userId) <= 0
+        || entryScope.branchId === null || entryScope.branchId === undefined
+        || currentScope.branchId === null || currentScope.branchId === undefined
+    ) {
+        return { allowed: false, reason: 'OUTBOX_SCOPE_MISMATCH:incomplete_scope' };
+    }
+    if (entryScope.installationId !== currentScope.installationId) {
+        return { allowed: false, reason: 'OUTBOX_SCOPE_MISMATCH:installation_changed' };
+    }
+    if (currentScope.databaseEpoch && entryScope.databaseEpoch && entryScope.databaseEpoch !== currentScope.databaseEpoch) {
+        return { allowed: false, reason: 'DATABASE_EPOCH_MISMATCH:database_epoch_changed' };
+    }
+    if (Number(entryScope.userId) !== Number(currentScope.userId)) {
+        return { allowed: false, reason: 'OUTBOX_SCOPE_MISMATCH:user_changed' };
+    }
+    if (Number(entryScope.branchId) !== Number(currentScope.branchId)) {
+        return { allowed: false, reason: 'OUTBOX_SCOPE_MISMATCH:branch_changed' };
+    }
+    return { allowed: true };
 }
 
 export function hasMatchingOutboxScope(
     entryScope: OutboxScope | undefined,
     currentScope: OutboxScope | null
 ): { matches: boolean; reason?: string } {
-    if (!currentScope) {
-        return { matches: false, reason: 'OUTBOX_SCOPE_MISMATCH:missing_current_scope' };
+    const lookupCheck = canLookupEntryInCurrentEnvironment(entryScope, currentScope);
+    if (!lookupCheck.allowed) {
+        return { matches: false, reason: lookupCheck.reason };
     }
-    if (!entryScope) {
-        return { matches: false, reason: 'OUTBOX_SCOPE_MISMATCH:missing_scope' };
-    }
-    if (
-        !entryScope.installationId || !currentScope.installationId
-        || !entryScope.stationId || !currentScope.stationId
-        || !entryScope.sessionId || !currentScope.sessionId
-        || !Number.isInteger(Number(entryScope.userId)) || Number(entryScope.userId) <= 0
-        || !Number.isInteger(Number(currentScope.userId)) || Number(currentScope.userId) <= 0
-        || entryScope.branchId === null || entryScope.branchId === undefined
-        || currentScope.branchId === null || currentScope.branchId === undefined
-    ) {
+    if (!entryScope!.stationId || !currentScope!.stationId || !entryScope!.sessionId || !currentScope!.sessionId) {
         return { matches: false, reason: 'OUTBOX_SCOPE_MISMATCH:incomplete_scope' };
     }
-    if (entryScope.installationId !== currentScope.installationId) {
-        return { matches: false, reason: 'OUTBOX_SCOPE_MISMATCH:installation_changed' };
-    }
-    if (Number(entryScope.userId) !== Number(currentScope.userId)) {
-        return { matches: false, reason: 'OUTBOX_SCOPE_MISMATCH:user_changed' };
-    }
-    if (entryScope.stationId !== currentScope.stationId) {
+    if (entryScope!.stationId !== currentScope!.stationId) {
         return { matches: false, reason: 'OUTBOX_SCOPE_MISMATCH:station_changed' };
     }
-    if (Number(entryScope.branchId) !== Number(currentScope.branchId)) {
-        return { matches: false, reason: 'OUTBOX_SCOPE_MISMATCH:branch_changed' };
-    }
-    if (entryScope.sessionId !== currentScope.sessionId) {
+    if (entryScope!.sessionId !== currentScope!.sessionId) {
         return { matches: false, reason: 'OUTBOX_SCOPE_MISMATCH:session_changed' };
     }
     return { matches: true };
@@ -221,7 +285,7 @@ export function classifyOutboxSyncError(err: unknown): {
 } {
     const message = err instanceof Error ? err.message : String(err);
     if (err instanceof NetworkError) {
-        return { action: 'retry', code: err.code, message };
+        return { action: 'retry', code: err.code || 'OPERATION_UNCERTAIN', message };
     }
     const status = err instanceof ApiError
         ? err.status
@@ -246,15 +310,23 @@ export function classifyOutboxSyncError(err: unknown): {
         return { action: 'auth-refresh', code: code || 'UNAUTHORIZED', message };
     }
 
+    if (isUncertainSubmissionError(err)) {
+        return { action: 'retry', code: code || 'OPERATION_UNCERTAIN', message };
+    }
+
     const nonRetryableCodes = new Set([
         'SESSION_CLOSED',
         'SESSION_ALREADY_CLOSED',
         'SESSION_SCOPE_MISMATCH',
         'BRANCH_ACCESS_DENIED',
         'IDEMPOTENCY_CONFLICT',
+        'IDEMPOTENCY_SCOPE_MISMATCH',
         'OUTBOX_SCOPE_MISMATCH',
+        'DATABASE_EPOCH_MISMATCH',
         'CURRENCY_CONFIGURATION_INVALID',
+        'MANAGER_APPROVAL_REQUIRED',
         'VALIDATION_ERROR',
+        'PRODUCT_INACTIVE',
         'FORBIDDEN'
     ]);
     if (
@@ -298,30 +370,35 @@ async function emitPendingCount(): Promise<void> {
 }
 
 export function generateClientOrderUuid(): string {
-    return crypto.randomUUID();
+    return generateOperationUuid();
 }
 
 export async function saveOrderOffline(
     orderData: Record<string, unknown>,
     clientOrderUuid: string,
-    scope?: OutboxScope
+    scope?: OutboxScope,
+    options?: { initialStatus?: 'pending' | 'needs-attention'; requiresApproval?: boolean; errorCode?: string; error?: string }
 ): Promise<void> {
     const cleanData = sanitizeOrderOutboxPayload(orderData);
     const resolvedScope = scope || (() => {
         const runtime = runtimeScopeProvider?.();
         const installationId = getCachedInstallationId();
-        return runtime && installationId ? { ...runtime, installationId } : undefined;
+        const databaseEpoch = getCachedDatabaseEpoch() ?? undefined;
+        return runtime && installationId ? { ...runtime, installationId, databaseEpoch } : undefined;
     })();
     const entry: OutboxEntry = {
         id: clientOrderUuid,
         clientOrderUuid,
         data: cleanData,
-        status: 'pending',
+        status: options?.initialStatus || (options?.requiresApproval ? 'needs-attention' : 'pending'),
         createdAt: new Date().toISOString(),
         attemptCount: 0,
         kind: 'order',
         scope: resolvedScope,
-        scopeKey: resolvedScope ? buildOutboxScopeKey(resolvedScope) : undefined
+        scopeKey: resolvedScope ? buildOutboxScopeKey(resolvedScope) : undefined,
+        requiresApproval: options?.requiresApproval,
+        errorCode: options?.errorCode,
+        error: options?.error
     };
     await outboxStore.add(entry);
     await emitPendingCount();
@@ -337,7 +414,8 @@ export async function saveAddItemsOffline(
     const resolvedScope = scope || (() => {
         const runtime = runtimeScopeProvider?.();
         const installationId = getCachedInstallationId();
-        return runtime && installationId ? { ...runtime, installationId } : undefined;
+        const databaseEpoch = getCachedDatabaseEpoch() ?? undefined;
+        return runtime && installationId ? { ...runtime, installationId, databaseEpoch } : undefined;
     })();
     const entry: OutboxEntry = {
         id: clientOperationUuid,
@@ -359,56 +437,45 @@ function getAccessToken(): string | null {
     return readAuthSession(sessionStorage).accessToken;
 }
 
-async function withCrossTabSyncLock(fn: () => Promise<void>): Promise<void> {
+async function withCrossTabSyncLock(fn: (isLeaseStillValid: () => Promise<boolean>) => Promise<void>): Promise<void> {
     const navLocks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
     if (navLocks?.request) {
         await navLocks.request('dms-pos-outbox-sync', { ifAvailable: true }, async (lock) => {
             if (!lock) return;
-            await fn();
+            await fn(async () => true);
         });
         return;
     }
 
-    const holderId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : String(Math.random());
-    if (typeof indexedDB !== 'undefined') {
-        const claimed = await outboxStore.acquireSyncLease(holderId, CROSS_TAB_LOCK_TTL_MS);
-        if (!claimed) return;
-        try {
-            await fn();
-        } finally {
-            await outboxStore.releaseSyncLease(holderId);
-        }
+    if (typeof indexedDB === 'undefined') {
+        await fn(async () => true);
         return;
     }
 
-    const now = Date.now();
+    const holderId = generateOperationUuid();
+    const ownerToken = generateOperationUuid();
+    const claimed = await outboxStore.acquireSyncLease(holderId, CROSS_TAB_LOCK_TTL_MS, ownerToken);
+    if (!claimed) return;
+
+    let leaseLost = false;
+    const heartbeat = setInterval(() => {
+        void outboxStore.renewSyncLease(holderId, CROSS_TAB_LOCK_TTL_MS, ownerToken).then(ok => {
+            if (!ok) leaseLost = true;
+        }).catch(() => {
+            leaseLost = true;
+        });
+    }, CROSS_TAB_HEARTBEAT_MS);
+
     try {
-        if (typeof localStorage !== 'undefined') {
-            const existingRaw = localStorage.getItem(CROSS_TAB_LOCK_KEY);
-            if (existingRaw) {
-                const existing = JSON.parse(existingRaw) as { expiresAt: number };
-                if (existing.expiresAt > now) {
-                    return;
-                }
-            }
-            localStorage.setItem(CROSS_TAB_LOCK_KEY, JSON.stringify({
-                holderId,
-                expiresAt: now + CROSS_TAB_LOCK_TTL_MS
-            }));
-        }
-        await fn();
+        await fn(async () => {
+            if (leaseLost) return false;
+            const held = await outboxStore.isSyncLeaseHeldBy(holderId, ownerToken);
+            if (!held) leaseLost = true;
+            return held;
+        });
     } finally {
-        try {
-            if (typeof localStorage !== 'undefined') {
-                const currentRaw = localStorage.getItem(CROSS_TAB_LOCK_KEY);
-                const current = currentRaw ? (JSON.parse(currentRaw) as { holderId?: string }) : null;
-                if (current?.holderId === holderId) {
-                    localStorage.removeItem(CROSS_TAB_LOCK_KEY);
-                }
-            }
-        } catch {
-            // Ignore cleanup errors
-        }
+        clearInterval(heartbeat);
+        await outboxStore.releaseSyncLease(holderId, ownerToken);
     }
 }
 
@@ -418,22 +485,94 @@ export async function resolveCurrentRuntimeScope(
 ): Promise<OutboxScope | null> {
     const runtime = runtimeScopeProvider?.();
     if (!runtime) return null;
-    const installationId = await ensureServerInstallationId(baseUrl, { requireLiveIdentity });
-    if (!installationId) return null;
+    const identity = await ensureServerIdentityInfo(baseUrl, { requireLiveIdentity });
+    if (!identity?.installationId) return null;
     return {
         ...runtime,
-        installationId
+        installationId: identity.installationId,
+        databaseEpoch: identity.databaseEpoch
     };
 }
 
-async function performPendingOrderSync(): Promise<void> {
+async function lookupEntryOperationStatus(
+    baseUrl: string,
+    token: string,
+    operationType: FinancialOperationType,
+    operationId: string
+): Promise<{ status: 'COMMITTED' | 'PENDING' | 'REJECTED' | 'NOT_FOUND'; result?: Record<string, unknown>; errorCode?: string }> {
+    try {
+        const res = await apiFetch<{
+            found?: boolean;
+            status?: 'COMMITTED' | 'PENDING' | 'REJECTED' | 'NOT_FOUND';
+            result?: Record<string, unknown>;
+            errorCode?: string;
+        }>(
+            baseUrl,
+            `/operations/${encodeURIComponent(operationType)}/${encodeURIComponent(operationId)}`,
+            { method: 'GET', skipAuthRefresh: true },
+            token
+        );
+        if (res?.status === 'COMMITTED' || res?.found) {
+            return { status: 'COMMITTED', result: res.result || {} };
+        }
+        if (res?.status === 'REJECTED') {
+            return { status: 'REJECTED', errorCode: res.errorCode };
+        }
+        if (res?.status === 'PENDING') {
+            return { status: 'PENDING' };
+        }
+        return { status: 'NOT_FOUND' };
+    } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+            return { status: 'NOT_FOUND' };
+        }
+        throw err;
+    }
+}
+
+async function verifyCycleStillValid(
+    expected: {
+        baseUrl: string;
+        installationId: string;
+        databaseEpoch?: string;
+        userId: number;
+        branchId: number | null;
+        stationId: string;
+        sessionId: string | null;
+    },
+    isLeaseStillValid: () => Promise<boolean>
+): Promise<{ ok: true; token: string } | { ok: false }> {
+    if (!(await isLeaseStillValid())) return { ok: false };
+    const latestToken = getAccessToken();
+    if (!latestToken) return { ok: false };
+    if (resolveActiveApiBaseUrl() !== expected.baseUrl) return { ok: false };
+    const liveScope = await resolveCurrentRuntimeScope(expected.baseUrl, true);
+    if (!liveScope) return { ok: false };
+    if (
+        liveScope.installationId !== expected.installationId
+        || (expected.databaseEpoch && liveScope.databaseEpoch && liveScope.databaseEpoch !== expected.databaseEpoch)
+        || Number(liveScope.userId) !== Number(expected.userId)
+        || (liveScope.branchId ?? null) !== expected.branchId
+        || liveScope.stationId !== expected.stationId
+        || (liveScope.sessionId ?? null) !== expected.sessionId
+    ) {
+        return { ok: false };
+    }
+    return { ok: true, token: latestToken };
+}
+
+async function performPendingOrderSync(
+    isLeaseStillValid: () => Promise<boolean> = async () => true
+): Promise<void> {
     const interrupted = await outboxStore.getAll('syncing');
     for (const entry of interrupted) {
         await outboxStore.update(entry.id, { status: 'pending' });
     }
 
     const pending = await outboxStore.getAll('pending');
-    if (pending.length === 0) {
+    const attentionApprovalEntries = (await outboxStore.getAll('needs-attention'))
+        .filter(e => e.requiresApproval);
+    if (pending.length === 0 && attentionApprovalEntries.length === 0) {
         await emitPendingCount();
         return;
     }
@@ -451,10 +590,39 @@ async function performPendingOrderSync(): Promise<void> {
         return;
     }
 
-    const cycleUserId = currentScope.userId;
-    const cycleSessionId = currentScope.sessionId ?? null;
-    const cycleBranchId = currentScope.branchId ?? null;
-    const cycleStationId = currentScope.stationId;
+    const cycleIdentity = {
+        baseUrl,
+        installationId: currentScope.installationId,
+        databaseEpoch: currentScope.databaseEpoch,
+        userId: currentScope.userId,
+        branchId: currentScope.branchId ?? null,
+        stationId: currentScope.stationId,
+        sessionId: currentScope.sessionId ?? null
+    };
+
+    // First verify if approval-gated uncertain offline orders actually committed on server before.
+    for (const approvalEntry of attentionApprovalEntries) {
+        const lookupPerm = canLookupEntryInCurrentEnvironment(approvalEntry.scope, currentScope);
+        if (!lookupPerm.allowed) continue;
+        const verified = await verifyCycleStillValid(cycleIdentity, isLeaseStillValid);
+        if (!verified.ok) break;
+        const opType: FinancialOperationType = approvalEntry.kind === 'add-items' ? 'POS_ADD_ITEMS' : 'POS_ORDER';
+        try {
+            const lookup = await lookupEntryOperationStatus(baseUrl, verified.token, opType, approvalEntry.clientOrderUuid);
+            if (lookup.status === 'COMMITTED') {
+                await outboxStore.update(approvalEntry.id, {
+                    status: 'synced',
+                    syncedAt: new Date().toISOString(),
+                    serverResult: lookup.result || {},
+                    error: undefined,
+                    errorCode: undefined
+                });
+            }
+        } catch {
+            // Leave awaiting manager approval / manual confirmation
+        }
+    }
+
     let refreshedThisCycle = false;
 
     for (const entry of pending) {
@@ -462,31 +630,73 @@ async function performPendingOrderSync(): Promise<void> {
             continue;
         }
 
-        // Verify authentication, active user, session, and API target remain unchanged during sync cycle.
-        const latestToken = getAccessToken();
-        if (!latestToken) {
+        const preLookupVerify = await verifyCycleStillValid(cycleIdentity, isLeaseStillValid);
+        if (!preLookupVerify.ok) {
             break;
         }
-        if (resolveActiveApiBaseUrl() !== baseUrl) {
-            break;
-        }
-        const liveRuntime = runtimeScopeProvider?.();
-        if (
-            !liveRuntime
-            || Number(liveRuntime.userId) !== Number(cycleUserId)
-            || (liveRuntime.sessionId ?? null) !== cycleSessionId
-            || (liveRuntime.branchId ?? null) !== cycleBranchId
-            || liveRuntime.stationId !== cycleStationId
-        ) {
-            break;
+        token = preLookupVerify.token;
+
+        const opType: FinancialOperationType = entry.kind === 'add-items' ? 'POS_ADD_ITEMS' : 'POS_ORDER';
+
+        // Phase 5.3 Step 1: Lookup is allowed even if old POS session closed, as long as server/epoch/user/branch match.
+        const lookupCheck = canLookupEntryInCurrentEnvironment(entry.scope, currentScope);
+        if (!lookupCheck.allowed) {
+            await outboxStore.update(entry.id, {
+                status: 'needs-attention',
+                errorCode: lookupCheck.reason?.startsWith('DATABASE_EPOCH_MISMATCH')
+                    ? 'DATABASE_EPOCH_MISMATCH'
+                    : 'OUTBOX_SCOPE_MISMATCH',
+                error: lookupCheck.reason || 'OUTBOX_SCOPE_MISMATCH',
+                lastAttemptAt: new Date().toISOString()
+            });
+            continue;
         }
 
+        try {
+            const lookup = await lookupEntryOperationStatus(baseUrl, token, opType, entry.clientOrderUuid);
+            if (lookup.status === 'COMMITTED') {
+                await outboxStore.update(entry.id, {
+                    status: 'synced',
+                    syncedAt: new Date().toISOString(),
+                    serverResult: lookup.result || {},
+                    error: undefined,
+                    errorCode: undefined,
+                    nextRetryAt: undefined
+                });
+                continue;
+            }
+            if (lookup.status === 'REJECTED') {
+                await outboxStore.update(entry.id, {
+                    status: 'needs-attention',
+                    errorCode: lookup.errorCode || 'REJECTED',
+                    error: lookup.errorCode || 'تم رفض العملية على الخادم.',
+                    lastAttemptAt: new Date().toISOString()
+                });
+                continue;
+            }
+        } catch {
+            // Proceed only after re-verifying replay scope & lease.
+        }
+
+        // Phase 5.3 Step 2: Replay requires exact active session & station match (never adopt new session).
         const scopeCheck = hasMatchingOutboxScope(entry.scope, currentScope);
         if (!scopeCheck.matches) {
             await outboxStore.update(entry.id, {
                 status: 'needs-attention',
-                errorCode: 'OUTBOX_SCOPE_MISMATCH',
+                errorCode: scopeCheck.reason?.startsWith('DATABASE_EPOCH_MISMATCH')
+                    ? 'DATABASE_EPOCH_MISMATCH'
+                    : 'OUTBOX_SCOPE_MISMATCH',
                 error: scopeCheck.reason || 'OUTBOX_SCOPE_MISMATCH',
+                lastAttemptAt: new Date().toISOString()
+            });
+            continue;
+        }
+
+        if (entry.requiresApproval) {
+            await outboxStore.update(entry.id, {
+                status: 'needs-attention',
+                errorCode: 'MANAGER_APPROVAL_REQUIRED',
+                error: 'تتطلب هذه العملية موافقة مدير جديدة قبل إعادة الإرسال.',
                 lastAttemptAt: new Date().toISOString()
             });
             continue;
@@ -494,30 +704,13 @@ async function performPendingOrderSync(): Promise<void> {
 
         await outboxStore.update(entry.id, { status: 'syncing' });
 
-        // On retries of ambiguous attempts, check if the server already committed the operation.
-        if (entry.attemptCount > 0) {
-            try {
-                const lookup = await apiFetch<{ found?: boolean; result?: Record<string, unknown> }>(
-                    baseUrl,
-                    `/pos/operations/${encodeURIComponent(entry.clientOrderUuid)}`,
-                    { method: 'GET', skipAuthRefresh: true },
-                    token
-                );
-                if (lookup?.found) {
-                    await outboxStore.update(entry.id, {
-                        status: 'synced',
-                        syncedAt: new Date().toISOString(),
-                        serverResult: lookup.result || {},
-                        error: undefined,
-                        errorCode: undefined,
-                        nextRetryAt: undefined
-                    });
-                    continue;
-                }
-            } catch {
-                // Proceed to attemptSync / standard error handling if lookup did not resolve it
-            }
+        // Re-verify identity, auth session, and lease right before POST.
+        const prePostVerify = await verifyCycleStillValid(cycleIdentity, isLeaseStillValid);
+        if (!prePostVerify.ok) {
+            await outboxStore.update(entry.id, { status: 'pending' });
+            break;
         }
+        token = prePostVerify.token;
 
         const path = entry.kind === 'add-items' && entry.orderId
             ? `/pos/orders/${entry.orderId}/add-items`
@@ -549,8 +742,11 @@ async function performPendingOrderSync(): Promise<void> {
                 if (!refreshedThisCycle && outboxAuthRefreshHandler) {
                     refreshedThisCycle = true;
                     const nextToken = await outboxAuthRefreshHandler(baseUrl).catch(() => null);
-                    if (nextToken) {
-                        token = nextToken;
+                    const postRefreshVerify = nextToken
+                        ? await verifyCycleStillValid(cycleIdentity, isLeaseStillValid)
+                        : { ok: false as const };
+                    if (nextToken && postRefreshVerify.ok) {
+                        token = postRefreshVerify.token;
                         try {
                             const retryResult = await attemptSync(token);
                             await outboxStore.update(entry.id, {
@@ -636,7 +832,7 @@ async function handleFailureClassification(
 
 export async function syncPendingOrders(): Promise<void> {
     if (syncInFlight) return syncInFlight;
-    syncInFlight = withCrossTabSyncLock(() => performPendingOrderSync());
+    syncInFlight = withCrossTabSyncLock((isLeaseValid) => performPendingOrderSync(isLeaseValid));
     try {
         await syncInFlight;
     } finally {
@@ -684,7 +880,41 @@ export async function retryOutboxEntry(id: string): Promise<void> {
     await syncPendingOrders();
 }
 
-export async function discardOutboxEntry(id: string): Promise<void> {
+function appendOutboxAuditRecord(record: Record<string, unknown>): void {
+    try {
+        if (typeof localStorage === 'undefined') return;
+        const raw = localStorage.getItem(OUTBOX_AUDIT_STORAGE_KEY);
+        const list = raw ? (JSON.parse(raw) as Array<Record<string, unknown>>) : [];
+        list.push({ ...record, recordedAt: new Date().toISOString() });
+        localStorage.setItem(OUTBOX_AUDIT_STORAGE_KEY, JSON.stringify(list.slice(-200)));
+    } catch {
+        // Best effort audit trail
+    }
+}
+
+export function isEntrySafeToDiscard(entry: OutboxEntry, options?: { adminSettledReason?: string }): boolean {
+    if (entry.status === 'synced') return true;
+    if (entry.errorCode === 'REJECTED') return true;
+    return Boolean(options?.adminSettledReason && options.adminSettledReason.trim().length >= 3);
+}
+
+export async function discardOutboxEntry(
+    id: string,
+    options?: { adminSettledReason?: string }
+): Promise<void> {
+    const entries = await outboxStore.getAll();
+    const entry = entries.find(e => e.id === id);
+    if (!entry) return;
+    if (!isEntrySafeToDiscard(entry, options)) {
+        throw new Error('لا يمكن حذف عملية مالية غير محسومة قبل تأكيد نتيجتها أو تسويتها إدارياً.');
+    }
+    appendOutboxAuditRecord({
+        action: 'OUTBOX_ENTRY_CLOSED',
+        operationId: entry.clientOrderUuid,
+        previousStatus: entry.status,
+        errorCode: entry.errorCode || null,
+        reason: options?.adminSettledReason || entry.status
+    });
     await outboxStore.remove(id);
     await emitPendingCount();
 }
@@ -697,10 +927,21 @@ export async function getFailedOrders(): Promise<OutboxEntry[]> {
     return [...attention, ...legacyFailed];
 }
 
-export async function clearFailedOrders(): Promise<void> {
-    const failed = await getFailedOrders();
-    for (const entry of failed) {
-        await outboxStore.remove(entry.id);
+export async function clearFailedOrders(): Promise<number> {
+    const entries = await outboxStore.getAll();
+    let removed = 0;
+    for (const entry of entries) {
+        if (entry.status === 'synced' || entry.errorCode === 'REJECTED') {
+            appendOutboxAuditRecord({
+                action: 'OUTBOX_CLEANUP_FINALIZED',
+                operationId: entry.clientOrderUuid,
+                previousStatus: entry.status,
+                errorCode: entry.errorCode || null
+            });
+            await outboxStore.remove(entry.id);
+            removed += 1;
+        }
     }
     await emitPendingCount();
+    return removed;
 }

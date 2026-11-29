@@ -13,7 +13,7 @@ process.env.DMS_INSTALLATION_MODE = 'HOST';
 process.env.NODE_ENV = 'test';
 
 const { getDB, resetDB } = require('../src/database');
-const { getJwtSecret } = require('../src/config/security');
+const { AuthService } = require('../src/services/auth');
 const { backupRoutes } = require('../src/routes/backup.routes');
 const { BackupService } = require('../src/services/backupService');
 const { LanIdentityService } = require('../src/services/lanIdentityService');
@@ -30,14 +30,8 @@ test('HOST restore is blocked outside maintenance and succeeds after maintenance
         `).run();
         const admin = db.prepare("SELECT id, username, role_id, branch_id FROM users WHERE username = 'admin'").get();
         assert.ok(admin);
-        const token = jwt.sign({
-            userId: admin.id,
-            username: admin.username,
-            role: admin.role_id,
-            branchId: admin.branch_id,
-            tokenVersion: 0
-        }, getJwtSecret(), { expiresIn: '5m' });
-        const authorization = { authorization: `Bearer ${token}` };
+        const login = await AuthService.login('admin', 'admin123');
+        const authorization = { authorization: `Bearer ${login.accessToken}` };
 
         db.prepare(`
             INSERT INTO settings (key, value, version, updated_at)

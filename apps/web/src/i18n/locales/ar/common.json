@@ -1011,7 +1011,17 @@
         "restoreRollbackFailed": "فشلت استعادة النسخة الاحتياطية وتراجعها التلقائي، وتم الاحتفاظ بنسخة الإنقاذ على الخادم.",
         "currencyHistoricalMismatch": "عملة الطلب التاريخي أو سعر صرفه لا يتوافق مع عملة الصندوق الحالية.",
         "productInactive": "لا يمكن بيع منتج غير نشط.",
-        "idempotencyOwnershipReviewRequired": "يتطلب التحقق من ملكية هذا السجل التاريخي مراجعة إدارية."
+        "idempotencyOwnershipReviewRequired": "يتطلب التحقق من ملكية هذا السجل التاريخي مراجعة إدارية.",
+        "operationUncertain": "لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.",
+        "idempotencyScopeMismatch": "نطاق العملية المعادة لا يطابق الجلسة أو المحطة الأصلية.",
+        "orderHasExistingReturns": "لا يمكن إلغاء طلب يحتوي على مرتجعات سابقة؛ استخدم مسار المرتجع للكمية المتبقية.",
+        "returnPaymentReconciliationRequired": "لا توجد دفعات موثقة كافية لهذا الطلب؛ يلزم تدقيق مالي قبل المرتجع.",
+        "historicalSnapshotUnavailable": "بيانات الإغلاق التاريخية لهذه الجلسة غير مكتملة.",
+        "databaseEpochMismatch": "تغيرت حقبة قاعدة البيانات بعد الاستعادة؛ يرجى مراجعة العمليات المعلقة.",
+        "restoreRecoveryRequired": "تعذر إكمال استعادة قاعدة البيانات تلقائياً ويلزم تدخل إداري.",
+        "journalCancelled": "القيد المحاسبي ملغى ولا يمكن تعديله أو ترحيله.",
+        "secureRandomUnavailable": "المولد الآمن للمعرفات غير متاح في هذه البيئة.",
+        "databaseUpgradeRequired": "يلزم إكمال ترقية قاعدة البيانات قبل تنفيذ هذه العملية."
       },
       "fields": {
         "customer": "الزبون",

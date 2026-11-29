@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'crypto';
 import type { Database } from 'better-sqlite3';
 import { AppError } from '../errors/errorContract';
 
+export type OperationLookupStatus = 'COMMITTED' | 'PENDING' | 'REJECTED' | 'NOT_FOUND';
+
 export interface OperationScope {
     operationType: string;
     userId: number;
@@ -19,6 +21,8 @@ export interface StoredOperationRow {
     resource_type: string;
     resource_id: string;
     response_json: string | null;
+    status?: string | null;
+    error_code?: string | null;
     user_id?: number | null;
     branch_id?: number | null;
     session_id?: string | null;
@@ -45,40 +49,66 @@ export function hashOperationPayload(payload: unknown): string {
 export class OperationIdempotencyService {
     constructor(private readonly db: Database) {}
 
-    private hasTable(): boolean {
-        const row = this.db.prepare(
+    private assertIdempotencySchemaReady(): { hasStatusColumn: boolean } {
+        const tableRow = this.db.prepare(
             "SELECT 1 as ok FROM sqlite_master WHERE type = 'table' AND name = 'operation_idempotency'"
         ).get() as { ok: number } | undefined;
-        return Boolean(row?.ok);
-    }
+        if (!tableRow?.ok) {
+            throw new AppError('DATABASE_UPGRADE_REQUIRED', 503, {
+                reason: 'operation_idempotency_table_missing'
+            });
+        }
 
-    private hasOwnershipColumns(): boolean {
         const cols = this.db.prepare('PRAGMA table_info(operation_idempotency)').all() as Array<{ name: string }>;
         const names = new Set(cols.map(c => c.name));
-        return names.has('user_id') && names.has('branch_id') && names.has('payload_hash_version');
+        if (!names.has('user_id') || !names.has('branch_id') || !names.has('session_id') || !names.has('station_id') || !names.has('payload_hash_version')) {
+            throw new AppError('DATABASE_UPGRADE_REQUIRED', 503, {
+                reason: 'operation_idempotency_ownership_columns_missing'
+            });
+        }
+        return {
+            hasStatusColumn: names.has('status') && names.has('error_code')
+        };
     }
 
-    private resolveOwnerFromLinkedResource(row: StoredOperationRow): { userId: number | null; branchId: number | null } {
+    private resolveOwnerFromLinkedResource(row: StoredOperationRow): {
+        userId: number | null;
+        branchId: number | null;
+        sessionId: string | null;
+    } {
         if (row.resource_type === 'CASH_MOVEMENT') {
             const cm = this.db.prepare(`
                 SELECT COALESCE(cm.created_by, ps.user_id) AS user_id,
-                       COALESCE(cm.branch_id, ps.branch_id) AS branch_id
+                       COALESCE(cm.branch_id, ps.branch_id) AS branch_id,
+                       cm.session_id AS session_id
                 FROM cash_movements cm
                 LEFT JOIN pos_sessions ps ON ps.id = cm.session_id
                 WHERE cm.id = ?
-            `).get(row.resource_id) as { user_id: number | null; branch_id: number | null } | undefined;
-            if (cm) return { userId: cm.user_id ?? null, branchId: cm.branch_id ?? null };
+            `).get(row.resource_id) as { user_id: number | null; branch_id: number | null; session_id: string | null } | undefined;
+            if (cm) return { userId: cm.user_id ?? null, branchId: cm.branch_id ?? null, sessionId: cm.session_id ?? null };
         }
         if (row.resource_type === 'RETURN') {
             const ret = this.db.prepare(`
                 SELECT r.created_by AS user_id,
-                       COALESCE(o.branch_id, ps.branch_id) AS branch_id
+                       COALESCE(o.branch_id, ps.branch_id) AS branch_id,
+                       o.session_id AS session_id
                 FROM returns r
                 JOIN orders o ON o.id = r.original_order_id
                 LEFT JOIN pos_sessions ps ON ps.id = o.session_id
                 WHERE r.id = ?
-            `).get(row.resource_id) as { user_id: number | null; branch_id: number | null } | undefined;
-            if (ret) return { userId: ret.user_id ?? null, branchId: ret.branch_id ?? null };
+            `).get(row.resource_id) as { user_id: number | null; branch_id: number | null; session_id: string | null } | undefined;
+            if (ret) return { userId: ret.user_id ?? null, branchId: ret.branch_id ?? null, sessionId: ret.session_id ?? null };
+        }
+        if (row.resource_type === 'ORDER') {
+            const ord = this.db.prepare(`
+                SELECT o.session_id,
+                       COALESCE(o.branch_id, ps.branch_id) AS branch_id,
+                       ps.user_id AS user_id
+                FROM orders o
+                LEFT JOIN pos_sessions ps ON ps.id = o.session_id
+                WHERE o.id = ?
+            `).get(row.resource_id) as { user_id: number | null; branch_id: number | null; session_id: string | null } | undefined;
+            if (ord) return { userId: ord.user_id ?? null, branchId: ord.branch_id ?? null, sessionId: ord.session_id ?? null };
         }
         if (row.resource_type === 'INVENTORY_ADJUST' || row.resource_type === 'INVENTORY_TRANSFER') {
             const mv = this.db.prepare(`
@@ -88,9 +118,9 @@ export class OperationIdempotencyService {
                 ORDER BY id ASC
                 LIMIT 1
             `).get(row.resource_id, row.resource_id) as { user_id: number | null; branch_id: number | null } | undefined;
-            if (mv) return { userId: mv.user_id ?? null, branchId: mv.branch_id ?? null };
+            if (mv) return { userId: mv.user_id ?? null, branchId: mv.branch_id ?? null, sessionId: null };
         }
-        return { userId: null, branchId: null };
+        return { userId: null, branchId: null, sessionId: null };
     }
 
     lookup<T>(
@@ -99,39 +129,39 @@ export class OperationIdempotencyService {
         payloadHash: string,
         options: {
             legacyHashes?: string[];
-            allowAdminBranchReplay?: boolean;
         } = {}
     ): { hit: true; response: T; resourceType: string; resourceId: string } | { hit: false } {
-        if (!key || !this.hasTable()) {
+        if (!key) {
             return { hit: false };
         }
+        const schema = this.assertIdempotencySchemaReady();
 
-        const hasCols = this.hasOwnershipColumns();
-        const row = this.db.prepare(
-            hasCols
-                ? `SELECT id, operation_scope, idempotency_key, payload_hash, payload_hash_version,
-                          resource_type, resource_id, response_json, user_id, branch_id, session_id, station_id
-                   FROM operation_idempotency
-                   WHERE operation_scope = ? AND idempotency_key = ?`
-                : `SELECT id, operation_scope, idempotency_key, payload_hash, 1 AS payload_hash_version,
-                          resource_type, resource_id, response_json, NULL AS user_id, NULL AS branch_id,
-                          NULL AS session_id, NULL AS station_id
-                   FROM operation_idempotency
-                   WHERE operation_scope = ? AND idempotency_key = ?`
-        ).get(scope.operationType, key) as StoredOperationRow | undefined;
+        const statusSelect = schema.hasStatusColumn
+            ? "COALESCE(status, 'COMMITTED') AS status, error_code"
+            : "'COMMITTED' AS status, NULL AS error_code";
+
+        const row = this.db.prepare(`
+            SELECT id, operation_scope, idempotency_key, payload_hash, payload_hash_version,
+                   resource_type, resource_id, response_json, ${statusSelect},
+                   user_id, branch_id, session_id, station_id
+            FROM operation_idempotency
+            WHERE operation_scope = ?
+              AND idempotency_key = ?
+            LIMIT 1
+        `).get(scope.operationType, key) as StoredOperationRow | undefined;
 
         if (!row) {
             return { hit: false };
         }
 
-        // Verify ownership & branch scope BEFORE inspecting or reporting payload hash conflicts
-        // so cross-user or cross-branch probes never infer original operation contents.
         let ownerUserId = row.user_id !== null && row.user_id !== undefined ? Number(row.user_id) : null;
         let ownerBranchId = row.branch_id !== null && row.branch_id !== undefined ? Number(row.branch_id) : null;
+        let ownerSessionId = row.session_id ?? null;
         if (ownerUserId === null || ownerBranchId === null) {
             const derived = this.resolveOwnerFromLinkedResource(row);
             if (ownerUserId === null) ownerUserId = derived.userId;
             if (ownerBranchId === null) ownerBranchId = derived.branchId;
+            if (!ownerSessionId) ownerSessionId = derived.sessionId;
         }
 
         if (ownerUserId === null || ownerBranchId === null) {
@@ -152,6 +182,22 @@ export class OperationIdempotencyService {
             });
         }
 
+        if (scope.sessionId && ownerSessionId && String(ownerSessionId) !== String(scope.sessionId)) {
+            throw new AppError('IDEMPOTENCY_SCOPE_MISMATCH', 409, {
+                reason: 'idempotency_session_mismatch',
+                expectedSessionId: ownerSessionId,
+                actualSessionId: scope.sessionId
+            });
+        }
+
+        if (scope.stationId && row.station_id && String(row.station_id) !== String(scope.stationId)) {
+            throw new AppError('IDEMPOTENCY_SCOPE_MISMATCH', 409, {
+                reason: 'idempotency_station_mismatch',
+                expectedStationId: row.station_id,
+                actualStationId: scope.stationId
+            });
+        }
+
         const storedVersion = Number(row.payload_hash_version ?? 1);
         const acceptedHashes = storedVersion < 2
             ? [payloadHash, ...(options.legacyHashes || [])]
@@ -160,6 +206,10 @@ export class OperationIdempotencyService {
             throw new AppError('IDEMPOTENCY_CONFLICT', 409, {
                 operationType: scope.operationType
             });
+        }
+
+        if (row.status === 'PENDING') {
+            return { hit: false };
         }
 
         const parsed = row.response_json ? (JSON.parse(row.response_json) as T) : null;
@@ -174,52 +224,73 @@ export class OperationIdempotencyService {
         };
     }
 
-    findAnyByKeyForActor(
-        key: string,
+    findByKeyForActor(
+        operationType: string,
+        operationId: string,
         actor: { userId: number; branchId: number | null; isAdmin: boolean }
     ): {
         found: boolean;
-        operationType?: string;
+        status: OperationLookupStatus;
+        operationType: string;
         resourceType?: string;
         resourceId?: string;
+        errorCode?: string;
         result?: unknown;
     } {
-        if (!key || !this.hasTable()) return { found: false };
-        const hasCols = this.hasOwnershipColumns();
-        const rows = this.db.prepare(
-            hasCols
-                ? `SELECT * FROM operation_idempotency WHERE idempotency_key = ? ORDER BY created_at DESC`
-                : `SELECT *, NULL AS user_id, NULL AS branch_id, NULL AS session_id, NULL AS station_id, 1 AS payload_hash_version
-                   FROM operation_idempotency WHERE idempotency_key = ? ORDER BY created_at DESC`
-        ).all(key) as StoredOperationRow[];
+        if (!operationId) {
+            return { found: false, status: 'NOT_FOUND', operationType };
+        }
+        const schema = this.assertIdempotencySchemaReady();
+        const statusSelect = schema.hasStatusColumn
+            ? "COALESCE(status, 'COMMITTED') AS status, error_code"
+            : "'COMMITTED' AS status, NULL AS error_code";
 
-        for (const row of rows) {
-            let ownerUserId = row.user_id !== null && row.user_id !== undefined ? Number(row.user_id) : null;
-            let ownerBranchId = row.branch_id !== null && row.branch_id !== undefined ? Number(row.branch_id) : null;
-            if (ownerUserId === null || ownerBranchId === null) {
-                const derived = this.resolveOwnerFromLinkedResource(row);
-                if (ownerUserId === null) ownerUserId = derived.userId;
-                if (ownerBranchId === null) ownerBranchId = derived.branchId;
-            }
-            if (ownerUserId === null || ownerBranchId === null) {
-                throw new AppError('IDEMPOTENCY_OWNERSHIP_REVIEW_REQUIRED', 403);
-            }
-            if (!actor.isAdmin && actor.branchId !== null && Number(ownerBranchId) !== Number(actor.branchId)) {
-                throw new AppError('BRANCH_ACCESS_DENIED', 403);
-            }
-            if (!actor.isAdmin && Number(ownerUserId) !== Number(actor.userId)) {
-                throw new AppError('FORBIDDEN', 403, { reason: 'idempotency_owner_mismatch' });
-            }
-            return {
-                found: true,
-                operationType: row.operation_scope,
-                resourceType: row.resource_type,
-                resourceId: row.resource_id,
-                result: row.response_json ? JSON.parse(row.response_json) : null
-            };
+        const row = this.db.prepare(`
+            SELECT id, operation_scope, idempotency_key, payload_hash, payload_hash_version,
+                   resource_type, resource_id, response_json, ${statusSelect},
+                   user_id, branch_id, session_id, station_id
+            FROM operation_idempotency
+            WHERE operation_scope = ?
+              AND idempotency_key = ?
+            LIMIT 1
+        `).get(operationType, operationId) as StoredOperationRow | undefined;
+
+        if (!row) {
+            return { found: false, status: 'NOT_FOUND', operationType };
         }
 
-        return { found: false };
+        let ownerUserId = row.user_id !== null && row.user_id !== undefined ? Number(row.user_id) : null;
+        let ownerBranchId = row.branch_id !== null && row.branch_id !== undefined ? Number(row.branch_id) : null;
+        if (ownerUserId === null || ownerBranchId === null) {
+            const derived = this.resolveOwnerFromLinkedResource(row);
+            if (ownerUserId === null) ownerUserId = derived.userId;
+            if (ownerBranchId === null) ownerBranchId = derived.branchId;
+        }
+        if (ownerUserId === null || ownerBranchId === null) {
+            throw new AppError('IDEMPOTENCY_OWNERSHIP_REVIEW_REQUIRED', 403);
+        }
+        if (!actor.isAdmin && actor.branchId !== null && Number(ownerBranchId) !== Number(actor.branchId)) {
+            throw new AppError('BRANCH_ACCESS_DENIED', 403);
+        }
+        if (!actor.isAdmin && Number(ownerUserId) !== Number(actor.userId)) {
+            throw new AppError('FORBIDDEN', 403, { reason: 'idempotency_owner_mismatch' });
+        }
+
+        const normalizedStatus = (
+            row.status === 'PENDING' || row.status === 'REJECTED' ? row.status : 'COMMITTED'
+        ) as OperationLookupStatus;
+
+        return {
+            found: true,
+            status: normalizedStatus,
+            operationType: row.operation_scope,
+            resourceType: row.resource_type,
+            resourceId: row.resource_id,
+            errorCode: row.error_code ?? undefined,
+            result: normalizedStatus === 'COMMITTED' && row.response_json
+                ? JSON.parse(row.response_json)
+                : null
+        };
     }
 
     save(
@@ -231,14 +302,15 @@ export class OperationIdempotencyService {
         response: unknown,
         payloadHashVersion = 2
     ): void {
-        if (!key || !this.hasTable()) return;
-        const hasCols = this.hasOwnershipColumns();
-        if (hasCols) {
+        if (!key) return;
+        const schema = this.assertIdempotencySchemaReady();
+
+        if (schema.hasStatusColumn) {
             this.db.prepare(`
                 INSERT INTO operation_idempotency (
                     id, operation_scope, idempotency_key, payload_hash, payload_hash_version,
-                    resource_type, resource_id, response_json, user_id, branch_id, session_id, station_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    resource_type, resource_id, response_json, status, user_id, branch_id, session_id, station_id, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'COMMITTED', ?, ?, ?, ?, datetime('now'))
             `).run(
                 randomUUID(),
                 scope.operationType,
@@ -258,16 +330,22 @@ export class OperationIdempotencyService {
 
         this.db.prepare(`
             INSERT INTO operation_idempotency (
-                id, operation_scope, idempotency_key, payload_hash, resource_type, resource_id, response_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                id, operation_scope, idempotency_key, payload_hash, payload_hash_version,
+                resource_type, resource_id, response_json, user_id, branch_id, session_id, station_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
             randomUUID(),
             scope.operationType,
             key,
             payloadHash,
+            payloadHashVersion,
             resourceType,
             resourceId,
-            JSON.stringify(response)
+            JSON.stringify(response),
+            scope.userId,
+            scope.branchId,
+            scope.sessionId ?? null,
+            scope.stationId ?? null
         );
     }
 }

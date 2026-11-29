@@ -391,3 +391,57 @@ test('reconciliation links returns by return.id and detects missing delivery col
     assert.ok(report.findings.some(f => f.category === 'UNLINKED_RETURN' && f.entityId === retId));
     assert.ok(report.findings.some(f => f.category === 'UNLINKED_DELIVERY_COLLECTION'));
 });
+
+test('cancelled draft journal cannot be posted, closed session snapshot never mutates, and inconsistent currency fails', async () => {
+    const { POSService } = require('../src/services/pos.service');
+    const { CurrencyService } = require('../src/services/currencyService');
+    const { db, accounting } = setupEnv();
+    const cash = db.prepare("SELECT id FROM accounts WHERE code = '1010'").get();
+    const sales = db.prepare("SELECT id FROM accounts WHERE code = '4100'").get();
+
+    // 1. Draft journal cancelled on void cannot be posted or edited
+    const draft = accounting.createJournalEntry({
+        date: '2026-06-02',
+        description: 'Cancelled draft sale',
+        source_type: 'POS_SALES',
+        branch_id: 1,
+        lines: [
+            { account_id: cash.id, debit: 150, credit: 0 },
+            { account_id: sales.id, debit: 0, credit: 150 }
+        ]
+    });
+    accounting.cancelDraftEntry(draft.id, 1, 'Order voided');
+    assert.throws(() => accounting.postEntry(draft.id, 1), (err) => err && err.code === 'JOURNAL_CANCELLED');
+    assert.throws(
+        () => accounting.updateJournalEntry(draft.id, { date: '2026-06-02', description: 'edit', lines: [{ account_id: cash.id, debit: 150, credit: 0 }, { account_id: sales.id, debit: 0, credit: 150 }] }),
+        (err) => err && err.code === 'JOURNAL_CANCELLED'
+    );
+
+    // 2. Closed session keeps stored expectedCash & cashDifference even if underlying tables change or lack snapshot
+    const pos = new POSService(db);
+    const prodId = Number(db.prepare("INSERT INTO products (name, sku, price, cost, type, is_active) VALUES ('Snap Meal', 'SNAP-1', 100, 30, 'SERVICE', 1)").run().lastInsertRowid);
+    const s = pos.openSession({ userId: 1, branchId: 1, openingCash: 100, stationId: 'SNAP-ST' });
+    pos.createOrder({ sessionId: s.id, items: [{ productId: prodId, quantity: 1 }], orderType: 'TAKEAWAY', paymentMode: 'PAY_NOW', paymentMethod: 'CASH' }, 1);
+    await pos.closeSession({ sessionId: s.id, closingCash: 250, reason: 'Test cash variance', userId: 1 });
+    db.prepare('DELETE FROM cash_movements WHERE session_id = ?').run(s.id);
+    const closedStats = pos.getSessionStats(s.id);
+    assert.equal(closedStats.snapshotStatus, 'STORED');
+    assert.equal(closedStats.expectedCash, 200);
+    assert.equal(closedStats.cashDifference, 50);
+
+    // Legacy session without stored closing snapshot reports HISTORICAL_SNAPSHOT_UNAVAILABLE
+    db.prepare('UPDATE pos_sessions SET expected_cash = NULL WHERE id = ?').run(s.id);
+    const legacyClosedStats = pos.getSessionStats(s.id);
+    assert.equal(legacyClosedStats.snapshotStatus, 'HISTORICAL_SNAPSHOT_UNAVAILABLE');
+    assert.equal(legacyClosedStats.expectedCash, null);
+
+    // 3. Zero base_total_amount on a non-zero non-1:1 order cannot be guessed by historical currency resolver
+    const currencySvc = new CurrencyService(db);
+    assert.throws(() => currencySvc.resolveStoredTransactionCurrency({
+        currency_code: 'USD',
+        base_currency_code: 'SYP',
+        exchange_rate: 12000,
+        total_amount: 50,
+        base_total_amount: 0
+    }), (err) => err && err.code === 'CURRENCY_HISTORICAL_MISMATCH');
+});

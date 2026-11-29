@@ -1098,9 +1098,9 @@ export class PrintingService {
         return this.db.prepare('SELECT * FROM print_jobs WHERE id = ?').get(id);
     }
 
-    retryJob(id: string) {
+    retryJob(id: string, context?: { userId?: number | null; reason?: string | null }) {
         const retryTxn = this.db.transaction(() => {
-            const job = this.db.prepare('SELECT status, error_message, last_error FROM print_jobs WHERE id = ?').get(id) as any;
+            const job = this.db.prepare('SELECT status, outcome_status, error_message, last_error FROM print_jobs WHERE id = ?').get(id) as any;
             if (!job) throw new Error('Print job not found');
             if (job.status === 'SUCCESS') throw new Error('المهمة مكتملة بالفعل ولا تحتاج إعادة.');
             if (job.status === 'LOCKED' || job.status === 'PRINTING') {
@@ -1125,8 +1125,19 @@ export class PrintingService {
                 throw new Error('تعذر إعادة جدولة مهمة الطباعة بسبب تغير حالتها.');
             }
             this.syncOutcomeStatus(id, 'PENDING');
-            this.logJobAttempt(id, null, 'retry', job.error_message || job.last_error);
-            return { success: true };
+            const retryNote = [
+                context?.userId ? `user:${context.userId}` : null,
+                context?.reason ? `reason:${context.reason}` : null,
+                job.error_message || job.last_error || null
+            ].filter(Boolean).join(' | ');
+            this.logJobAttempt(id, null, job.status === 'UNKNOWN_OUTCOME' ? 'manual_reprint' : 'retry', retryNote || null);
+            return {
+                success: true,
+                originalJobId: id,
+                previousStatus: job.status,
+                retriedBy: context?.userId ?? null,
+                reason: context?.reason ?? null
+            };
         });
         return retryTxn();
     }
@@ -1410,9 +1421,13 @@ export class PrintingService {
                 this.logJobAttempt(job.id, null, 'dispatched');
             } catch (error: any) {
                 const message = String(error?.message || error);
+                const stage = error?.printStage as 'CONNECTING' | 'CONNECTED' | 'WRITE_STARTED' | 'WRITE_COMPLETED' | undefined;
+                const uncertainByStage = stage === 'WRITE_STARTED' || stage === 'WRITE_COMPLETED';
                 const errCode = String(error?.code || '');
-                const uncertainNetworkOutcome = ['ETIMEDOUT', 'ECONNRESET', 'EPIPE'].includes(errCode)
-                    || /timeout/i.test(message);
+                const fallbackUncertain = !stage && (
+                    ['ETIMEDOUT', 'ECONNRESET', 'EPIPE'].includes(errCode) || /timeout/i.test(message)
+                );
+                const uncertainNetworkOutcome = uncertainByStage || fallbackUncertain;
                 const finalStatus: PrintJobStatus = uncertainNetworkOutcome
                     ? 'UNKNOWN_OUTCOME'
                     : (nextAttempts >= this.maxRetries ? 'FAILED' : 'PENDING');
@@ -2519,23 +2534,47 @@ export class PrintingService {
         const output = Buffer.concat([init, arabicCodePage, encoded.buffer, Buffer.from('\n\n'), cut]);
 
         return new Promise<void>((resolve, reject) => {
+            let stage: 'CONNECTING' | 'CONNECTED' | 'WRITE_STARTED' | 'WRITE_COMPLETED' = 'CONNECTING';
+            let settled = false;
+
+            const failWithStage = (err: unknown) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timeout);
+                const enriched = err instanceof Error ? err : new Error(String(err));
+                (enriched as any).printStage = stage;
+                reject(enriched);
+            };
+
             const timeout = setTimeout(() => {
                 socket.destroy();
-                reject(new Error('Print timeout'));
+                failWithStage(new Error('Print timeout'));
             }, 5000);
 
             socket.once('error', (err) => {
-                clearTimeout(timeout);
-                reject(err);
+                failWithStage(err);
             });
             socket.connect(port, printer.ip_address, () => {
-                socket.write(output, () => {
+                stage = 'CONNECTED';
+                stage = 'WRITE_STARTED';
+                socket.write(output, (writeErr) => {
+                    if (writeErr) {
+                        failWithStage(writeErr);
+                        return;
+                    }
+                    stage = 'WRITE_COMPLETED';
                     socket.end();
                 });
             });
             socket.on('close', () => {
+                if (settled) return;
                 clearTimeout(timeout);
-                resolve();
+                if (stage === 'WRITE_COMPLETED') {
+                    settled = true;
+                    resolve();
+                } else {
+                    failWithStage(new Error(`Socket closed at stage ${stage}`));
+                }
             });
         });
     }

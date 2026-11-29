@@ -4,6 +4,7 @@ import path from 'path';
 import type { Database } from 'better-sqlite3';
 import { getJwtSecret } from '../config/security';
 import { resolveDbPath } from '../db/connection';
+import { getOrCreateDatabaseEpoch } from '../db/databaseEpoch';
 import { BackupService } from './backupService';
 import { DMS_API_COMPATIBILITY } from '@dms/shared';
 
@@ -56,6 +57,7 @@ export class LanIdentityService {
             product: 'DMS Restaurant POS',
             serverName: String(process.env.DMS_SERVER_NAME || 'DMS HOST').slice(0, 120),
             installationId: this.getServerIdentity(),
+            databaseEpoch: getOrCreateDatabaseEpoch(),
             installationMode: process.env.DMS_INSTALLATION_MODE === 'HOST' ? 'HOST' : 'SINGLE_PC',
             version: process.env.DMS_APP_VERSION || process.env.npm_package_version || '0.0.1',
             apiCompatibility: DMS_API_COMPATIBILITY,

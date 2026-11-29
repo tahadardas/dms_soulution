@@ -70,15 +70,19 @@ export class CurrencyService {
         baseTotalAmount: number;
     } {
         const activeConfig = this.assertPosBaseCurrencyCompatible();
-        const storedCurrency = stored.currency_code
-            ? this.normalizeCode(stored.currency_code, activeConfig.currencyCode)
-            : activeConfig.currencyCode;
-        const storedBaseCurrency = stored.base_currency_code
-            ? this.normalizeCode(stored.base_currency_code, activeConfig.baseCurrencyCode)
-            : activeConfig.baseCurrencyCode;
-        const storedRate = stored.exchange_rate !== null && stored.exchange_rate !== undefined
-            ? Number(stored.exchange_rate)
-            : 1;
+        const rawCurrency = stored.currency_code ? String(stored.currency_code).trim().toUpperCase() : null;
+        const rawBase = stored.base_currency_code ? String(stored.base_currency_code).trim().toUpperCase() : null;
+        if (rawCurrency && !/^[A-Z]{3}$/.test(rawCurrency)) {
+            throw new AppError('CURRENCY_HISTORICAL_MISMATCH', 409, { reason: 'invalid_currency_code', rawCurrency });
+        }
+        if (rawBase && !/^[A-Z]{3}$/.test(rawBase)) {
+            throw new AppError('CURRENCY_HISTORICAL_MISMATCH', 409, { reason: 'invalid_base_currency_code', rawBase });
+        }
+
+        const storedCurrency = rawCurrency || activeConfig.currencyCode;
+        const storedBaseCurrency = rawBase || activeConfig.baseCurrencyCode;
+        const hasRate = stored.exchange_rate !== null && stored.exchange_rate !== undefined;
+        const storedRate = hasRate ? Number(stored.exchange_rate) : (storedCurrency === storedBaseCurrency ? 1 : NaN);
 
         if (!Number.isFinite(storedRate) || storedRate <= 0) {
             throw new AppError('CURRENCY_HISTORICAL_MISMATCH', 409, {
@@ -105,17 +109,62 @@ export class CurrencyService {
             });
         }
 
-        const totalAmount = Number(stored.total_amount || 0);
-        const baseTotalAmount = stored.base_total_amount !== null && stored.base_total_amount !== undefined && Number(stored.base_total_amount) > 0
-            ? Number(stored.base_total_amount)
-            : totalAmount * storedRate;
+        const totalAmount = Number(stored.total_amount ?? 0);
+        if (!Number.isFinite(totalAmount) || totalAmount < 0) {
+            throw new AppError('CURRENCY_HISTORICAL_MISMATCH', 409, {
+                reason: 'invalid_stored_total_amount',
+                totalAmount: stored.total_amount ?? null
+            });
+        }
+
+        const hasStoredBase = stored.base_total_amount !== null && stored.base_total_amount !== undefined;
+        const rawBaseTotal = hasStoredBase ? Number(stored.base_total_amount) : NaN;
+        if (hasStoredBase && (!Number.isFinite(rawBaseTotal) || rawBaseTotal < 0)) {
+            throw new AppError('CURRENCY_HISTORICAL_MISMATCH', 409, {
+                reason: 'invalid_stored_base_total_amount',
+                baseTotalAmount: stored.base_total_amount ?? null
+            });
+        }
+
+        const expectedBaseTotal = totalAmount * storedRate;
+        const precisionTolerance = storedBaseCurrency === 'SYP' ? 1 : 0.02;
+
+        // Allow legacy fallback ONLY when transaction is provably 1:1 base currency and original historical column was unpopulated.
+        const isProvablyOneToOneBase = storedCurrency === storedBaseCurrency && Math.abs(storedRate - 1) <= 0.000001;
+        if (totalAmount > 0 && (!hasStoredBase || rawBaseTotal <= 0)) {
+            if (!isProvablyOneToOneBase) {
+                throw new AppError('CURRENCY_HISTORICAL_MISMATCH', 409, {
+                    reason: 'missing_base_total_for_non_zero_order',
+                    totalAmount,
+                    storedCurrency,
+                    storedRate
+                });
+            }
+            return {
+                currencyCode: storedCurrency,
+                baseCurrencyCode: storedBaseCurrency,
+                exchangeRate: 1,
+                totalAmount,
+                baseTotalAmount: totalAmount
+            };
+        }
+
+        if (hasStoredBase && Math.abs(rawBaseTotal - expectedBaseTotal) > precisionTolerance) {
+            throw new AppError('CURRENCY_HISTORICAL_MISMATCH', 409, {
+                reason: 'base_total_fx_mismatch',
+                totalAmount,
+                exchangeRate: storedRate,
+                expectedBaseTotal,
+                storedBaseTotal: rawBaseTotal
+            });
+        }
 
         return {
             currencyCode: storedCurrency,
             baseCurrencyCode: storedBaseCurrency,
             exchangeRate: storedRate,
             totalAmount,
-            baseTotalAmount
+            baseTotalAmount: hasStoredBase ? rawBaseTotal : expectedBaseTotal
         };
     }
 

@@ -1,7 +1,8 @@
 const DB_NAME = 'dms-outbox';
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 const STORE_NAME = 'pending-orders';
 const LOCK_STORE_NAME = 'sync-locks';
+export const PENDING_OPS_STORE_NAME = 'pending-financial-operations';
 
 const SENSITIVE_OUTBOX_KEYS = [
     'managerUsername',
@@ -18,6 +19,7 @@ const SENSITIVE_OUTBOX_KEYS = [
 
 export interface OutboxScope {
     installationId: string;
+    databaseEpoch?: string;
     branchId: number | null;
     userId: number;
     stationId: string;
@@ -25,7 +27,8 @@ export interface OutboxScope {
 }
 
 export function buildOutboxScopeKey(scope: OutboxScope): string {
-    return `${scope.installationId}:${scope.branchId ?? 'none'}:${scope.userId}:${scope.stationId}:${scope.sessionId ?? 'none'}`;
+    const base = `${scope.installationId}:${scope.branchId ?? 'none'}:${scope.userId}:${scope.stationId}:${scope.sessionId ?? 'none'}`;
+    return scope.databaseEpoch ? `${base}:${scope.databaseEpoch}` : base;
 }
 
 function stripSensitiveFields(data: unknown): Record<string, unknown> {
@@ -64,13 +67,12 @@ export interface OutboxEntry {
     serverResult?: Record<string, unknown>;
     scope?: OutboxScope;
     scopeKey?: string;
-    // Table-check additions replay against a known open check instead of
-    // creating a second account. Undefined preserves the legacy order shape.
     kind?: 'order' | 'add-items';
     orderId?: string;
+    requiresApproval?: boolean;
 }
 
-function openDB(): Promise<IDBDatabase> {
+export function openOutboxDB(): Promise<IDBDatabase> {
     return new Promise((resolve, reject) => {
         const req = indexedDB.open(DB_NAME, DB_VERSION);
         req.onupgradeneeded = (event) => {
@@ -78,6 +80,12 @@ function openDB(): Promise<IDBDatabase> {
             const oldVersion = (event as IDBVersionChangeEvent).oldVersion;
             if (!db.objectStoreNames.contains(LOCK_STORE_NAME)) {
                 db.createObjectStore(LOCK_STORE_NAME, { keyPath: 'id' });
+            }
+            if (!db.objectStoreNames.contains(PENDING_OPS_STORE_NAME)) {
+                const opsStore = db.createObjectStore(PENDING_OPS_STORE_NAME, { keyPath: 'operationId' });
+                opsStore.createIndex('status', 'status', { unique: false });
+                opsStore.createIndex('operationType', 'operationType', { unique: false });
+                opsStore.createIndex('updatedAt', 'updatedAt', { unique: false });
             }
             if (!db.objectStoreNames.contains(STORE_NAME)) {
                 const store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
@@ -128,7 +136,7 @@ function openDB(): Promise<IDBDatabase> {
 
 export const outboxStore = {
     async add(entry: OutboxEntry): Promise<void> {
-        const db = await openDB();
+        const db = await openOutboxDB();
         return new Promise((resolve, reject) => {
             const tx = db.transaction(STORE_NAME, 'readwrite');
             tx.objectStore(STORE_NAME).add(entry);
@@ -138,7 +146,7 @@ export const outboxStore = {
     },
 
     async getAll(status?: OutboxEntry['status']): Promise<OutboxEntry[]> {
-        const db = await openDB();
+        const db = await openOutboxDB();
         return new Promise((resolve, reject) => {
             const tx = db.transaction(STORE_NAME, 'readonly');
             const store = tx.objectStore(STORE_NAME);
@@ -149,7 +157,7 @@ export const outboxStore = {
     },
 
     async update(id: string, updates: Partial<OutboxEntry>): Promise<void> {
-        const db = await openDB();
+        const db = await openOutboxDB();
         return new Promise((resolve, reject) => {
             const tx = db.transaction(STORE_NAME, 'readwrite');
             const store = tx.objectStore(STORE_NAME);
@@ -168,7 +176,7 @@ export const outboxStore = {
     },
 
     async remove(id: string): Promise<void> {
-        const db = await openDB();
+        const db = await openOutboxDB();
         return new Promise((resolve, reject) => {
             const tx = db.transaction(STORE_NAME, 'readwrite');
             tx.objectStore(STORE_NAME).delete(id);
@@ -178,7 +186,7 @@ export const outboxStore = {
     },
 
     async count(status?: OutboxEntry['status']): Promise<number> {
-        const db = await openDB();
+        const db = await openOutboxDB();
         return new Promise((resolve, reject) => {
             const tx = db.transaction(STORE_NAME, 'readonly');
             const store = tx.objectStore(STORE_NAME);
@@ -197,10 +205,11 @@ export const outboxStore = {
         };
     },
 
-    async acquireSyncLease(holderId: string, ttlMs: number): Promise<boolean> {
+    async acquireSyncLease(holderId: string, ttlMs: number, ownerToken?: string): Promise<boolean> {
         if (typeof indexedDB === 'undefined') return true;
-        const db = await openDB();
+        const db = await openOutboxDB();
         if (!db.objectStoreNames.contains(LOCK_STORE_NAME)) return true;
+        const resolvedToken = ownerToken || holderId;
         return new Promise((resolve) => {
             const tx = db.transaction(LOCK_STORE_NAME, 'readwrite');
             const store = tx.objectStore(LOCK_STORE_NAME);
@@ -208,9 +217,10 @@ export const outboxStore = {
             let acquired = false;
             const getReq = store.get('pos-outbox-sync');
             getReq.onsuccess = () => {
-                const current = getReq.result as { id: string; holderId: string; expiresAt: number } | undefined;
-                if (!current || current.expiresAt <= now || current.holderId === holderId) {
-                    store.put({ id: 'pos-outbox-sync', holderId, expiresAt: now + ttlMs });
+                const current = getReq.result as { id: string; holderId: string; ownerToken?: string; expiresAt: number } | undefined;
+                const sameOwner = current && current.holderId === holderId && (!current.ownerToken || current.ownerToken === resolvedToken);
+                if (!current || current.expiresAt <= now || sameOwner) {
+                    store.put({ id: 'pos-outbox-sync', holderId, ownerToken: resolvedToken, expiresAt: now + ttlMs });
                     acquired = true;
                 }
             };
@@ -219,17 +229,64 @@ export const outboxStore = {
         });
     },
 
-    async releaseSyncLease(holderId: string): Promise<void> {
+    async renewSyncLease(holderId: string, ttlMs: number, ownerToken?: string): Promise<boolean> {
+        if (typeof indexedDB === 'undefined') return true;
+        const db = await openOutboxDB();
+        if (!db.objectStoreNames.contains(LOCK_STORE_NAME)) return true;
+        const resolvedToken = ownerToken || holderId;
+        return new Promise((resolve) => {
+            const tx = db.transaction(LOCK_STORE_NAME, 'readwrite');
+            const store = tx.objectStore(LOCK_STORE_NAME);
+            const now = Date.now();
+            let renewed = false;
+            const getReq = store.get('pos-outbox-sync');
+            getReq.onsuccess = () => {
+                const current = getReq.result as { id: string; holderId: string; ownerToken?: string; expiresAt: number } | undefined;
+                const matches = current && current.holderId === holderId && (!current.ownerToken || current.ownerToken === resolvedToken);
+                if (matches && current.expiresAt > now) {
+                    store.put({ id: 'pos-outbox-sync', holderId, ownerToken: resolvedToken, expiresAt: now + ttlMs });
+                    renewed = true;
+                }
+            };
+            tx.oncomplete = () => resolve(renewed);
+            tx.onerror = () => resolve(false);
+        });
+    },
+
+    async isSyncLeaseHeldBy(holderId: string, ownerToken?: string): Promise<boolean> {
+        if (typeof indexedDB === 'undefined') return true;
+        const db = await openOutboxDB();
+        if (!db.objectStoreNames.contains(LOCK_STORE_NAME)) return true;
+        const resolvedToken = ownerToken || holderId;
+        return new Promise((resolve) => {
+            const tx = db.transaction(LOCK_STORE_NAME, 'readonly');
+            const store = tx.objectStore(LOCK_STORE_NAME);
+            const getReq = store.get('pos-outbox-sync');
+            getReq.onsuccess = () => {
+                const current = getReq.result as { holderId?: string; ownerToken?: string; expiresAt?: number } | undefined;
+                resolve(Boolean(
+                    current
+                    && current.holderId === holderId
+                    && (!current.ownerToken || current.ownerToken === resolvedToken)
+                    && Number(current.expiresAt || 0) > Date.now()
+                ));
+            };
+            getReq.onerror = () => resolve(false);
+        });
+    },
+
+    async releaseSyncLease(holderId: string, ownerToken?: string): Promise<void> {
         if (typeof indexedDB === 'undefined') return;
-        const db = await openDB();
+        const db = await openOutboxDB();
         if (!db.objectStoreNames.contains(LOCK_STORE_NAME)) return;
+        const resolvedToken = ownerToken || holderId;
         return new Promise((resolve) => {
             const tx = db.transaction(LOCK_STORE_NAME, 'readwrite');
             const store = tx.objectStore(LOCK_STORE_NAME);
             const getReq = store.get('pos-outbox-sync');
             getReq.onsuccess = () => {
-                const current = getReq.result as { holderId?: string } | undefined;
-                if (current?.holderId === holderId) {
+                const current = getReq.result as { holderId?: string; ownerToken?: string } | undefined;
+                if (current?.holderId === holderId && (!current.ownerToken || current.ownerToken === resolvedToken)) {
                     store.delete('pos-outbox-sync');
                 }
             };

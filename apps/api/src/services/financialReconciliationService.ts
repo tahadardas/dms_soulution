@@ -210,29 +210,107 @@ export class FinancialReconciliationService {
             });
         }
 
-        const unlinkedRefundPayments = this.db.prepare(`
-            SELECT p.id, p.order_id, o.branch_id, p.type, p.method, COALESCE(p.base_total_amount, p.amount) AS base_amount
-            FROM payments p
-            JOIN orders o ON o.id = p.order_id
-            WHERE p.type = 'REFUND'
-              AND p.status = 'REFUNDED'
-              AND NOT EXISTS (
-                  SELECT 1 FROM returns r
-                  JOIN journal_entries je ON je.source_id = r.id AND je.source_type = 'POS_RETURNS'
-                  WHERE r.original_order_id = p.order_id
-              )
-              ${branchFilter('o')}
-        `).all(...branchParam) as any[];
-        for (const row of unlinkedRefundPayments) {
-            findings.push({
-                category: 'UNLINKED_PAYMENT',
-                severity: 'CRITICAL',
-                entityType: 'PAYMENT',
-                entityId: String(row.id),
-                branchId: row.branch_id ?? null,
-                message: `Refund payment ${row.id} for order ${row.order_id} has no matching POS_RETURNS journal entry for a return record.`,
-                details: { orderId: row.order_id, type: row.type, method: row.method, baseAmount: row.base_amount }
-            });
+        const paymentCols = this.db.prepare('PRAGMA table_info(payments)').all() as Array<{ name: string }>;
+        const hasReturnIdColumn = paymentCols.some(col => col.name === 'return_id');
+
+        if (hasReturnIdColumn) {
+            const unlinkedLinkedRefunds = this.db.prepare(`
+                SELECT p.id, p.order_id, p.return_id, o.branch_id, p.type, p.method, COALESCE(p.base_total_amount, p.amount) AS base_amount
+                FROM payments p
+                JOIN orders o ON o.id = p.order_id
+                LEFT JOIN returns r ON r.id = p.return_id
+                LEFT JOIN journal_entries je ON je.source_id = r.id AND je.source_type = 'POS_RETURNS'
+                WHERE p.type = 'REFUND'
+                  AND p.status = 'REFUNDED'
+                  AND p.return_id IS NOT NULL
+                  AND (
+                      r.id IS NULL
+                      OR r.original_order_id <> p.order_id
+                      OR je.id IS NULL
+                  )
+                  ${branchFilter('o')}
+            `).all(...branchParam) as any[];
+            for (const row of unlinkedLinkedRefunds) {
+                findings.push({
+                    category: 'UNLINKED_PAYMENT',
+                    severity: 'CRITICAL',
+                    entityType: 'PAYMENT',
+                    entityId: String(row.id),
+                    branchId: row.branch_id ?? null,
+                    message: `Refund payment ${row.id} (return_id=${row.return_id}) is missing a valid matching POS_RETURNS journal entry or return record.`,
+                    details: { orderId: row.order_id, returnId: row.return_id, type: row.type, method: row.method, baseAmount: row.base_amount }
+                });
+            }
+
+            const mismatchedReturnTotals = this.db.prepare(`
+                SELECT r.id AS return_id, r.original_order_id AS order_id, o.branch_id,
+                       COALESCE(r.base_total_amount, r.total_refund) AS return_amount,
+                       COALESCE(SUM(COALESCE(p.base_total_amount, p.amount)), 0) AS refund_payments_total
+                FROM returns r
+                JOIN orders o ON o.id = r.original_order_id
+                LEFT JOIN payments p ON p.return_id = r.id AND p.type = 'REFUND' AND p.status = 'REFUNDED'
+                GROUP BY r.id
+                HAVING ABS(COALESCE(r.base_total_amount, r.total_refund) - COALESCE(SUM(COALESCE(p.base_total_amount, p.amount)), 0)) > 0.05
+                   AND EXISTS (SELECT 1 FROM payments p2 WHERE p2.return_id = r.id)
+                ${branchId !== null ? ' AND o.branch_id = ?' : ''}
+            `).all(...branchParam) as any[];
+            for (const row of mismatchedReturnTotals) {
+                findings.push({
+                    category: 'UNLINKED_PAYMENT',
+                    severity: 'CRITICAL',
+                    entityType: 'RETURN',
+                    entityId: String(row.return_id),
+                    branchId: row.branch_id ?? null,
+                    message: `Return ${row.return_id} refund payments (${row.refund_payments_total}) do not match return total (${row.return_amount}).`,
+                    details: { orderId: row.order_id, returnAmount: row.return_amount, refundPaymentsTotal: row.refund_payments_total }
+                });
+            }
+
+            const legacyNullReturnIdRefunds = this.db.prepare(`
+                SELECT p.id, p.order_id, o.branch_id, p.type, p.method, COALESCE(p.base_total_amount, p.amount) AS base_amount
+                FROM payments p
+                JOIN orders o ON o.id = p.order_id
+                WHERE p.type = 'REFUND'
+                  AND p.status = 'REFUNDED'
+                  AND p.return_id IS NULL
+                  ${branchFilter('o')}
+            `).all(...branchParam) as any[];
+            for (const row of legacyNullReturnIdRefunds) {
+                findings.push({
+                    category: 'LEGACY_REFUND_LINK_UNVERIFIED',
+                    severity: 'WARNING',
+                    entityType: 'PAYMENT',
+                    entityId: String(row.id),
+                    branchId: row.branch_id ?? null,
+                    message: `Historical refund payment ${row.id} for order ${row.order_id} has return_id = NULL and cannot be deterministically verified.`,
+                    details: { orderId: row.order_id, type: row.type, method: row.method, baseAmount: row.base_amount }
+                });
+            }
+        } else {
+            const unlinkedRefundPayments = this.db.prepare(`
+                SELECT p.id, p.order_id, o.branch_id, p.type, p.method, COALESCE(p.base_total_amount, p.amount) AS base_amount
+                FROM payments p
+                JOIN orders o ON o.id = p.order_id
+                WHERE p.type = 'REFUND'
+                  AND p.status = 'REFUNDED'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM returns r
+                      JOIN journal_entries je ON je.source_id = r.id AND je.source_type = 'POS_RETURNS'
+                      WHERE r.original_order_id = p.order_id
+                  )
+                  ${branchFilter('o')}
+            `).all(...branchParam) as any[];
+            for (const row of unlinkedRefundPayments) {
+                findings.push({
+                    category: 'UNLINKED_PAYMENT',
+                    severity: 'CRITICAL',
+                    entityType: 'PAYMENT',
+                    entityId: String(row.id),
+                    branchId: row.branch_id ?? null,
+                    message: `Refund payment ${row.id} for order ${row.order_id} has no matching POS_RETURNS journal entry for a return record.`,
+                    details: { orderId: row.order_id, type: row.type, method: row.method, baseAmount: row.base_amount }
+                });
+            }
         }
 
         // 3f. Payment currency/FX conflicts

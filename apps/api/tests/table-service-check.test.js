@@ -304,3 +304,64 @@ test('dine-in pay-later without a table is rejected; additions to paid orders ar
     );
     db.close();
 });
+
+test('addItemsToCheck idempotency survives settlement, rejects payload mutation, and preserves base_total_amount', () => {
+    const { db, admin } = createDb();
+    const posService = new POSService(db);
+    const tableService = new TableService(db);
+    const meal = makeProduct(db, 'Kebab Plate', 'TS-ADD-BASE', 25000);
+    const drink = makeProduct(db, 'Ayran', 'TS-ADD-DRK', 5000);
+    seedProductStock(db, meal, 20, 1);
+    seedProductStock(db, drink, 20, 1);
+    const table = makeTable(db);
+    tableService.openTable(table.id, admin.id);
+    const session = openPosSession(posService, admin);
+
+    const check = posService.createOrder({
+        sessionId: session.id,
+        orderType: 'DINE_IN',
+        paymentMode: 'PAY_LATER',
+        paymentMethod: 'CASH',
+        tableId: table.id,
+        items: [{ productId: meal, quantity: 1 }]
+    }, admin.id);
+
+    const opUuid = randomUUID();
+    const added = posService.addItemsToCheck(
+        check.orderId,
+        [{ productId: drink, quantity: 2 }],
+        admin.id,
+        { clientOperationUuid: opUuid }
+    );
+    assert.equal(added.replayed, false);
+    assert.equal(added.totalAmount, 35000);
+
+    const rowAfterAdd = db.prepare('SELECT total_amount, base_total_amount FROM orders WHERE id = ?').get(check.orderId);
+    assert.equal(Number(rowAfterAdd.total_amount), 35000);
+    assert.equal(Number(rowAfterAdd.base_total_amount), 35000);
+
+    // Reject different items/quantities with the same UUID
+    assert.throws(() => posService.addItemsToCheck(
+        check.orderId,
+        [{ productId: drink, quantity: 5 }],
+        admin.id,
+        { clientOperationUuid: opUuid }
+    ), (err) => err && err.code === 'IDEMPOTENCY_CONFLICT');
+
+    // Settle the check completely, then replay the add-items UUID -> must replay previous result cleanly
+    posService.settleTableCheck({
+        orderId: check.orderId,
+        paymentMethod: 'CASH',
+        sessionId: session.id
+    }, admin.id);
+
+    const replayedAfterSettle = posService.addItemsToCheck(
+        check.orderId,
+        [{ productId: drink, quantity: 2 }],
+        admin.id,
+        { clientOperationUuid: opUuid }
+    );
+    assert.equal(replayedAfterSettle.replayed, true);
+    assert.deepEqual(replayedAfterSettle.addedLineIds, added.addedLineIds);
+    db.close();
+});

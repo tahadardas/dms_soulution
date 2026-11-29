@@ -1,13 +1,19 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { ApiError, NetworkError } from '../lib/api';
+import { generateOperationUuid } from '../lib/operationUuid';
 import {
     classifyOutboxSyncError,
     ensureServerInstallationId,
     hasMatchingOutboxScope,
+    isEntrySafeToDiscard,
     sanitizeAddItemsOutboxPayload,
     sanitizeOrderOutboxPayload
 } from './outboxSyncService';
-import { buildOutboxScopeKey, type OutboxScope } from './outboxStore';
+import { buildOutboxScopeKey, type OutboxEntry, type OutboxScope } from './outboxStore';
+import {
+    pendingFinancialOperationService,
+    sanitizeFinancialOperationPayload
+} from './pendingFinancialOperationService';
 
 describe('Offline outbox security & scope isolation', () => {
     afterEach(() => {
@@ -135,5 +141,118 @@ describe('Offline outbox security & scope isolation', () => {
             method: 'POST'
         }));
         expect(transient.action).toBe('retry');
+    });
+
+    it('generates RFC4122 v4 UUID using getRandomValues fallback when crypto.randomUUID is unavailable in HTTP LAN', () => {
+        vi.stubGlobal('crypto', {
+            getRandomValues: (arr: Uint8Array) => {
+                for (let i = 0; i < arr.length; i += 1) {
+                    arr[i] = (i * 17 + 5) & 0xff;
+                }
+                return arr;
+            }
+        });
+        const uuid = generateOperationUuid();
+        expect(uuid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+
+        vi.stubGlobal('crypto', undefined);
+        expect(() => generateOperationUuid()).toThrow('SECURE_RANDOM_UNAVAILABLE');
+    });
+
+    it('persists UNCERTAIN operations across simulated restart, refuses UUID swap, enforces epoch, strips credentials, and blocks unsafe discard', async () => {
+        pendingFinancialOperationService.clearMemoryStoreForTest();
+
+        const first = await pendingFinancialOperationService.prepareOperation({
+            operationType: 'POS_CASH_OUT',
+            installationId: 'inst-1',
+            databaseEpoch: 'epoch-1',
+            userId: 5,
+            branchId: 2,
+            stationId: 'ST-2',
+            sessionId: 'SESS-2',
+            payload: {
+                sessionId: 'SESS-2',
+                amount: 150,
+                reason: 'Fuel',
+                method: 'CASH',
+                managerUsername: 'boss',
+                managerPassword: 'SuperSecretPassword!',
+                accessToken: 'jwt-token-leak'
+            }
+        });
+
+        expect('managerPassword' in first.operation.payload).toBe(false);
+        expect('managerUsername' in first.operation.payload).toBe(false);
+        expect('accessToken' in first.operation.payload).toBe(false);
+
+        await pendingFinancialOperationService.markSubmitting(first.operation.operationId);
+        // Simulate restart recovering an in-flight SUBMITTING operation -> UNCERTAIN without minting new UUID
+        const recovered = await pendingFinancialOperationService.recoverInterruptedOnStartup();
+        expect(recovered).toHaveLength(1);
+        expect(recovered[0].operationId).toBe(first.operation.operationId);
+        expect(recovered[0].status).toBe('UNCERTAIN');
+
+        // Attempt to change payload for same unresolved operation after simulated lookup failure -> blocked, same UUID kept
+        const secondAttempt = await pendingFinancialOperationService.prepareOperation({
+            operationType: 'POS_CASH_OUT',
+            installationId: 'inst-1',
+            databaseEpoch: 'epoch-1',
+            userId: 5,
+            branchId: 2,
+            stationId: 'ST-2',
+            sessionId: 'SESS-2',
+            payload: {
+                sessionId: 'SESS-2',
+                amount: 999,
+                reason: 'Changed Amount',
+                method: 'CASH'
+            },
+            existingOperationId: first.operation.operationId
+        });
+        expect(secondAttempt.blockedByUnresolved).toBe(true);
+        expect(secondAttempt.operation.operationId).toBe(first.operation.operationId);
+
+        // Database epoch change moves unresolved operation to NEEDS_ATTENTION instead of re-sending
+        const mismatched = await pendingFinancialOperationService.reconcileDatabaseEpoch('epoch-2-restored');
+        expect(mismatched).toHaveLength(1);
+        expect(mismatched[0].status).toBe('NEEDS_ATTENTION');
+        expect(mismatched[0].errorCode).toBe('DATABASE_EPOCH_MISMATCH');
+
+        // Admin with branch_id NULL opens session on branch 2 -> OutboxScope enforces session.branchId & databaseEpoch
+        const adminScope: OutboxScope = {
+            installationId: 'inst-1',
+            databaseEpoch: 'epoch-1',
+            branchId: 2,
+            userId: 1,
+            stationId: 'ST-2',
+            sessionId: 'SESS-2'
+        };
+        expect(hasMatchingOutboxScope(adminScope, { ...adminScope, databaseEpoch: 'epoch-2' }).reason).toContain('DATABASE_EPOCH_MISMATCH');
+
+        // Disallow credential persistence via sanitizeFinancialOperationPayload
+        const cleanReturn = sanitizeFinancialOperationPayload('POS_RETURN', {
+            orderId: 'ord-1',
+            reason: 'Damaged',
+            items: [{ orderLineId: 1, quantity: 1 }],
+            managerUsername: 'mgr',
+            managerPassword: 'secret',
+            refreshToken: 'refresh-leak'
+        });
+        expect('managerPassword' in cleanReturn).toBe(false);
+        expect('refreshToken' in cleanReturn).toBe(false);
+
+        // Never discard unresolved outbox entry
+        const pendingEntry: OutboxEntry = {
+            id: 'op-pending-1',
+            clientOrderUuid: 'op-pending-1',
+            data: {},
+            status: 'needs-attention',
+            createdAt: new Date().toISOString(),
+            attemptCount: 1,
+            errorCode: 'OPERATION_UNCERTAIN'
+        };
+        expect(isEntrySafeToDiscard(pendingEntry)).toBe(false);
+        expect(isEntrySafeToDiscard({ ...pendingEntry, status: 'synced' })).toBe(true);
+        expect(isEntrySafeToDiscard({ ...pendingEntry, errorCode: 'REJECTED' })).toBe(true);
     });
 });

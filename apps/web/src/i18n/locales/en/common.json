@@ -702,7 +702,17 @@
         "restoreRollbackFailed": "Database restore and automatic rollback failed; rescue backup was preserved on the server.",
         "currencyHistoricalMismatch": "Historical order currency or exchange rate is incompatible with the active register.",
         "productInactive": "Inactive products cannot be sold.",
-        "idempotencyOwnershipReviewRequired": "Administrative review is required to verify ownership of this legacy record."
+        "idempotencyOwnershipReviewRequired": "Administrative review is required to verify ownership of this legacy record.",
+        "operationUncertain": "The operation outcome could not be confirmed. It will be verified before retrying.",
+        "idempotencyScopeMismatch": "Operation replay scope does not match the original session or station.",
+        "orderHasExistingReturns": "Cannot void an order that already has returns; use the return flow for remaining items.",
+        "returnPaymentReconciliationRequired": "Verified original payment records are missing for this order; financial reconciliation is required.",
+        "historicalSnapshotUnavailable": "Historical closing snapshot data is unavailable for this session.",
+        "databaseEpochMismatch": "Database epoch changed after restore; review pending offline operations.",
+        "restoreRecoveryRequired": "Database restore recovery could not complete automatically and requires administrator action.",
+        "journalCancelled": "The journal entry is cancelled and cannot be edited or posted.",
+        "secureRandomUnavailable": "Cryptographically secure random generator is unavailable in this environment.",
+        "databaseUpgradeRequired": "A database upgrade is required before performing this operation."
       },
       "fields": {
         "customer": "Customer",

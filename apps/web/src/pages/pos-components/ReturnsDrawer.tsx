@@ -7,9 +7,22 @@ import { useApi } from '../../hooks/useApi';
 import { useCurrencyFormatter } from '../../hooks/useCurrencyFormatter';
 import { Order, OrderDetail, ReturnRecord } from '../../types/orders';
 import { usePOS } from '../../context/POSContext';
+import { useAuth } from '../../context/AuthContext';
 import { useCan } from '../../hooks/useCan';
 import { PERMISSIONS } from '../../lib/permissions';
 import { POSActivityModal } from './POSActivityModal';
+import { ManagerApprovalModal } from '../../components/ManagerApprovalModal';
+import {
+    pendingFinancialOperationService,
+    isUncertainSubmissionError,
+    type PendingFinancialOperation
+} from '../../services/pendingFinancialOperationService';
+import {
+    ensureServerIdentityInfo,
+    getCachedDatabaseEpoch,
+    getCachedInstallationId,
+    resolveActiveApiBaseUrl
+} from '../../services/outboxSyncService';
 
 interface ReturnRequest {
     orderNumber: string;
@@ -40,6 +53,7 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
     const toast = useToast();
     const { formatCurrency } = useCurrencyFormatter();
     const { session } = usePOS();
+    const { user } = useAuth();
     const canReturns = useCan(undefined, [PERMISSIONS.POS_RETURN_CREATE, PERMISSIONS.POS_RETURNS]);
     const [view, setView] = useState<ReturnsView>('history');
     const [returns, setReturns] = useState<ReturnRecord[]>([]);
@@ -51,7 +65,13 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
     const [historyError, setHistoryError] = useState('');
     const [formError, setFormError] = useState('');
     const { confirm, confirmationDialog } = useConfirmDialog();
-    const returnOpRef = useRef<{ uuid: string; fingerprint: string; uncertain: boolean } | null>(null);
+    const [pendingReturnOp, setPendingReturnOp] = useState<PendingFinancialOperation | null>(null);
+    const [approvalModal, setApprovalModal] = useState<{ isOpen: boolean; description: string; error: string }>({
+        isOpen: false,
+        description: '',
+        error: ''
+    });
+    const submitLockRef = useRef(false);
 
     const loadReturns = useCallback(async () => {
         setLoading(true);
@@ -97,14 +117,37 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
         }
     }, [api, t]);
 
-    const clearDraft = useCallback(() => {
-        returnOpRef.current = null;
+    const clearDraft = useCallback((options?: { force?: boolean }) => {
+        if (!options?.force && pendingReturnOp?.status === 'UNCERTAIN') {
+            return;
+        }
+        setPendingReturnOp(null);
         setReturnOrder(null);
         setReturnQuery('');
         setReturnReason('');
         setReturnItems({});
         setFormError('');
-    }, []);
+    }, [pendingReturnOp?.status]);
+
+    useEffect(() => {
+        if (!isOpen || !session || !user) return;
+        let cancelled = false;
+        void (async () => {
+            await pendingFinancialOperationService.recoverInterruptedOnStartup();
+            const existing = await pendingFinancialOperationService.findActiveForContext({
+                operationType: 'POS_RETURN',
+                userId: user.id,
+                branchId: session.branchId,
+                sessionId: session.id
+            });
+            if (!cancelled && existing) {
+                setPendingReturnOp(existing);
+            }
+        })();
+        return () => {
+            cancelled = true;
+        };
+    }, [isOpen, session, user]);
 
     useEffect(() => {
         if (!isOpen) return;
@@ -131,8 +174,13 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
         return Object.values(returnItems).filter((quantity) => quantity > 0).length;
     }, [returnItems]);
 
-    const handleSubmitReturn = async () => {
-        if (!returnOrder || !session || !canReturns) return;
+    const isLockedByPendingOp = Boolean(
+        pendingReturnOp
+        && (pendingReturnOp.status === 'UNCERTAIN' || pendingReturnOp.requiresApproval)
+    );
+
+    const handleSubmitReturn = async (managerCreds?: { managerUsername: string; managerPassword: string }) => {
+        if (submitLockRef.current || !returnOrder || !session || !user || !canReturns) return;
 
         const selected = Object.entries(returnItems)
             .filter(([, quantity]) => quantity > 0)
@@ -147,89 +195,156 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
             return;
         }
 
-        const accepted = await confirm({
-            title: t('pos.returnsDrawer.confirmTitle', 'تأكيد تنفيذ المرتجع'),
-            message: t('pos.returnsDrawer.confirmMessage', 'راجع بيانات الاسترداد قبل تنفيذه. لا يمكن التراجع عن هذه العملية من هذه الشاشة.'),
-            description: returnReason.trim(),
-            confirmLabel: t('pos.issueRefund'),
-            cancelLabel: t('common.cancel'),
-            destructive: true,
-            critical: true,
-            details: [
-                { label: t('pos.returnsDrawer.orderNumber'), value: returnOrder.order_number },
-                { label: t('pos.returnsDrawer.refund'), value: formatCurrency(returnTotal), tone: 'danger' },
-                { label: t('pos.paymentMethod.label', 'وسيلة الاسترداد'), value: returnOrder.payment_method || t('common.notAvailable', 'غير محدد') },
-                { label: t('pos.returnsDrawer.selectedItems', { count: selectedItemsCount }), value: selectedItemsCount }
-            ]
-        });
-        if (!accepted) return;
-
-        const fingerprint = JSON.stringify({
-            orderId: returnOrder.id,
-            sessionId: session.id,
-            reason: returnReason.trim(),
-            items: selected
-        });
-        let currentOp = returnOpRef.current;
-        if (currentOp?.uncertain && currentOp.fingerprint !== fingerprint) {
-            try {
-                const lookup = await api<{ found?: boolean }>(
-                    `/pos/operations/${encodeURIComponent(currentOp.uuid)}?operationType=POS_RETURN`
-                );
-                if (lookup?.found) {
-                    toast.success(t('toast.pos.returnProcessed'));
-                    clearDraft();
-                    setView('history');
-                    await loadReturns();
-                    onCompleted?.();
-                    return;
-                }
-            } catch {
-                // Prior attempt not confirmed on server -> safe to create fresh UUID for changed payload
-            }
-            currentOp = { uuid: crypto.randomUUID(), fingerprint, uncertain: false };
-            returnOpRef.current = currentOp;
-        } else if (!currentOp || currentOp.fingerprint !== fingerprint) {
-            currentOp = { uuid: crypto.randomUUID(), fingerprint, uncertain: false };
-            returnOpRef.current = currentOp;
+        if (!managerCreds) {
+            const accepted = await confirm({
+                title: t('pos.returnsDrawer.confirmTitle', 'تأكيد تنفيذ المرتجع'),
+                message: t('pos.returnsDrawer.confirmMessage', 'راجع بيانات الاسترداد قبل تنفيذه. لا يمكن التراجع عن هذه العملية من هذه الشاشة.'),
+                description: returnReason.trim(),
+                confirmLabel: t('pos.issueRefund'),
+                cancelLabel: t('common.cancel'),
+                destructive: true,
+                critical: true,
+                details: [
+                    { label: t('pos.returnsDrawer.orderNumber'), value: returnOrder.order_number },
+                    { label: t('pos.returnsDrawer.refund'), value: formatCurrency(returnTotal), tone: 'danger' },
+                    { label: t('pos.paymentMethod.label', 'وسيلة الاسترداد'), value: returnOrder.payment_method || t('common.notAvailable', 'غير محدد') },
+                    { label: t('pos.returnsDrawer.selectedItems', { count: selectedItemsCount }), value: selectedItemsCount }
+                ]
+            });
+            if (!accepted) return;
         }
 
+        submitLockRef.current = true;
         setLoading(true);
         setFormError('');
+        let operationId = pendingReturnOp?.operationId;
         try {
+            const baseUrl = resolveActiveApiBaseUrl();
+            const identity = await ensureServerIdentityInfo(baseUrl);
+            const installationId = identity?.installationId || getCachedInstallationId(baseUrl) || 'local';
+            const databaseEpoch = identity?.databaseEpoch || getCachedDatabaseEpoch(baseUrl) || 'unknown';
+            const rawPayload = {
+                orderId: returnOrder.id,
+                reason: returnReason.trim(),
+                items: selected,
+                sessionId: session.id
+            };
+
+            const { operation, blockedByUnresolved } = await pendingFinancialOperationService.prepareOperation({
+                operationType: 'POS_RETURN',
+                installationId,
+                databaseEpoch,
+                userId: user.id,
+                branchId: session.branchId,
+                stationId: session.stationId ?? undefined,
+                sessionId: session.id,
+                resourceId: String(returnOrder.id),
+                payload: rawPayload,
+                requiresApproval: Boolean(managerCreds || pendingReturnOp?.requiresApproval),
+                existingOperationId: pendingReturnOp?.operationId
+            });
+            operationId = operation.operationId;
+            setPendingReturnOp(operation);
+
+            if (blockedByUnresolved) {
+                setFormError(t('errors.api.codes.operationUncertain', 'لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.'));
+                return;
+            }
+
+            if (operation.status === 'UNCERTAIN') {
+                try {
+                    const lookup = await api<{ status?: string; errorCode?: string; result?: any }>(
+                        `/operations/POS_RETURN/${encodeURIComponent(operation.operationId)}`
+                    );
+                    if (lookup?.status === 'COMMITTED') {
+                        await pendingFinancialOperationService.markCommitted(operation.operationId, lookup.result || lookup);
+                        setPendingReturnOp(null);
+                        setApprovalModal({ isOpen: false, description: '', error: '' });
+                        toast.success(t('toast.pos.returnProcessed'));
+                        clearDraft({ force: true });
+                        setView('history');
+                        await loadReturns();
+                        onCompleted?.();
+                        return;
+                    }
+                    if (lookup?.status === 'REJECTED') {
+                        await pendingFinancialOperationService.markRejected(operation.operationId, lookup.errorCode);
+                        setPendingReturnOp(null);
+                        setFormError(lookup.errorCode || t('errors.pos.returnFailed'));
+                        return;
+                    }
+                } catch {
+                    // Lookup uncertainty leaves UUID intact
+                }
+            }
+
+            const sendPayload = (operation.status === 'UNCERTAIN' || operation.requiresApproval)
+                ? operation.payload
+                : rawPayload;
+            await pendingFinancialOperationService.markSubmitting(operation.operationId);
+
             const result = await api<{
                 printJobs?: Array<{ id: string; type: string }>;
                 printErrors?: Array<{ type: string; message: string }>;
             }>('/pos/returns', {
                 method: 'POST',
                 body: JSON.stringify({
-                    orderId: returnOrder.id,
-                    reason: returnReason.trim(),
-                    items: selected,
-                    sessionId: session.id,
-                    clientOperationUuid: currentOp.uuid
+                    ...sendPayload,
+                    clientOperationUuid: operation.operationId,
+                    managerUsername: managerCreds?.managerUsername,
+                    managerPassword: managerCreds?.managerPassword
                 })
             });
-            returnOpRef.current = null;
+            await pendingFinancialOperationService.markCommitted(operation.operationId, result);
+            setPendingReturnOp(null);
+            setApprovalModal({ isOpen: false, description: '', error: '' });
             toast.success(t('toast.pos.returnProcessed'));
             if (Array.isArray(result.printErrors) && result.printErrors.length > 0) {
                 toast.warning(t('toast.pos.returnProcessedPrintFailed', {
                     reason: result.printErrors[0]?.message || t('errors.pos.receiptPrintFailed')
                 }));
             }
-            clearDraft();
+            clearDraft({ force: true });
             setView('history');
             await loadReturns();
             onCompleted?.();
         } catch (err: any) {
-            const isNetworkFailure = err?.name === 'NetworkError'
-                || err?.code === 'NETWORK_ERROR'
-                || err?.code === 'TIMEOUT';
-            if (isNetworkFailure && returnOpRef.current) {
-                returnOpRef.current.uncertain = true;
+            const msg = err?.message || '';
+            const isManagerRequired = err?.code === 'MANAGER_APPROVAL_REQUIRED'
+                || err?.data?.code === 'MANAGER_APPROVAL_REQUIRED'
+                || msg.includes('يتطلب موافقة مدير')
+                || msg.includes('تتطلب موافقة مدير')
+                || msg.includes('موافقة مدير')
+                || msg.includes('manager approval')
+                || msg.includes('Manager approval');
+            if (isManagerRequired) {
+                if (operationId) {
+                    const updated = await pendingFinancialOperationService.markUncertain(operationId, 'MANAGER_APPROVAL_REQUIRED', true);
+                    if (updated) setPendingReturnOp(updated);
+                }
+                setApprovalModal({
+                    isOpen: true,
+                    description: msg,
+                    error: ''
+                });
+            } else if (isUncertainSubmissionError(err)) {
+                if (operationId) {
+                    const updated = await pendingFinancialOperationService.markUncertain(operationId, err?.code || 'OPERATION_UNCERTAIN');
+                    if (updated) setPendingReturnOp(updated);
+                }
+                setFormError(t('errors.api.codes.operationUncertain', 'لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.'));
+            } else {
+                if (operationId && err?.code) {
+                    await pendingFinancialOperationService.markRejected(operationId, err.code);
+                    setPendingReturnOp(null);
+                }
+                if (approvalModal.isOpen) {
+                    setApprovalModal(prev => ({ ...prev, error: msg || t('errors.pos.returnFailed') }));
+                }
+                setFormError(msg || t('errors.pos.returnFailed'));
             }
-            setFormError(err?.message || t('errors.pos.returnFailed'));
         } finally {
+            submitLockRef.current = false;
             setLoading(false);
         }
     };
@@ -399,10 +514,11 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
                                                     min="0"
                                                     max={availableQuantity}
                                                     step="1"
-                                                    disabled={availableQuantity === 0}
+                                                    disabled={availableQuantity === 0 || isLockedByPendingOp}
                                                     value={selectedQuantity || ''}
                                                     placeholder="0"
                                                     onChange={(event) => {
+                                                        if (isLockedByPendingOp) return;
                                                         const requested = Math.max(0, Number(event.target.value) || 0);
                                                         const quantity = Math.min(requested, availableQuantity);
                                                         setReturnItems((current) => ({ ...current, [line.id]: quantity }));
@@ -411,11 +527,14 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
                                                 <button
                                                     type="button"
                                                     className="pos-return-line__all"
-                                                    disabled={availableQuantity === 0}
-                                                    onClick={() => setReturnItems((current) => ({
-                                                        ...current,
-                                                        [line.id]: availableQuantity
-                                                    }))}
+                                                    disabled={availableQuantity === 0 || isLockedByPendingOp}
+                                                    onClick={() => {
+                                                        if (isLockedByPendingOp) return;
+                                                        setReturnItems((current) => ({
+                                                            ...current,
+                                                            [line.id]: availableQuantity
+                                                        }));
+                                                    }}
                                                 >
                                                     {t('pos.returnsDrawer.allQuantity')}
                                                 </button>
@@ -464,6 +583,20 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
                 </div>
             )}
         </POSActivityModal>
+        <ManagerApprovalModal
+            isOpen={approvalModal.isOpen}
+            onClose={() => setApprovalModal({ isOpen: false, description: '', error: '' })}
+            onApprove={(creds) => {
+                void handleSubmitReturn({
+                    managerUsername: creds.managerUsername,
+                    managerPassword: creds.managerPassword
+                });
+            }}
+            title={t('pos.returnsDrawer.title', 'اعتماد المرتجع')}
+            description={approvalModal.description}
+            loading={loading}
+            error={approvalModal.error}
+        />
         {confirmationDialog}
         </>
     );

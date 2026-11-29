@@ -71,12 +71,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const [permissions, setPermissions] = useState<string[]>(initialAuth.permissions);
     const [isLoading, setIsLoading] = useState(false);
     const refreshInFlightRef = React.useRef<Promise<string | null> | null>(null);
+    const authGenerationRef = React.useRef<number>(0);
+    const currentUserIdRef = React.useRef<number | null>(initialAuth.user?.id ?? null);
+    const apiUrlRef = React.useRef<string>(apiUrl);
+    apiUrlRef.current = apiUrl;
     const [sessionMessage, setSessionMessage] = useState<string | null>(() => {
         return sessionStorage.getItem(SESSION_MESSAGE_KEY);
     });
 
+    useEffect(() => {
+        authGenerationRef.current += 1;
+    }, [apiUrl]);
+
     const persistAuth = (payload: { user: AuthUser; accessToken: string; refreshToken: string; permissions: string[] }) => {
         writeAuthSession(sessionStorage, payload);
+        currentUserIdRef.current = payload.user?.id ?? null;
         setUser(payload.user);
         setAccessToken(payload.accessToken);
         setRefreshToken(payload.refreshToken);
@@ -100,6 +109,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, []);
 
     const logout = useCallback((message?: string) => {
+        authGenerationRef.current += 1;
+        currentUserIdRef.current = null;
         if (accessToken) {
             void apiFetch(apiUrl, '/auth/logout', {
                 method: 'POST',
@@ -134,6 +145,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 method: 'POST',
                 body: JSON.stringify({ username, password })
             });
+            authGenerationRef.current += 1;
             persistAuth({
                 user: data.user,
                 accessToken: data.accessToken,
@@ -219,15 +231,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (refreshInFlightRef.current) {
             return refreshInFlightRef.current;
         }
-        if (!refreshToken) {
-            logout(i18n.t('errors.api.sessionExpired', 'انتهت الجلسة، الرجاء تسجيل الدخول مجدداً.'));
-            return null;
-        }
+        const capturedGeneration = authGenerationRef.current;
+        const capturedUserId = currentUserIdRef.current;
+        const refreshBaseUrl = originalBaseUrl || apiUrlRef.current;
 
-        const refreshBaseUrl = originalBaseUrl || apiUrl;
+        const executeRefreshUnderLock = async (): Promise<string | null> => {
+            const latestStored = readAuthSession<AuthUser>(sessionStorage, localStorage);
+            const activeRefreshToken = latestStored.refreshToken || refreshToken;
+            if (!activeRefreshToken) {
+                if (authGenerationRef.current === capturedGeneration) {
+                    logout(i18n.t('errors.api.sessionExpired', 'انتهت الجلسة، الرجاء تسجيل الدخول مجدداً.'));
+                }
+                return null;
+            }
+            if (
+                authGenerationRef.current !== capturedGeneration
+                || (latestStored.user?.id ?? null) !== capturedUserId
+                || apiUrlRef.current !== refreshBaseUrl
+            ) {
+                return null;
+            }
 
-        const runRefresh = (async (): Promise<string | null> => {
-            // Perform health check on target base URL first to verify host is online
             try {
                 const healthUrl = buildApiUrl(refreshBaseUrl, '/health');
                 const res = await fetch(healthUrl, { method: 'GET', signal: AbortSignal.timeout(5000) });
@@ -247,9 +271,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     permissions: string[];
                 }>(refreshBaseUrl, '/auth/refresh', {
                     method: 'POST',
-                    body: JSON.stringify({ refreshToken }),
+                    body: JSON.stringify({ refreshToken: activeRefreshToken }),
                     skipAuthRefresh: true
                 });
+
+                // Ignore stale refresh response if user logged out, switched user, or changed server.
+                if (
+                    authGenerationRef.current !== capturedGeneration
+                    || Number(data.user?.id) !== Number(capturedUserId)
+                    || apiUrlRef.current !== refreshBaseUrl
+                ) {
+                    return null;
+                }
+
                 persistAuth({
                     user: data.user,
                     accessToken: data.accessToken,
@@ -262,11 +296,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 if (error instanceof NetworkError) {
                     throw error;
                 }
-                logout(i18n.t('errors.api.sessionExpired', 'انتهت الجلسة، الرجاء تسجيل الدخول مجدداً.'));
+                if (authGenerationRef.current === capturedGeneration && apiUrlRef.current === refreshBaseUrl) {
+                    logout(i18n.t('errors.api.sessionExpired', 'انتهت الجلسة، الرجاء تسجيل الدخول مجدداً.'));
+                }
                 return null;
             } finally {
                 setIsLoading(false);
             }
+        };
+
+        const runRefresh = (async (): Promise<string | null> => {
+            const navLocks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+            if (navLocks?.request) {
+                return navLocks.request('dms-auth-token-refresh', async () => executeRefreshUnderLock());
+            }
+            return executeRefreshUnderLock();
         })();
 
         const tracked = runRefresh.finally(() => {
@@ -276,7 +320,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
         refreshInFlightRef.current = tracked;
         return tracked;
-    }, [apiUrl, clearSessionMessage, logout, refreshToken]);
+    }, [clearSessionMessage, logout, refreshToken]);
 
     const updateUserSettings = async (settings: Partial<AuthUser['settings']>) => {
         if (!accessToken || !user) return null;

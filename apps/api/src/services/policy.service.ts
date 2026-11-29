@@ -10,6 +10,19 @@ import { AccessScopeService } from './accessScopeService';
 import { AppError } from '../errors/errorContract';
 import { redactAuditDetails } from './audit';
 
+export interface ManagerApprovalToken {
+    managerId: number;
+    action: string;
+    entityType: string;
+    entityId?: string;
+    targetBranchId: number | null;
+    amount: number | null;
+    tokenVersion: number;
+    requiredPermission?: PermissionCode;
+    reason?: string;
+    requestedBy?: number;
+}
+
 export class PolicyService {
     private db: DatabaseType;
     private settingsService: SettingsService;
@@ -31,6 +44,85 @@ export class PolicyService {
 
     // --- Approvals & Audits ---
 
+    private resolveTargetBranchId(entityType?: string, entityId?: string, explicitBranchId?: number | null): number | null {
+        if (entityType === 'ORDER' && entityId) {
+            const row = this.db.prepare(`
+                SELECT COALESCE(o.branch_id, s.branch_id) AS branch_id
+                FROM orders o
+                LEFT JOIN pos_sessions s ON s.id = o.session_id
+                WHERE o.id = ?
+            `).get(entityId) as { branch_id: number | null } | undefined;
+            if (row && row.branch_id !== null && row.branch_id !== undefined) {
+                return Number(row.branch_id);
+            }
+        }
+        if (entityType === 'POS_SESSION' && entityId) {
+            const row = this.db.prepare(`SELECT branch_id FROM pos_sessions WHERE id = ?`).get(entityId) as { branch_id: number | null } | undefined;
+            if (row && row.branch_id !== null && row.branch_id !== undefined) {
+                return Number(row.branch_id);
+            }
+        }
+        return explicitBranchId !== undefined ? explicitBranchId : null;
+    }
+
+    private assertManagerAuthorizedSync(input: {
+        managerId: number;
+        requestedBy?: number;
+        targetBranchId: number | null;
+        requiredPermission?: PermissionCode;
+        expectedTokenVersion?: number;
+    }) {
+        const freshManager = this.db.prepare(`
+            SELECT id, username, role_id, branch_id, is_active, COALESCE(token_version, 0) AS token_version
+            FROM users
+            WHERE id = ?
+        `).get(input.managerId) as {
+            id: number;
+            username: string;
+            role_id: string;
+            branch_id: number | null;
+            is_active: number | null;
+            token_version: number;
+        } | undefined;
+
+        if (!freshManager || (freshManager.is_active !== undefined && freshManager.is_active !== null && Number(freshManager.is_active) === 0)) {
+            throw new Error('بيانات المدير غير صحيحة.');
+        }
+
+        if (input.expectedTokenVersion !== undefined && Number(freshManager.token_version) !== Number(input.expectedTokenVersion)) {
+            throw new AppError('SESSION_STATE_CHANGED', 409, { reason: 'manager_account_state_changed' });
+        }
+
+        const settings = this.getSettings();
+        if (settings.preventSelfApproval !== false && input.requestedBy && Number(freshManager.id) === Number(input.requestedBy)) {
+            throw new Error('لا يمكن للمستخدم الموافقة على عمليته الخاصة.');
+        }
+
+        const permissionService = new PermissionService(this.db);
+        const approvalPermissions: PermissionCode[] = [PERMISSIONS.MANAGER_APPROVAL];
+        if (input.requiredPermission) approvalPermissions.push(input.requiredPermission);
+        if (!permissionService.hasAnyPermission(freshManager.id, freshManager.role_id, approvalPermissions)) {
+            throw new Error('هذا المستخدم لا يملك صلاحية الموافقة على هذه العملية.');
+        }
+
+        if (freshManager.role_id !== 'admin' && input.targetBranchId !== null && input.targetBranchId !== undefined) {
+            if (freshManager.branch_id !== null && freshManager.branch_id !== undefined) {
+                if (Number(freshManager.branch_id) !== Number(input.targetBranchId)) {
+                    throw new AppError('BRANCH_ACCESS_DENIED', 403, {
+                        reason: 'manager_branch_mismatch',
+                        managerBranchId: freshManager.branch_id,
+                        targetBranchId: input.targetBranchId
+                    });
+                }
+            } else {
+                // Single-branch NULL fallback allowed ONLY when strictly one branch exists (delegates to AccessScopeService).
+                this.accessScope.resolveRequiredBranch(freshManager.id, input.targetBranchId);
+            }
+        }
+
+        return freshManager;
+    }
+
     async requireManagerApproval(
         managerUsername?: string,
         managerPassword?: string,
@@ -39,55 +131,124 @@ export class PolicyService {
         entityId?: string,
         requestedBy?: number,
         reason?: string,
-        requiredPermission?: PermissionCode
+        requiredPermission?: PermissionCode,
+        options?: { targetBranchId?: number | null; amount?: number | null }
     ) {
         if (!managerUsername || !managerPassword) {
             throw new Error('Manager approval is required for this action.');
         }
 
-        const manager = this.db.prepare('SELECT * FROM users WHERE username = ?').get(managerUsername) as any;
-        if (!manager) {
+        const candidate = this.db.prepare('SELECT id, password_hash FROM users WHERE username = ?').get(managerUsername) as { id: number; password_hash: string } | undefined;
+        if (!candidate) {
             throw new Error('بيانات المدير غير صحيحة.');
         }
 
-        const isValid = await bcrypt.compare(managerPassword, manager.password_hash);
+        const isValid = await bcrypt.compare(managerPassword, candidate.password_hash);
         if (!isValid) {
             throw new Error('بيانات المدير غير صحيحة.');
         }
 
-        if (manager.is_active !== undefined && manager.is_active !== null && Number(manager.is_active) === 0) {
-            throw new Error('بيانات المدير غير صحيحة.');
+        const resolvedTargetBranchId = this.resolveTargetBranchId(entityType, entityId, options?.targetBranchId ?? null);
+        // Re-read fresh manager state and permissions strictly AFTER await bcrypt.compare().
+        const freshManager = this.assertManagerAuthorizedSync({
+            managerId: candidate.id,
+            requestedBy,
+            targetBranchId: resolvedTargetBranchId,
+            requiredPermission
+        });
+
+        const token: ManagerApprovalToken = {
+            managerId: freshManager.id,
+            action: action || 'UNKNOWN',
+            entityType: entityType || 'UNKNOWN',
+            entityId,
+            targetBranchId: resolvedTargetBranchId,
+            amount: options?.amount !== undefined && options?.amount !== null ? Number(options.amount) : null,
+            tokenVersion: Number(freshManager.token_version || 0),
+            requiredPermission,
+            reason,
+            requestedBy
+        };
+
+        this.writeAuditLog({
+            userId: freshManager.id,
+            action: `MANAGER_APPROVAL_ATTEMPT:${token.action}`,
+            entityType: token.entityType,
+            entityId,
+            reason,
+            newValue: {
+                targetBranchId: resolvedTargetBranchId,
+                amount: token.amount,
+                requestedBy: requestedBy ?? null
+            },
+            approvedBy: freshManager.id
+        });
+
+        return { approvalId: null as number | bigint | null, managerId: freshManager.id, token };
+    }
+
+    assertApprovalStillValid(
+        token: ManagerApprovalToken,
+        expected: {
+            action: string;
+            entityType: string;
+            entityId?: string;
+            targetBranchId?: number | null;
+            amount?: number | null;
+            requestedBy?: number;
+        }
+    ): { approvalId: number | bigint; managerId: number } {
+        if (token.action !== expected.action || token.entityType !== expected.entityType) {
+            throw new AppError('SESSION_STATE_CHANGED', 409, { reason: 'approval_action_mismatch' });
+        }
+        if ((expected.entityId ?? undefined) !== (token.entityId ?? undefined)) {
+            throw new AppError('SESSION_STATE_CHANGED', 409, { reason: 'approval_resource_mismatch' });
+        }
+        const resolvedBranch = this.resolveTargetBranchId(expected.entityType, expected.entityId, expected.targetBranchId ?? null);
+        if (token.targetBranchId !== null && resolvedBranch !== null && Number(token.targetBranchId) !== Number(resolvedBranch)) {
+            throw new AppError('BRANCH_ACCESS_DENIED', 403, { reason: 'approval_branch_changed' });
+        }
+        if (token.amount !== null && expected.amount !== undefined && expected.amount !== null) {
+            if (Math.abs(Number(token.amount) - Number(expected.amount)) > 0.001) {
+                throw new AppError('SESSION_STATE_CHANGED', 409, { reason: 'approval_amount_changed' });
+            }
         }
 
-        const settings = this.getSettings();
-        if (settings.preventSelfApproval !== false && requestedBy && manager.id === requestedBy) {
-            throw new Error('لا يمكن للمستخدم الموافقة على عمليته الخاصة.');
-        }
-
-        const permissionService = new PermissionService(this.db);
-        const approvalPermissions: PermissionCode[] = [PERMISSIONS.MANAGER_APPROVAL];
-        if (requiredPermission) approvalPermissions.push(requiredPermission);
-        if (!permissionService.hasAnyPermission(manager.id, manager.role_id, approvalPermissions)) {
-            throw new Error('هذا المستخدم لا يملك صلاحية الموافقة على هذه العملية.');
-        }
+        const freshManager = this.assertManagerAuthorizedSync({
+            managerId: token.managerId,
+            requestedBy: expected.requestedBy ?? token.requestedBy,
+            targetBranchId: resolvedBranch ?? token.targetBranchId,
+            requiredPermission: token.requiredPermission,
+            expectedTokenVersion: token.tokenVersion
+        });
 
         const insert = this.db.prepare(`
             INSERT INTO manager_approvals (action, entity_type, entity_id, requested_by, approved_by, reason)
             VALUES (?, ?, ?, ?, ?, ?)
         `);
-
-        const result = insert.run(action, entityType, entityId, requestedBy, manager.id, reason || null);
+        const result = insert.run(
+            expected.action,
+            expected.entityType,
+            expected.entityId ?? null,
+            expected.requestedBy ?? token.requestedBy ?? null,
+            freshManager.id,
+            token.reason || null
+        );
 
         this.writeAuditLog({
-            userId: manager.id,
-            action: `MANAGER_APPROVAL:${action || 'UNKNOWN'}`,
-            entityType: entityType || 'UNKNOWN',
-            entityId: entityId,
-            reason: reason,
-            approvedBy: manager.id
+            userId: freshManager.id,
+            action: `MANAGER_APPROVAL_EXECUTED:${expected.action}`,
+            entityType: expected.entityType,
+            entityId: expected.entityId,
+            reason: token.reason,
+            newValue: {
+                targetBranchId: resolvedBranch ?? token.targetBranchId,
+                amount: expected.amount ?? token.amount
+            },
+            approvedBy: freshManager.id
         });
 
-        return { approvalId: result.lastInsertRowid, managerId: manager.id };
+        return { approvalId: result.lastInsertRowid, managerId: freshManager.id };
     }
 
     writeAuditLog(input: { userId: number; action: string; entityType: string; entityId?: string; oldValue?: any; newValue?: any; reason?: string; approvedBy?: number; ipAddress?: string; userAgent?: string }) {
@@ -217,6 +378,7 @@ export class PolicyService {
     }) {
         const policy = this.evaluateCloseSessionPolicy(input);
         let closeApprovedBy: number | undefined;
+        let approvalToken: ManagerApprovalToken | undefined;
 
         if (policy.requiresReason && !String(input.reason || '').trim()) {
             throw new Error('يجب إدخال سبب لفرق الصندوق.');
@@ -225,6 +387,8 @@ export class PolicyService {
         if (policy.adminApprover) {
             closeApprovedBy = input.userId;
         }
+
+        const sessionBranchId = this.resolveTargetBranchId('POS_SESSION', input.sessionId, null);
 
         if (policy.requiresCashDifferenceApproval) {
             if (!input.managerUsername) {
@@ -238,9 +402,11 @@ export class PolicyService {
                 input.sessionId,
                 input.userId,
                 input.reason,
-                PERMISSIONS.POS_SESSION_CLOSE_APPROVE
+                PERMISSIONS.POS_SESSION_CLOSE_APPROVE,
+                { targetBranchId: sessionBranchId, amount: policy.cashDifference }
             );
             closeApprovedBy = approval.managerId;
+            approvalToken = approval.token;
         }
 
         if (policy.requiresPendingDeliveryApproval) {
@@ -259,9 +425,11 @@ export class PolicyService {
                     input.sessionId,
                     input.userId,
                     input.reason,
-                    PERMISSIONS.POS_SESSION_CLOSE_APPROVE
+                    PERMISSIONS.POS_SESSION_CLOSE_APPROVE,
+                    { targetBranchId: sessionBranchId, amount: policy.cashDifference }
                 );
                 closeApprovedBy = approval.managerId;
+                approvalToken = approval.token;
             }
         }
 
@@ -269,6 +437,7 @@ export class PolicyService {
             expectedCash: policy.expectedCash,
             cashDifference: policy.cashDifference,
             closeApprovedBy,
+            approvalToken,
             requiresApproval: policy.requiresCashDifferenceApproval || policy.requiresPendingDeliveryApproval,
             requiresCashDifferenceApproval: policy.requiresCashDifferenceApproval,
             requiresPendingDeliveryApproval: policy.requiresPendingDeliveryApproval,
@@ -413,18 +582,35 @@ export class PolicyService {
         const policy = this.evaluateReturnPolicy(input);
 
         let approvedBy: number | undefined;
+        let approvalToken: ManagerApprovalToken | undefined;
         if (policy.requiresManagerApproval) {
             if (!input.managerUsername) throw new Error(`إرجاع مبلغ ${input.returnTotal} يتطلب موافقة مدير.`);
-            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'RETURN_ORDER', 'ORDER', input.originalOrderId, input.userId, input.reason, PERMISSIONS.POS_RETURN_APPROVE);
+            const approval = await this.requireManagerApproval(
+                input.managerUsername,
+                input.managerPassword,
+                'RETURN_ORDER',
+                'ORDER',
+                input.originalOrderId,
+                input.userId,
+                input.reason,
+                PERMISSIONS.POS_RETURN_APPROVE,
+                { targetBranchId: policy.orderBranchId, amount: input.returnTotal }
+            );
             approvedBy = approval.managerId;
+            approvalToken = approval.token;
         }
 
-        return { approvedBy, requiresManagerApproval: policy.requiresManagerApproval };
+        return { approvedBy, approvalToken, requiresManagerApproval: policy.requiresManagerApproval };
     }
 
-    async validateVoid(input: { orderId: string; isPaid: boolean; isPrinted: boolean; reason?: string; managerUsername?: string; managerPassword?: string; userId: number }) {
+    async validateVoid(input: { orderId: string; isPaid: boolean; isPrinted: boolean; reason?: string; managerUsername?: string; managerPassword?: string; userId: number; targetBranchId?: number | null; amount?: number | null }) {
         const settings = this.getSettings();
-        const order = this.db.prepare("SELECT status FROM orders WHERE id = ?").get(input.orderId) as any;
+        const order = this.db.prepare(`
+            SELECT o.status, COALESCE(o.branch_id, s.branch_id) AS branch_id, o.total_amount
+            FROM orders o
+            LEFT JOIN pos_sessions s ON s.id = o.session_id
+            WHERE o.id = ?
+        `).get(input.orderId) as any;
         if (!order) throw new Error('الطلب غير موجود.');
         if (order.status === 'VOID') throw new Error('الطلب ملغى مسبقاً.');
 
@@ -433,18 +619,30 @@ export class PolicyService {
         }
 
         let approvedBy: number | undefined;
+        let approvalToken: ManagerApprovalToken | undefined;
         if ((input.isPaid && settings.managerRequiredVoidAfterPayment) || input.isPrinted) {
             if (!input.managerUsername) throw new Error('إلغاء هذا الطلب يتطلب موافقة مدير.');
-            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'VOID_ORDER', 'ORDER', input.orderId, input.userId, input.reason, PERMISSIONS.POS_ORDER_VOID_APPROVE);
+            const approval = await this.requireManagerApproval(
+                input.managerUsername,
+                input.managerPassword,
+                'VOID_ORDER',
+                'ORDER',
+                input.orderId,
+                input.userId,
+                input.reason,
+                PERMISSIONS.POS_ORDER_VOID_APPROVE,
+                { targetBranchId: input.targetBranchId ?? order.branch_id ?? null, amount: input.amount ?? Number(order.total_amount || 0) }
+            );
             approvedBy = approval.managerId;
+            approvalToken = approval.token;
         }
 
-        return { approvedBy };
+        return { approvedBy, approvalToken };
     }
 
     // --- Discount Policy ---
 
-    async validateDiscount(input: { discountPercent: number; discountAmount: number; totalAmount: number; managerUsername?: string; managerPassword?: string; userId: number; reason?: string }) {
+    async validateDiscount(input: { discountPercent: number; discountAmount: number; totalAmount: number; managerUsername?: string; managerPassword?: string; userId: number; reason?: string; targetBranchId?: number | null; orderId?: string }) {
         const settings = this.getSettings();
 
         if (input.discountAmount < 0 || input.discountPercent < 0) {
@@ -455,6 +653,7 @@ export class PolicyService {
         }
 
         let approvedBy: number | undefined;
+        let approvalToken: ManagerApprovalToken | undefined;
         let requiresManager = false;
 
         if (settings.maxCashierDiscountPercent > 0 && input.discountPercent > settings.maxCashierDiscountPercent) requiresManager = true;
@@ -462,11 +661,22 @@ export class PolicyService {
 
         if (requiresManager) {
             if (!input.managerUsername) throw new Error('قيمة الخصم تتجاوز صلاحياتك وتتطلب موافقة مدير.');
-            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'APPLY_DISCOUNT', 'ORDER', undefined, input.userId, input.reason, PERMISSIONS.POS_DISCOUNT_APPROVE);
+            const approval = await this.requireManagerApproval(
+                input.managerUsername,
+                input.managerPassword,
+                'APPLY_DISCOUNT',
+                'ORDER',
+                input.orderId,
+                input.userId,
+                input.reason,
+                PERMISSIONS.POS_DISCOUNT_APPROVE,
+                { targetBranchId: input.targetBranchId ?? null, amount: input.discountAmount }
+            );
             approvedBy = approval.managerId;
+            approvalToken = approval.token;
         }
 
-        return { approvedBy };
+        return { approvedBy, approvalToken };
     }
 
     // --- Reprint Policy ---
@@ -475,13 +685,24 @@ export class PolicyService {
         const settings = this.getSettings();
 
         let approvedBy: number | undefined;
+        let approvalToken: ManagerApprovalToken | undefined;
         if (input.reprintCount > 0 && settings.managerRequiredReprint) {
             if (!input.managerUsername) throw new Error('إعادة طباعة هذا الإيصال تتطلب موافقة مدير.');
-            const approval = await this.requireManagerApproval(input.managerUsername, input.managerPassword, 'REPRINT_RECEIPT', 'ORDER', input.orderId, input.userId, input.reason, PERMISSIONS.POS_REPRINT_APPROVE);
+            const approval = await this.requireManagerApproval(
+                input.managerUsername,
+                input.managerPassword,
+                'REPRINT_RECEIPT',
+                'ORDER',
+                input.orderId,
+                input.userId,
+                input.reason,
+                PERMISSIONS.POS_REPRINT_APPROVE
+            );
             approvedBy = approval.managerId;
+            approvalToken = approval.token;
         }
 
-        return { approvedBy };
+        return { approvedBy, approvalToken };
     }
 
     // --- Inventory & Accounting ---

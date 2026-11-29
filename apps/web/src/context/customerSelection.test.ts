@@ -68,4 +68,21 @@ describe('POS customer selection & leakage protection', () => {
         expect(afterCustomerCleared.phone).toBe('0944555666');
         expect(afterCustomerCleared.personName).toBe('سامر المندوب');
     });
+
+    it('keeps customer name and phone separate from delivery courier name and phone during order construction', () => {
+        const selected = contactsFromCustomer(customerA);
+        const orderContactPayload = {
+            customerName: selected.customerName,
+            customerPhone: selected.customerPhone,
+            deliveryPhone: selected.customerPhone,
+            deliveryPersonName: 'مندوب التوصيل',
+            deliveryCourierPhone: '0955112233'
+        };
+
+        expect(orderContactPayload.customerName).toBe('خالد المنصور');
+        expect(orderContactPayload.customerName).not.toBe(orderContactPayload.deliveryPersonName);
+        expect(orderContactPayload.customerPhone).toBe('0991234567');
+        expect(orderContactPayload.deliveryPhone).toBe('0991234567');
+        expect(orderContactPayload.deliveryCourierPhone).toBe('0955112233');
+    });
 });

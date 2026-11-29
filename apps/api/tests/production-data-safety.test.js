@@ -190,9 +190,12 @@ test('failed restore rolls back cleanly without RESTORE_ROLLBACK_FAILED and fail
             ON CONFLICT(key) DO UPDATE SET value = excluded.value
         `).run();
 
-        // 1. Force staged replace failure -> rollback succeeds and restores 'after_backup' row cleanly.
-        fs.renameSync = () => {
-            throw new Error('Injected staged replace failure');
+        // 1. Force staged replace onto dbPath failure -> rollback succeeds and restores 'after_backup' row cleanly.
+        fs.renameSync = (src, dest) => {
+            if (path.resolve(dest) === path.resolve(dbPath)) {
+                throw new Error('Injected staged replace failure');
+            }
+            return origRename(src, dest);
         };
         await assert.rejects(() => svc.restoreBackup(backupFile), /Injected staged replace failure/);
         fs.renameSync = origRename;
@@ -208,13 +211,16 @@ test('failed restore rolls back cleanly without RESTORE_ROLLBACK_FAILED and fail
             reopened.close();
         }
 
-        // 2. Now force both restore AND rollback copy failure -> safety backup must remain on disk!
+        // 2. Now force both restore swap AND rollback copy failure -> safety backup must remain on disk!
         resetLifecycleState();
         const db2 = new Database(dbPath);
         db2.pragma('journal_mode = WAL');
         const svc2 = new BackupService(db2);
-        fs.renameSync = () => {
-            throw new Error('Injected second restore failure');
+        fs.renameSync = (src, dest) => {
+            if (path.resolve(dest) === path.resolve(dbPath)) {
+                throw new Error('Injected second restore failure');
+            }
+            return origRename(src, dest);
         };
         fs.copyFileSync = (src, dest) => {
             if (path.resolve(dest) === path.resolve(dbPath)) {
@@ -362,6 +368,172 @@ test('upgrade from migration 0074 to 0075 preserves existing orders and idempote
         const legacyIdemp = db.prepare("SELECT payload_hash_version FROM operation_idempotency WHERE idempotency_key = 'legacy-k1'").get();
         assert.equal(legacyIdemp.payload_hash_version, 1);
         assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'z_report_requests'").get());
+        const payCols = db.prepare('PRAGMA table_info(payments)').all().map(c => c.name);
+        const jeCols = db.prepare('PRAGMA table_info(journal_entries)').all().map(c => c.name);
+        const zCols = db.prepare('PRAGMA table_info(z_report_requests)').all().map(c => c.name);
+        assert.ok(payCols.includes('return_id'));
+        assert.ok(jeCols.includes('cancelled_at'));
+        assert.ok(zCols.includes('snapshot_json'));
+        assert.ok(zCols.includes('next_attempt_at'));
+    } finally {
+        try { db.close(); } catch {}
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test('crash-safe restore recovers from RestoreManifest after swap interruption, rotates databaseEpoch, and blocks empty DB creation on unrecoverable loss', async () => {
+    const {
+        writeRestoreManifest,
+        recoverInterruptedRestore,
+        getRestoreManifestPath
+    } = require('../src/db/restoreRecovery');
+    const { getOrCreateDatabaseEpoch } = require('../src/db/databaseEpoch');
+    const { isRecoveryRequired } = require('../src/runtime/runtimeLifecycle');
+
+    const { tmpDir, dbPath, db } = createTempDiskDb('dms-crash-rec-');
+    const prevDbPath = process.env.DMS_DB_PATH;
+    const backupDir = path.join(tmpDir, 'backups');
+    process.env.DMS_DB_PATH = dbPath;
+    db.prepare(`
+        INSERT INTO settings (key, value) VALUES ('backup', ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run(JSON.stringify({ backupPath: backupDir }));
+    resetLifecycleState();
+
+    try {
+        const epochBefore = getOrCreateDatabaseEpoch(dbPath);
+        const svc = new BackupService(db);
+        const backupFile = await svc.createBackup();
+        await svc.restoreBackup(backupFile);
+        const epochAfter = getOrCreateDatabaseEpoch(dbPath);
+        assert.notEqual(epochAfter, epochBefore, 'databaseEpoch must rotate on successful restore');
+
+        // Simulate interrupted swap in SWAPPING stage after original was moved away and before staged was moved onto dbPath
+        resetLifecycleState();
+        const swapDbPath = path.join(tmpDir, 'swap-target.sqlite');
+        const swapDb = new Database(swapDbPath);
+        migrateDatabase(swapDb, { dbPath: swapDbPath });
+        swapDb.prepare("INSERT INTO settings (key, value) VALUES ('rec_marker', 'recovered-staged')").run();
+        swapDb.close();
+
+        const stagedPath = `${swapDbPath}.restore-test.tmp`;
+        const displacedPath = path.join(tmpDir, '.displaced-test.sqlite');
+        const safetyPath = path.join(tmpDir, '.safety-test.sqlite');
+        fs.copyFileSync(swapDbPath, stagedPath);
+        fs.renameSync(swapDbPath, displacedPath);
+        assert.equal(fs.existsSync(swapDbPath), false);
+
+        const nextEpoch = randomUUID();
+        writeRestoreManifest({
+            restoreId: 'r-test-1',
+            dbPath: swapDbPath,
+            safetyBackupPath: safetyPath,
+            stagedRestorePath: stagedPath,
+            displacedOriginalPath: displacedPath,
+            previousEpoch: 'prev-ep',
+            nextEpoch,
+            stage: 'SWAPPING',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+        });
+
+        const rec = recoverInterruptedRestore(swapDbPath);
+        assert.equal(rec.recovered, true);
+        assert.equal(fs.existsSync(swapDbPath), true);
+        assert.equal(fs.existsSync(getRestoreManifestPath(swapDbPath)), false);
+        assert.equal(getOrCreateDatabaseEpoch(swapDbPath), nextEpoch);
+
+        const reopened = new Database(swapDbPath, { readonly: true });
+        try {
+            assert.equal(reopened.prepare("SELECT value FROM settings WHERE key = 'rec_marker'").get().value, 'recovered-staged');
+        } finally {
+            reopened.close();
+        }
+
+        // Unrecoverable manifest (no valid DB, staged, displaced, or safety file) must fail closed without creating an empty DB
+        const deadDbPath = path.join(tmpDir, 'dead.sqlite');
+        writeRestoreManifest({
+            restoreId: 'r-dead-1',
+            dbPath: deadDbPath,
+            safetyBackupPath: path.join(tmpDir, 'missing-safety.sqlite'),
+            stagedRestorePath: path.join(tmpDir, 'missing-staged.sqlite'),
+            displacedOriginalPath: path.join(tmpDir, 'missing-displaced.sqlite'),
+            stage: 'SWAPPING',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+        });
+        assert.throws(
+            () => recoverInterruptedRestore(deadDbPath),
+            (err) => err && err.code === 'RESTORE_RECOVERY_REQUIRED'
+        );
+        assert.equal(isRecoveryRequired(), true);
+        assert.equal(fs.existsSync(deadDbPath), false, 'Must NEVER create a blank DB on failed recovery');
+    } finally {
+        if (prevDbPath === undefined) delete process.env.DMS_DB_PATH;
+        else process.env.DMS_DB_PATH = prevDbPath;
+        resetLifecycleState();
+        try { db.close(); } catch {}
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test('pending Z-report retries respect backoff and never create duplicate print jobs', () => {
+    const { POSService } = require('../src/services/pos.service');
+    const { tmpDir, db } = createTempDiskDb('dms-zrep-retry-');
+    try {
+        const admin = db.prepare("SELECT id FROM users WHERE username = 'admin'").get();
+        const pos = new POSService(db);
+        const session = pos.openSession({ userId: admin.id, branchId: 1, openingCash: 50, stationId: 'ZRET-ST' });
+
+        // Simulate failed pending Z-report request (e.g. printer not configured at close time)
+        db.prepare(`
+            INSERT INTO z_report_requests (id, session_id, branch_id, station_id, status, attempts, snapshot_json)
+            VALUES (?, ?, 1, 'ZRET-ST', 'FAILED', 1, ?)
+        `).run(randomUUID(), session.id, JSON.stringify({
+            sessionId: session.id,
+            openingCash: 50,
+            expectedCash: 50,
+            actualCash: 50,
+            cashDifference: 0,
+            salesTotal: 0
+        }));
+
+        // First recovery run hits missing printer -> updates attempts & sets future next_attempt_at
+        const firstRun = pos.processPendingZReportRequests();
+        assert.equal(firstRun.attempted, 1);
+        assert.equal(firstRun.failed, 1);
+        const afterFail = db.prepare('SELECT attempts, next_attempt_at FROM z_report_requests WHERE session_id = ?').get(session.id);
+        assert.ok(afterFail.attempts >= 2);
+        assert.ok(afterFail.next_attempt_at);
+
+        // Immediate retry is skipped due to next_attempt_at backoff
+        const backedOff = pos.processPendingZReportRequests();
+        assert.equal(backedOff.attempted, 0);
+
+        // Once due and printer configured, recovers cleanly once
+        const printing = new PrintingService(db);
+        const printer = printing.createPrinter({
+            name: 'Z Retry Printer',
+            branch_id: 1,
+            type: 'WINDOWS',
+            target: 'CASHIER',
+            windows_printer_name: 'Z-PRINTER',
+            device_id: 'ZRET-ST',
+            paper_width: 80,
+            is_active: true
+        });
+        printing.createRoute({
+            scope_type: 'REPORT',
+            scope_value: 'Z_REPORT',
+            job_type: 'REPORT',
+            branch_id: 1,
+            printer_id: printer.id,
+            is_active: true
+        });
+        db.prepare("UPDATE z_report_requests SET next_attempt_at = datetime('now', '-1 minute') WHERE session_id = ?").run(session.id);
+        const recovered = pos.processPendingZReportRequests();
+        assert.equal(recovered.queued, 1);
+        assert.equal(db.prepare('SELECT COUNT(*) AS cnt FROM print_jobs WHERE dedup_key = ?').get(`Z_REPORT:${session.id}`).cnt, 1);
     } finally {
         try { db.close(); } catch {}
         fs.rmSync(tmpDir, { recursive: true, force: true });

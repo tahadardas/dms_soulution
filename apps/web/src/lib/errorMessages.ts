@@ -115,7 +115,17 @@ const CODE_KEYS: Record<string, string> = {
     RESTORE_ROLLBACK_FAILED: 'errors.api.codes.restoreRollbackFailed',
     CURRENCY_HISTORICAL_MISMATCH: 'errors.api.codes.currencyHistoricalMismatch',
     PRODUCT_INACTIVE: 'errors.api.codes.productInactive',
-    IDEMPOTENCY_OWNERSHIP_REVIEW_REQUIRED: 'errors.api.codes.idempotencyOwnershipReviewRequired'
+    IDEMPOTENCY_OWNERSHIP_REVIEW_REQUIRED: 'errors.api.codes.idempotencyOwnershipReviewRequired',
+    OPERATION_UNCERTAIN: 'errors.api.codes.operationUncertain',
+    IDEMPOTENCY_SCOPE_MISMATCH: 'errors.api.codes.idempotencyScopeMismatch',
+    ORDER_HAS_EXISTING_RETURNS: 'errors.api.codes.orderHasExistingReturns',
+    RETURN_PAYMENT_RECONCILIATION_REQUIRED: 'errors.api.codes.returnPaymentReconciliationRequired',
+    HISTORICAL_SNAPSHOT_UNAVAILABLE: 'errors.api.codes.historicalSnapshotUnavailable',
+    DATABASE_EPOCH_MISMATCH: 'errors.api.codes.databaseEpochMismatch',
+    RESTORE_RECOVERY_REQUIRED: 'errors.api.codes.restoreRecoveryRequired',
+    JOURNAL_CANCELLED: 'errors.api.codes.journalCancelled',
+    SECURE_RANDOM_UNAVAILABLE: 'errors.api.codes.secureRandomUnavailable',
+    DATABASE_UPGRADE_REQUIRED: 'errors.api.codes.databaseUpgradeRequired'
 };
 
 const FIELD_KEYS: Record<string, string> = {

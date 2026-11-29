@@ -1690,7 +1690,79 @@ export class InventoryService {
         });
     }
 
-    processReturn(productId: number, quantity: number, referenceId: string, branchId?: number, userId?: number, unitCost?: number) {
+    processReturn(
+        productId: number,
+        quantity: number,
+        referenceId: string,
+        branchId?: number,
+        userId?: number,
+        unitCost?: number,
+        options?: { originalOrderId?: string }
+    ) {
+        const orderId = options?.originalOrderId || (referenceId.startsWith('VOID-') ? referenceId.slice(5) : undefined);
+
+        if (orderId) {
+            const directSaleStats = this.db.prepare(`
+                SELECT
+                    COALESCE(SUM(ABS(COALESCE(base_quantity, quantity))), 0) AS sold_qty,
+                    AVG(unit_cost) AS historical_cost
+                FROM inventory_movements
+                WHERE reference_id = ?
+                  AND product_id = ?
+                  AND type IN ('SALE', 'OUT')
+            `).get(orderId, productId) as { sold_qty: number; historical_cost: number | null } | undefined;
+
+            const historicalSoldQty = Number(directSaleStats?.sold_qty || 0);
+            if (historicalSoldQty > 0) {
+                const returnedRows = this.db.prepare(`
+                    SELECT COALESCE(SUM(ABS(COALESCE(im.base_quantity, im.quantity))), 0) AS ret_qty
+                    FROM inventory_movements im
+                    WHERE im.product_id = ?
+                      AND im.type = 'RETURN'
+                      AND (
+                          im.reference_id = ?
+                          OR im.reference_id IN (SELECT id FROM returns WHERE original_order_id = ?)
+                      )
+                `).get(productId, `VOID-${orderId}`, orderId) as { ret_qty: number } | undefined;
+                const remainingRestorable = Math.max(0, historicalSoldQty - Number(returnedRows?.ret_qty || 0));
+                const restorableQty = Math.min(quantity, remainingRestorable);
+                if (restorableQty <= 0.000001) {
+                    return { totalCost: 0, unitCost: 0, movementId: null };
+                }
+                const historicalUnitCost = unitCost
+                    ?? (directSaleStats?.historical_cost !== null && directSaleStats?.historical_cost !== undefined
+                        ? Number(directSaleStats.historical_cost)
+                        : this.getStockLevel({ branchId: branchId ?? null, productId }).averageCost);
+                const result = this.returnStock({
+                    branchId: branchId ?? null,
+                    productId,
+                    quantity: restorableQty,
+                    unitCost: historicalUnitCost,
+                    referenceId,
+                    description: `Return ${referenceId}`,
+                    createdBy: userId ?? null
+                });
+                return {
+                    totalCost: restorableQty * historicalUnitCost,
+                    unitCost: historicalUnitCost,
+                    movementId: result.movementId
+                };
+            }
+
+            // No direct SALE movement on the original order: either a cooked/recipe meal or deferred deduction.
+            const hasRecipeConsumptionOnOrder = this.db.prepare(`
+                SELECT 1
+                FROM inventory_movements
+                WHERE reference_id = ?
+                  AND type = 'RECIPE_CONSUMPTION'
+                LIMIT 1
+            `).get(orderId);
+            if (hasRecipeConsumptionOnOrder || getRecipeComponents(this.db, productId).length > 0) {
+                return { totalCost: 0, unitCost: 0, movementId: null };
+            }
+            return { totalCost: 0, unitCost: 0, movementId: null };
+        }
+
         const recipeItems = getRecipeComponents(this.db, productId);
         if (recipeItems.length > 0) {
             return { totalCost: 0, unitCost: 0, movementId: null };

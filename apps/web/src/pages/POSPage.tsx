@@ -34,6 +34,17 @@ import { POSLayoutRenderer } from '../components/pos-layout/POSLayoutRenderer';
 import { usePOSLayout } from '../hooks/usePOSLayout';
 import { PrinterService } from '../services/printer.service';
 import { POSAddonManagementModal, ProductAddonPickerModal } from './pos-components/POSAddonModals';
+import {
+    pendingFinancialOperationService,
+    isUncertainSubmissionError,
+    type PendingFinancialOperation
+} from '../services/pendingFinancialOperationService';
+import {
+    ensureServerIdentityInfo,
+    getCachedDatabaseEpoch,
+    getCachedInstallationId,
+    resolveActiveApiBaseUrl
+} from '../services/outboxSyncService';
 
 import '../styles/POSPage.css';
 import '../styles/pos/index.css';
@@ -617,18 +628,32 @@ export const POSPage: React.FC = () => {
         overrideKeys: normalizeShortcut(posShortcuts.printKOT, 'f10')
     }, [cart.length, isSubmitting, lastOrder, posShortcuts.printKOT]);
 
-    const cashMovementOpRef = useRef<{ uuid: string; fingerprint: string; uncertain: boolean } | null>(null);
+    const [activeCashMovementOp, setActiveCashMovementOp] = useState<PendingFinancialOperation | null>(null);
+    const cashMovementLockRef = useRef<boolean>(false);
 
     const openCashMovement = useCallback((type: 'CASH_IN' | 'CASH_OUT') => {
-        cashMovementOpRef.current = {
-            uuid: crypto.randomUUID(),
-            fingerprint: '',
-            uncertain: false
-        };
         setCashMovementType(type);
         setCashMovementAmount('');
         setCashMovementReason('');
-    }, []);
+        setActiveCashMovementOp(null);
+        if (!session || !user) return;
+        const operationType = type === 'CASH_IN' ? 'POS_CASH_IN' : 'POS_CASH_OUT';
+        void pendingFinancialOperationService.findActiveForContext({
+            operationType,
+            userId: user.id,
+            branchId: session.branchId,
+            sessionId: session.id
+        }).then((existing) => {
+            if (!existing) return;
+            setActiveCashMovementOp(existing);
+            if (existing.payload?.amount !== undefined) {
+                setCashMovementAmount(String(existing.payload.amount));
+            }
+            if (existing.payload?.reason !== undefined) {
+                setCashMovementReason(String(existing.payload.reason));
+            }
+        });
+    }, [session, user]);
 
     const openReturns = useCallback(() => {
         setReturnRequest(null);
@@ -650,7 +675,7 @@ export const POSPage: React.FC = () => {
     }, []);
 
     const handleSaveCashMovement = async (managerCreds?: { managerUsername: string; managerPassword: string }) => {
-        if (!session || !cashMovementType || isSavingCashMovement) return;
+        if (cashMovementLockRef.current || !session || !user || !cashMovementType || isSavingCashMovement) return;
         const amount = Number(cashMovementAmount);
         if (!Number.isFinite(amount) || amount <= 0) {
             toast.error(t('errors.pos.invalidCashMovementAmount'));
@@ -662,49 +687,82 @@ export const POSPage: React.FC = () => {
             return;
         }
 
-        const fingerprint = `${session.id}|${cashMovementType}|${amount}|${trimmedReason}`;
-        let currentOp = cashMovementOpRef.current;
-        if (currentOp?.uncertain && currentOp.fingerprint && currentOp.fingerprint !== fingerprint) {
-            try {
-                const lookup = await api<{ found?: boolean }>(
-                    `/pos/operations/${encodeURIComponent(currentOp.uuid)}?operationType=POS_${cashMovementType}`
-                );
-                if (lookup?.found) {
-                    toast.success(cashMovementType === 'CASH_IN' ? t('toast.pos.cashInSaved') : t('toast.pos.cashOutSaved'));
-                    cashMovementOpRef.current = null;
-                    setCashMovementType(null);
-                    setCashMovementAmount('');
-                    setCashMovementReason('');
-                    loadStats();
-                    return;
-                }
-            } catch {
-                // Not committed or still checking -> reset UUID only after check did not confirm commit
-            }
-            currentOp = { uuid: crypto.randomUUID(), fingerprint, uncertain: false };
-            cashMovementOpRef.current = currentOp;
-        } else if (!currentOp) {
-            currentOp = { uuid: crypto.randomUUID(), fingerprint, uncertain: false };
-            cashMovementOpRef.current = currentOp;
-        } else {
-            currentOp.fingerprint = fingerprint;
-        }
-
+        const operationType = cashMovementType === 'CASH_IN' ? 'POS_CASH_IN' : 'POS_CASH_OUT';
+        cashMovementLockRef.current = true;
         setIsSavingCashMovement(true);
+        let operationId = activeCashMovementOp?.operationId;
         try {
-            await api(cashMovementType === 'CASH_IN' ? '/pos/cash-in' : '/pos/cash-out', {
+            const baseUrl = resolveActiveApiBaseUrl();
+            const identity = await ensureServerIdentityInfo(baseUrl);
+            const installationId = identity?.installationId || getCachedInstallationId(baseUrl) || 'local';
+            const databaseEpoch = identity?.databaseEpoch || getCachedDatabaseEpoch(baseUrl) || 'unknown';
+            const rawPayload = {
+                sessionId: session.id,
+                amount,
+                reason: trimmedReason,
+                method: 'CASH'
+            };
+
+            const { operation, blockedByUnresolved } = await pendingFinancialOperationService.prepareOperation({
+                operationType,
+                installationId,
+                databaseEpoch,
+                userId: user.id,
+                branchId: session.branchId,
+                stationId: session.stationId ?? undefined,
+                sessionId: session.id,
+                payload: rawPayload,
+                requiresApproval: Boolean(managerCreds?.managerUsername || managerCreds?.managerPassword),
+                existingOperationId: activeCashMovementOp?.operationId
+            });
+            operationId = operation.operationId;
+            setActiveCashMovementOp(operation);
+
+            if (blockedByUnresolved) {
+                toast.error(t('errors.api.codes.operationUncertain', 'لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.'));
+                return;
+            }
+
+            if (operation.status === 'UNCERTAIN') {
+                try {
+                    const lookup = await api<{ status?: string; errorCode?: string }>(
+                        `/operations/${operationType}/${encodeURIComponent(operation.operationId)}`
+                    );
+                    if (lookup?.status === 'COMMITTED') {
+                        await pendingFinancialOperationService.markCommitted(operation.operationId, lookup);
+                        setActiveCashMovementOp(null);
+                        toast.success(cashMovementType === 'CASH_IN' ? t('toast.pos.cashInSaved') : t('toast.pos.cashOutSaved'));
+                        setCashMovementType(null);
+                        setCashMovementAmount('');
+                        setCashMovementReason('');
+                        loadStats();
+                        return;
+                    }
+                    if (lookup?.status === 'REJECTED') {
+                        await pendingFinancialOperationService.markRejected(operation.operationId, lookup.errorCode);
+                        setActiveCashMovementOp(null);
+                        toast.error(lookup.errorCode || t('errors.pos.cashMovementFailed'));
+                        return;
+                    }
+                } catch {
+                    // Lookup error never disproves prior execution -> retry with exact same UUID & snapshot
+                }
+            }
+
+            const stablePayload = operation.status === 'UNCERTAIN' ? operation.payload : rawPayload;
+            await pendingFinancialOperationService.markSubmitting(operation.operationId);
+
+            const res = await api(cashMovementType === 'CASH_IN' ? '/pos/cash-in' : '/pos/cash-out', {
                 method: 'POST',
                 body: JSON.stringify({
-                    sessionId: session.id,
-                    amount,
-                    reason: trimmedReason,
-                    method: 'CASH',
-                    clientOperationUuid: currentOp.uuid,
+                    ...stablePayload,
+                    clientOperationUuid: operation.operationId,
                     managerUsername: managerCreds?.managerUsername,
                     managerPassword: managerCreds?.managerPassword
                 })
             });
-            cashMovementOpRef.current = null;
+            await pendingFinancialOperationService.markCommitted(operation.operationId, res);
+            setActiveCashMovementOp(null);
             toast.success(cashMovementType === 'CASH_IN' ? t('toast.pos.cashInSaved') : t('toast.pos.cashOutSaved'));
             setCashMovementType(null);
             setCashMovementAmount('');
@@ -712,12 +770,6 @@ export const POSPage: React.FC = () => {
             loadStats();
         } catch (err: any) {
             const msg = err?.message || '';
-            const isNetworkFailure = err?.name === 'NetworkError'
-                || err?.code === 'NETWORK_ERROR'
-                || err?.code === 'TIMEOUT';
-            if (isNetworkFailure && cashMovementOpRef.current) {
-                cashMovementOpRef.current.uncertain = true;
-            }
             const isManagerRequired = err?.code === 'MANAGER_APPROVAL_REQUIRED'
                 || err?.data?.code === 'MANAGER_APPROVAL_REQUIRED'
                 || msg.includes('يتطلب موافقة مدير')
@@ -726,6 +778,10 @@ export const POSPage: React.FC = () => {
                 || msg.includes('manager approval')
                 || msg.includes('Manager approval');
             if (cashMovementType === 'CASH_OUT' && isManagerRequired) {
+                if (operationId) {
+                    const updated = await pendingFinancialOperationService.markUncertain(operationId, 'MANAGER_APPROVAL_REQUIRED', true);
+                    if (updated) setActiveCashMovementOp(updated);
+                }
                 setApprovalConfig({
                     isOpen: true,
                     title: t('pos.cashOutTitle'),
@@ -738,10 +794,21 @@ export const POSPage: React.FC = () => {
                     loading: false,
                     error: ''
                 });
+            } else if (isUncertainSubmissionError(err)) {
+                if (operationId) {
+                    const updated = await pendingFinancialOperationService.markUncertain(operationId, err?.code || 'OPERATION_UNCERTAIN');
+                    if (updated) setActiveCashMovementOp(updated);
+                }
+                toast.error(t('errors.api.codes.operationUncertain', 'لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.'));
             } else {
+                if (operationId && err?.code) {
+                    await pendingFinancialOperationService.markRejected(operationId, err.code);
+                    setActiveCashMovementOp(null);
+                }
                 toast.error(msg || t('errors.pos.cashMovementFailed'));
             }
         } finally {
+            cashMovementLockRef.current = false;
             setIsSavingCashMovement(false);
         }
     };
@@ -1032,10 +1099,15 @@ export const POSPage: React.FC = () => {
                 amount={cashMovementAmount}
                 reason={cashMovementReason}
                 isSaving={isSavingCashMovement}
-                onAmountChange={setCashMovementAmount}
-                onReasonChange={setCashMovementReason}
+                onAmountChange={(val) => {
+                    if (activeCashMovementOp?.status === 'UNCERTAIN') return;
+                    setCashMovementAmount(val);
+                }}
+                onReasonChange={(val) => {
+                    if (activeCashMovementOp?.status === 'UNCERTAIN') return;
+                    setCashMovementReason(val);
+                }}
                 onClose={() => {
-                    cashMovementOpRef.current = null;
                     setCashMovementType(null);
                 }}
                 onSave={() => void handleSaveCashMovement()}

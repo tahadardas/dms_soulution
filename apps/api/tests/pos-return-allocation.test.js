@@ -464,3 +464,100 @@ test('manufactured meal return refunds money without restocking cooked component
     assertInvariant(db, posService, order.orderId);
     db.close();
 });
+
+test('returns support DELIVERY_COLLECTION source, mixed tender partial returns, exact rounding absorption, and block over-refund', async () => {
+    const { db, admin } = createDb();
+    const { randomUUID } = require('node:crypto');
+    const posService = new POSService(db);
+    const meal = makeProduct(db, 'Delivery Meal', 'RET-DEL-1', 100);
+    seedProductStock(db, meal, 20, 1);
+    const session = openSession(posService, admin);
+
+    // 1. Order collected via DELIVERY_COLLECTION -> return must allocate from that collection
+    const delOrder = posService.createOrder({
+        sessionId: session.id,
+        orderType: 'DELIVERY',
+        paymentMode: 'PAY_LATER',
+        paymentMethod: 'CASH',
+        deliveryAddress: 'Damascus - Mazzeh',
+        deliveryPhone: '0991112233',
+        deliveryPersonName: 'Test Courier',
+        items: [{ productId: meal, quantity: 2 }]
+    }, admin.id);
+    await posService.collectDeliveryOrder(delOrder.orderId, {
+        amount: 200,
+        paymentMethod: 'CARD',
+        sessionId: session.id
+    }, admin.id);
+    const [delLine] = orderLinesOf(db, delOrder.orderId);
+    const delReturn = await posService.createReturn({
+        orderId: delOrder.orderId,
+        reason: 'Late delivery',
+        sessionId: session.id,
+        items: [{ orderLineId: delLine.id, quantity: 1 }]
+    }, admin.id);
+    assert.equal(delReturn.totalRefund, 100);
+    assert.deepEqual(delReturn.refundMethods, [{ method: 'CARD', amount: 100 }]);
+    const refundPay = db.prepare('SELECT return_id, method, amount FROM payments WHERE return_id = ?').get(delReturn.returnId);
+    assert.equal(refundPay.return_id, delReturn.returnId);
+    assert.equal(refundPay.method, 'CARD');
+
+    // 2. Rounding absorption: 100 total on qty 3 returned 1+1+1 must return 33+33+34 = 100
+    const threeProd = makeProduct(db, 'Rounded Item', 'RET-RND-3', 100);
+    seedProductStock(db, threeProd, 10, 1);
+    const rndOrder = posService.createOrder({
+        sessionId: session.id,
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH',
+        discountAmount: 200,
+        discountType: 'FIXED',
+        items: [{ productId: threeProd, quantity: 3 }]
+    }, admin.id);
+    assert.equal(rndOrder.totalAmount, 100);
+    const [rndLine] = orderLinesOf(db, rndOrder.orderId);
+    const r1 = await posService.createReturn({ orderId: rndOrder.orderId, reason: 'u1', sessionId: session.id, items: [{ orderLineId: rndLine.id, quantity: 1 }] }, admin.id);
+    const r2 = await posService.createReturn({ orderId: rndOrder.orderId, reason: 'u2', sessionId: session.id, items: [{ orderLineId: rndLine.id, quantity: 1 }] }, admin.id);
+    const r3 = await posService.createReturn({ orderId: rndOrder.orderId, reason: 'u3', sessionId: session.id, items: [{ orderLineId: rndLine.id, quantity: 1 }] }, admin.id);
+    assert.equal(r1.totalRefund + r2.totalRefund + r3.totalRefund, 100);
+    assertInvariant(db, posService, rndOrder.orderId);
+
+    // 3. Paid order lacking valid original payment records rejects with RETURN_PAYMENT_RECONCILIATION_REQUIRED
+    const orphanPaid = posService.createOrder({
+        sessionId: session.id,
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH',
+        items: [{ productId: meal, quantity: 1 }]
+    }, admin.id);
+    db.prepare('DELETE FROM payments WHERE order_id = ?').run(orphanPaid.orderId);
+    const [orpLine] = orderLinesOf(db, orphanPaid.orderId);
+    await assert.rejects(
+        () => posService.createReturn({
+            orderId: orphanPaid.orderId,
+            reason: 'Missing payment source',
+            sessionId: session.id,
+            items: [{ orderLineId: orpLine.id, quantity: 1 }]
+        }, admin.id),
+        (err) => err && err.code === 'RETURN_PAYMENT_RECONCILIATION_REQUIRED'
+    );
+
+    // 4. Multi-payment partial returns stay within original tender totals
+    const mixedOrder = posService.createOrder({
+        sessionId: session.id,
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH',
+        items: [{ productId: meal, quantity: 2 }]
+    }, admin.id);
+    db.prepare('UPDATE payments SET amount = 120, base_total_amount = 120 WHERE order_id = ?').run(mixedOrder.orderId);
+    db.prepare(`
+        INSERT INTO payments (id, order_id, session_id, type, method, amount, base_total_amount, status, created_by)
+        VALUES (?, ?, ?, 'PAYMENT', 'CARD', 80, 80, 'COMPLETED', ?)
+    `).run(randomUUID(), mixedOrder.orderId, session.id, admin.id);
+    const [mixLine] = orderLinesOf(db, mixedOrder.orderId);
+    const mixR1 = await posService.createReturn({ orderId: mixedOrder.orderId, reason: 'm1', sessionId: session.id, items: [{ orderLineId: mixLine.id, quantity: 1 }] }, admin.id);
+    const mixR2 = await posService.createReturn({ orderId: mixedOrder.orderId, reason: 'm2', sessionId: session.id, items: [{ orderLineId: mixLine.id, quantity: 1 }] }, admin.id);
+    assert.equal(mixR1.totalRefund + mixR2.totalRefund, 200);
+    db.close();
+});

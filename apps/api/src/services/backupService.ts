@@ -5,9 +5,16 @@ import Database, { Database as DatabaseType } from 'better-sqlite3';
 import { resolveDbPath, resetDatabaseInstance } from '../db/connection';
 import { resolveBackupDirectory } from '../config/storagePaths';
 import { AppError } from '../errors/errorContract';
+import { getOrCreateDatabaseEpoch, setDatabaseEpoch } from '../db/databaseEpoch';
+import {
+    removeRestoreManifest,
+    type RestoreManifest,
+    writeRestoreManifest
+} from '../db/restoreRecovery';
 import {
     enterRestoreLock,
     exitRestoreLock,
+    markRecoveryRequired,
     markRestartRequired,
     tryEnterRestoreLock,
     waitForRestoreDrain
@@ -144,6 +151,11 @@ export class BackupService {
             throw new AppError('CONFLICT', 409, { reason: 'restore_already_in_progress' });
         }
 
+        const restoreId = crypto.randomUUID();
+        const previousEpoch = getOrCreateDatabaseEpoch(dbPath);
+        const nextEpoch = crypto.randomUUID();
+        const nowIso = new Date().toISOString();
+
         let connectionClosed = false;
         let safetyBackupVerified = false;
         let restoreSucceeded = false;
@@ -152,9 +164,26 @@ export class BackupService {
 
         const safetyBackupPath = path.join(
             path.dirname(dbPath),
-            `.restore-safety-${process.pid}-${crypto.randomUUID()}.sqlite`
+            `.restore-safety-${process.pid}-${restoreId}.sqlite`
         );
-        const stagedRestorePath = `${dbPath}.restore-${crypto.randomUUID()}.tmp`;
+        const displacedOriginalPath = path.join(
+            path.dirname(dbPath),
+            `.restore-displaced-${process.pid}-${restoreId}.sqlite`
+        );
+        const stagedRestorePath = `${dbPath}.restore-${restoreId}.tmp`;
+
+        const baseManifest = (): RestoreManifest => ({
+            restoreId,
+            dbPath,
+            safetyBackupPath,
+            stagedRestorePath,
+            displacedOriginalPath,
+            previousEpoch,
+            nextEpoch,
+            stage: 'PREPARED',
+            createdAt: nowIso,
+            updatedAt: new Date().toISOString()
+        });
 
         try {
             const backupPath = this.resolveBackupFile(filename);
@@ -165,7 +194,7 @@ export class BackupService {
 
             await waitForRestoreDrain();
 
-            // Re-verify open POS sessions after all active operations have drained.
+            // Re-verify open POS sessions after all active operations (including reads) have drained.
             const openSession = this.db.prepare(`
                 SELECT id
                 FROM pos_sessions
@@ -176,10 +205,16 @@ export class BackupService {
                 throw new AppError('POS_SESSIONS_OPEN', 409, { message: 'Cannot restore backup while POS sessions are open' });
             }
 
-            // Capture a consistent safety snapshot (including WAL committed frames) before closing SQLite.
+            // Capture and verify consistent safety snapshot BEFORE touching active DB file.
             await this.db.backup(safetyBackupPath);
             this.assertIntegrity(safetyBackupPath);
             safetyBackupVerified = true;
+
+            // Create and verify staged restore file before closing SQLite and swapping.
+            fs.copyFileSync(backupPath, stagedRestorePath);
+            this.assertIntegrity(stagedRestorePath);
+
+            writeRestoreManifest({ ...baseManifest(), stage: 'PREPARED' });
 
             // Close SQLite connections before manipulating DB/WAL/SHM files, preserving restore lock.
             resetDatabaseInstance({ preserveRestoreLock: true });
@@ -193,39 +228,61 @@ export class BackupService {
             this.removeSidecarFiles(dbPath);
 
             try {
-                fs.copyFileSync(backupPath, stagedRestorePath);
-                this.assertIntegrity(stagedRestorePath);
-                fs.rmSync(dbPath, { force: true });
+                writeRestoreManifest({ ...baseManifest(), stage: 'SWAPPING' });
+                if (fs.existsSync(dbPath)) {
+                    fs.renameSync(dbPath, displacedOriginalPath);
+                }
                 fs.renameSync(stagedRestorePath, dbPath);
                 this.assertIntegrity(dbPath);
+
+                setDatabaseEpoch(dbPath, nextEpoch);
+                writeRestoreManifest({ ...baseManifest(), stage: 'RESTORED' });
 
                 restoreSucceeded = true;
                 restartRequired = true;
                 markRestartRequired();
+                fs.rmSync(displacedOriginalPath, { force: true });
                 fs.rmSync(safetyBackupPath, { force: true });
+                writeRestoreManifest({ ...baseManifest(), stage: 'COMPLETED' });
+                removeRestoreManifest(dbPath);
             } catch (restoreErr) {
                 fs.rmSync(stagedRestorePath, { force: true });
                 this.removeSidecarFiles(dbPath);
+                try {
+                    writeRestoreManifest({ ...baseManifest(), stage: 'ROLLBACK_REQUIRED' });
+                } catch {
+                    // Best-effort manifest transition during emergency rollback
+                }
 
-                if (safetyBackupVerified && fs.existsSync(safetyBackupPath)) {
+                const rescueSource = fs.existsSync(displacedOriginalPath)
+                    ? displacedOriginalPath
+                    : (safetyBackupVerified && fs.existsSync(safetyBackupPath) ? safetyBackupPath : null);
+
+                if (rescueSource) {
                     try {
-                        fs.copyFileSync(safetyBackupPath, dbPath);
+                        this.assertIntegrity(rescueSource);
+                        fs.copyFileSync(rescueSource, dbPath);
                         this.assertIntegrity(dbPath);
+                        setDatabaseEpoch(dbPath, previousEpoch);
                         rollbackSucceeded = true;
                         restartRequired = true;
                         markRestartRequired();
+                        fs.rmSync(displacedOriginalPath, { force: true });
                         fs.rmSync(safetyBackupPath, { force: true });
+                        removeRestoreManifest(dbPath);
                     } catch (rollbackErr) {
-                        // Preserve safetyBackupPath intentionally so an administrator can rescue the database.
+                        // Preserve all rescue artifacts (safetyBackupPath + displacedOriginalPath + manifest)
                         console.error(
                             `[RESTORE_ROLLBACK_FAILED] Rescue safety backup preserved at: ${safetyBackupPath}`,
                             rollbackErr
                         );
                         enterRestoreLock();
+                        markRecoveryRequired();
                         markRestartRequired();
                         throw new AppError('RESTORE_ROLLBACK_FAILED', 500, {
                             rescueBackupFilename: path.basename(safetyBackupPath),
-                            safetyBackupPath
+                            safetyBackupPath,
+                            displacedOriginalPath
                         });
                     }
                 }
@@ -237,14 +294,15 @@ export class BackupService {
                 if (safetyBackupVerified && fs.existsSync(safetyBackupPath)) {
                     fs.rmSync(safetyBackupPath, { force: true });
                 }
+                removeRestoreManifest(dbPath);
                 exitRestoreLock();
             } else if (restoreSucceeded || rollbackSucceeded) {
-                if (fs.existsSync(safetyBackupPath)) {
-                    fs.rmSync(safetyBackupPath, { force: true });
-                }
+                fs.rmSync(displacedOriginalPath, { force: true });
+                fs.rmSync(safetyBackupPath, { force: true });
+                removeRestoreManifest(dbPath);
                 markRestartRequired();
             } else {
-                // Keep restore lock & safety backup untouched on unrecovered failure.
+                // Keep restore lock, manifest, and rescue backups untouched on unrecovered failure.
                 enterRestoreLock();
                 if (!restartRequired) {
                     markRestartRequired();

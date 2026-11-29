@@ -95,17 +95,12 @@ test('manual WhatsApp endpoint requires authentication and returns the server-bu
         const unauthorized = await app.inject({ method: 'GET', url: '/notifications/whatsapp/manual-link/WA-ROUTE-ORDER' });
         assert.equal(unauthorized.statusCode, 401);
 
-        const token = jwt.sign({
-            userId: admin.id,
-            username: 'admin',
-            role: admin.role_id,
-            branchId: admin.branch_id,
-            tokenVersion: Number(admin.token_version || 0)
-        }, getJwtSecret());
+        const { AuthService } = require('../src/services/auth');
+        const login = await AuthService.login('admin', 'admin123');
         const response = await app.inject({
             method: 'GET',
             url: '/notifications/whatsapp/manual-link/WA-ROUTE-ORDER',
-            headers: { authorization: `Bearer ${token}` }
+            headers: { authorization: `Bearer ${login.accessToken}` }
         });
         assert.equal(response.statusCode, 200, response.body);
         assert.equal(response.json().deliveryState, 'NOT_SENT');

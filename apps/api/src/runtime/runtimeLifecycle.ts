@@ -1,8 +1,10 @@
 let restoreInProgress = false;
 let restartRequired = false;
+let recoveryRequired = false;
 let printingPaused = false;
 let printingTickBusy = false;
 let activeMutatingOperations = 0;
+let activeDbOperations = 0;
 let restartHandler: (() => Promise<void> | void) | null = null;
 
 export function isRestoreInProgress(): boolean {
@@ -11,6 +13,18 @@ export function isRestoreInProgress(): boolean {
 
 export function isRestartRequired(): boolean {
     return restartRequired;
+}
+
+export function isRecoveryRequired(): boolean {
+    return recoveryRequired;
+}
+
+export function markRecoveryRequired(): void {
+    recoveryRequired = true;
+}
+
+export function clearRecoveryRequired(): void {
+    recoveryRequired = false;
 }
 
 export function isPrintingPaused(): boolean {
@@ -48,19 +62,37 @@ export function resetLifecycleState(options: { preserveRestoreLock?: boolean } =
     if (!options.preserveRestoreLock) {
         restoreInProgress = false;
         restartRequired = false;
+        recoveryRequired = false;
         printingPaused = false;
     }
     printingTickBusy = false;
     activeMutatingOperations = 0;
+    activeDbOperations = 0;
+}
+
+export function beginActiveDbOperation(): () => void {
+    activeDbOperations += 1;
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        activeDbOperations = Math.max(0, activeDbOperations - 1);
+    };
+}
+
+export function getActiveDbOperations(): number {
+    return activeDbOperations;
 }
 
 export function beginMutatingOperation(): () => void {
     activeMutatingOperations += 1;
+    const releaseDb = beginActiveDbOperation();
     let released = false;
     return () => {
         if (released) return;
         released = true;
         activeMutatingOperations = Math.max(0, activeMutatingOperations - 1);
+        releaseDb();
     };
 }
 
@@ -74,7 +106,7 @@ export function setPrintingTickBusy(busy: boolean): void {
 
 export async function waitForRestoreDrain(timeoutMs = 10_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
-    while (activeMutatingOperations > 0 || printingTickBusy) {
+    while (activeMutatingOperations > 0 || activeDbOperations > 0 || printingTickBusy) {
         if (Date.now() >= deadline) {
             throw new Error('Timed out waiting for active operations and print queue to drain before restore');
         }
