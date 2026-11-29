@@ -17,6 +17,7 @@ import {
     upsertStockRow
 } from '../repositories/inventory.repository';
 import { normalizePagination } from '../utils/pagination';
+import { AppError } from '../errors/errorContract';
 
 export interface ProductFilters {
     search?: string;
@@ -1352,7 +1353,19 @@ export class InventoryService {
             const quantity = this.requirePositiveQuantity(input.quantity);
             const product = this.requireProduct(productId);
             if (String(product.type).toUpperCase() === 'SERVICE') {
-                return { totalCost: 0, unitCost: 0, components: [] as { productId: number; quantity: number; issuedCost: number }[] };
+                return {
+                    totalCost: 0,
+                    unitCost: 0,
+                    components: [] as { productId: number; quantity: number; issuedCost: number }[],
+                    movements: [] as Array<{
+                        movementId: string;
+                        productId: number;
+                        quantity: number;
+                        issuedCost: number;
+                        unitCost: number;
+                        type: 'SALE' | 'RECIPE_CONSUMPTION';
+                    }>
+                };
             }
 
             const components = getRecipeComponents(this.db, productId);
@@ -1368,14 +1381,31 @@ export class InventoryService {
                     createdBy: input.createdBy ?? null,
                     allowNegativeStock: input.allowNegativeStock
                 });
+                const unitCost = quantity > 0 ? out.issuedCost / quantity : 0;
                 return {
                     totalCost: out.issuedCost,
-                    unitCost: quantity > 0 ? out.issuedCost / quantity : 0,
-                    components: [{ productId, quantity, issuedCost: out.issuedCost }]
+                    unitCost,
+                    components: [{ productId, quantity, issuedCost: out.issuedCost }],
+                    movements: [{
+                        movementId: out.movementId,
+                        productId,
+                        quantity,
+                        issuedCost: out.issuedCost,
+                        unitCost,
+                        type: 'SALE' as const
+                    }]
                 };
             }
 
             const consumed: { productId: number; quantity: number; issuedCost: number }[] = [];
+            const movements: Array<{
+                movementId: string;
+                productId: number;
+                quantity: number;
+                issuedCost: number;
+                unitCost: number;
+                type: 'SALE' | 'RECIPE_CONSUMPTION';
+            }> = [];
             let totalCost = 0;
             for (const component of components) {
                 const wasteMultiplier = 1 + ((component.waste_percent || 0) / 100);
@@ -1393,12 +1423,21 @@ export class InventoryService {
                 });
                 totalCost += out.issuedCost;
                 consumed.push({ productId: component.ingredient_id, quantity: componentQuantity, issuedCost: out.issuedCost });
+                movements.push({
+                    movementId: out.movementId,
+                    productId: component.ingredient_id,
+                    quantity: componentQuantity,
+                    issuedCost: out.issuedCost,
+                    unitCost: componentQuantity > 0 ? out.issuedCost / componentQuantity : 0,
+                    type: 'RECIPE_CONSUMPTION'
+                });
             }
 
             return {
                 totalCost,
                 unitCost: quantity > 0 ? totalCost / quantity : 0,
-                components: consumed
+                components: consumed,
+                movements
             };
         });
     }
@@ -1690,6 +1729,95 @@ export class InventoryService {
         });
     }
 
+    recordOrderLineInventoryAllocations(
+        orderLineId: number,
+        movements: Array<{
+            movementId: string;
+            quantity: number;
+            unitCost: number;
+            type: 'SALE' | 'RECIPE_CONSUMPTION' | 'OUT';
+        }>
+    ): void {
+        if (!Number.isInteger(orderLineId) || orderLineId <= 0) return;
+        const directMovements = movements.filter(m => m.type === 'SALE' || m.type === 'OUT');
+        if (directMovements.length === 0) return;
+        const tableExists = this.db.prepare(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'order_line_inventory_allocations'"
+        ).get();
+        if (!tableExists) return;
+        const insertStmt = this.db.prepare(`
+            INSERT OR IGNORE INTO order_line_inventory_allocations (
+                order_line_id, inventory_movement_id, allocated_quantity, returned_quantity, unit_cost
+            )
+            VALUES (?, ?, ?, 0, ?)
+        `);
+        for (const mov of directMovements) {
+            if (mov.quantity > 0) {
+                insertStmt.run(orderLineId, mov.movementId, mov.quantity, mov.unitCost);
+            }
+        }
+    }
+
+    splitOrderLineAllocations(
+        sourceLineId: number,
+        targetLineId: number,
+        movedQuantity: number,
+        totalQuantityBeforeSplit: number
+    ): void {
+        if (!Number.isInteger(sourceLineId) || !Number.isInteger(targetLineId) || sourceLineId <= 0 || targetLineId <= 0) return;
+        if (movedQuantity <= 0 || totalQuantityBeforeSplit <= 0) return;
+        const tableExists = this.db.prepare(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'order_line_inventory_allocations'"
+        ).get();
+        if (!tableExists) return;
+
+        const rows = this.db.prepare(`
+            SELECT id, inventory_movement_id, allocated_quantity, returned_quantity, unit_cost
+            FROM order_line_inventory_allocations
+            WHERE order_line_id = ?
+            ORDER BY id ASC
+        `).all(sourceLineId) as Array<{
+            id: number;
+            inventory_movement_id: string;
+            allocated_quantity: number;
+            returned_quantity: number;
+            unit_cost: number;
+        }>;
+        if (rows.length === 0) return;
+
+        const moveRatio = movedQuantity / totalQuantityBeforeSplit;
+        const updateSource = this.db.prepare(`
+            UPDATE order_line_inventory_allocations
+            SET allocated_quantity = ?
+            WHERE id = ?
+        `);
+        const insertTarget = this.db.prepare(`
+            INSERT INTO order_line_inventory_allocations (
+                order_line_id, inventory_movement_id, allocated_quantity, returned_quantity, unit_cost
+            )
+            VALUES (?, ?, ?, 0, ?)
+        `);
+
+        for (const row of rows) {
+            const allocated = Number(row.allocated_quantity || 0);
+            const alreadyReturned = Number(row.returned_quantity || 0);
+            const availableUnreturned = Math.max(0, allocated - alreadyReturned);
+            const desiredMoved = Math.min(availableUnreturned, Number((allocated * moveRatio).toFixed(6)));
+            const remainingForSource = Number((allocated - desiredMoved).toFixed(6));
+            if (remainingForSource + 0.000001 < alreadyReturned) {
+                throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                    sourceLineId,
+                    targetLineId,
+                    reason: 'split_exceeds_unreturned_allocation'
+                });
+            }
+            if (desiredMoved > 0.000001) {
+                updateSource.run(remainingForSource, row.id);
+                insertTarget.run(targetLineId, row.inventory_movement_id, desiredMoved, Number(row.unit_cost || 0));
+            }
+        }
+    }
+
     processReturn(
         productId: number,
         quantity: number,
@@ -1697,23 +1825,142 @@ export class InventoryService {
         branchId?: number,
         userId?: number,
         unitCost?: number,
-        options?: { originalOrderId?: string }
+        options?: { originalOrderId?: string; orderLineId?: number }
     ) {
         const orderId = options?.originalOrderId || (referenceId.startsWith('VOID-') ? referenceId.slice(5) : undefined);
+        const orderLineId = options?.orderLineId;
+
+        if (orderLineId !== undefined && orderLineId !== null) {
+            const allocTableExists = this.db.prepare(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'order_line_inventory_allocations'"
+            ).get();
+            if (allocTableExists) {
+                const allocRows = this.db.prepare(`
+                    SELECT a.id, a.inventory_movement_id, a.allocated_quantity, a.returned_quantity, a.unit_cost,
+                           im.product_id, im.branch_id, im.type
+                    FROM order_line_inventory_allocations a
+                    JOIN inventory_movements im ON im.id = a.inventory_movement_id
+                    WHERE a.order_line_id = ?
+                    ORDER BY a.id ASC
+                `).all(orderLineId) as Array<{
+                    id: number;
+                    inventory_movement_id: string;
+                    allocated_quantity: number;
+                    returned_quantity: number;
+                    unit_cost: number;
+                    product_id: number;
+                    branch_id: number;
+                    type: string;
+                }>;
+
+                if (allocRows.length > 0) {
+                    const allDirect = allocRows.filter(row => {
+                        const rowType = String(row.type || '').toUpperCase();
+                        return rowType === 'SALE' || rowType === 'OUT';
+                    });
+                    if (allDirect.length === 0) {
+                        return { totalCost: 0, unitCost: 0, movementId: null };
+                    }
+                    const directAllocs = allDirect.filter(row =>
+                        Number(row.product_id) === Number(productId)
+                        && (branchId === undefined || branchId === null || Number(row.branch_id) === Number(branchId))
+                    );
+                    if (directAllocs.length === 0) {
+                        throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                            orderId: orderId ?? null,
+                            orderLineId,
+                            productId,
+                            reason: 'allocation_branch_or_product_mismatch'
+                        });
+                    }
+
+                    const updateAllocStmt = this.db.prepare(`
+                        UPDATE order_line_inventory_allocations
+                        SET returned_quantity = returned_quantity + ?
+                        WHERE id = ?
+                    `);
+                    let remainingToRestore = quantity;
+                    let totalRestoredQty = 0;
+                    let totalCost = 0;
+                    let lastMovementId: string | null = null;
+
+                    for (const alloc of directAllocs) {
+                        if (remainingToRestore <= 0.000001) break;
+                        const allocRemaining = Math.max(
+                            0,
+                            Number(alloc.allocated_quantity || 0) - Number(alloc.returned_quantity || 0)
+                        );
+                        if (allocRemaining <= 0.000001) continue;
+                        const usedQty = Math.min(remainingToRestore, allocRemaining);
+                        const allocUnitCost = Number(alloc.unit_cost || 0);
+                        const res = this.returnStock({
+                            branchId: alloc.branch_id ?? branchId ?? null,
+                            productId,
+                            quantity: usedQty,
+                            unitCost: allocUnitCost,
+                            referenceId,
+                            description: `Return ${referenceId}`,
+                            createdBy: userId ?? null
+                        });
+                        updateAllocStmt.run(usedQty, alloc.id);
+                        totalRestoredQty += usedQty;
+                        totalCost += usedQty * allocUnitCost;
+                        lastMovementId = res.movementId;
+                        remainingToRestore -= usedQty;
+                    }
+
+                    if (totalRestoredQty <= 0.000001) {
+                        return { totalCost: 0, unitCost: 0, movementId: null };
+                    }
+                    return {
+                        totalCost,
+                        unitCost: totalCost / totalRestoredQty,
+                        movementId: lastMovementId
+                    };
+                }
+            }
+        }
 
         if (orderId) {
+            const product = this.requireProduct(productId);
+            if (String(product.type || '').toUpperCase() === 'SERVICE') {
+                return { totalCost: 0, unitCost: 0, movementId: null };
+            }
+
+            const branchFilter = branchId !== undefined && branchId !== null ? 'AND branch_id = ?' : '';
+            const directSaleParams: any[] = [orderId, productId];
+            if (branchId !== undefined && branchId !== null) directSaleParams.push(branchId);
+
             const directSaleStats = this.db.prepare(`
                 SELECT
                     COALESCE(SUM(ABS(COALESCE(base_quantity, quantity))), 0) AS sold_qty,
-                    AVG(unit_cost) AS historical_cost
+                    COALESCE(SUM(CASE WHEN unit_cost IS NOT NULL THEN ABS(COALESCE(base_quantity, quantity)) ELSE 0 END), 0) AS costed_qty,
+                    COALESCE(SUM(ABS(COALESCE(base_quantity, quantity)) * COALESCE(unit_cost, 0)), 0) AS total_cost
                 FROM inventory_movements
                 WHERE reference_id = ?
                   AND product_id = ?
                   AND type IN ('SALE', 'OUT')
-            `).get(orderId, productId) as { sold_qty: number; historical_cost: number | null } | undefined;
+                  ${branchFilter}
+            `).get(...directSaleParams) as { sold_qty: number; costed_qty: number; total_cost: number } | undefined;
 
             const historicalSoldQty = Number(directSaleStats?.sold_qty || 0);
             if (historicalSoldQty > 0) {
+                const costedQty = Number(directSaleStats?.costed_qty || 0);
+                if (costedQty + 0.000001 < historicalSoldQty) {
+                    throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                        orderId,
+                        orderLineId: orderLineId ?? null,
+                        productId,
+                        reason: 'missing_historical_unit_cost'
+                    });
+                }
+
+                const returnedParams: any[] = [productId, `VOID-${orderId}`, orderId];
+                let returnedBranchFilter = '';
+                if (branchId !== undefined && branchId !== null) {
+                    returnedBranchFilter = 'AND im.branch_id = ?';
+                    returnedParams.push(branchId);
+                }
                 const returnedRows = this.db.prepare(`
                     SELECT COALESCE(SUM(ABS(COALESCE(im.base_quantity, im.quantity))), 0) AS ret_qty
                     FROM inventory_movements im
@@ -1723,16 +1970,14 @@ export class InventoryService {
                           im.reference_id = ?
                           OR im.reference_id IN (SELECT id FROM returns WHERE original_order_id = ?)
                       )
-                `).get(productId, `VOID-${orderId}`, orderId) as { ret_qty: number } | undefined;
+                      ${returnedBranchFilter}
+                `).get(...returnedParams) as { ret_qty: number } | undefined;
                 const remainingRestorable = Math.max(0, historicalSoldQty - Number(returnedRows?.ret_qty || 0));
                 const restorableQty = Math.min(quantity, remainingRestorable);
                 if (restorableQty <= 0.000001) {
                     return { totalCost: 0, unitCost: 0, movementId: null };
                 }
-                const historicalUnitCost = unitCost
-                    ?? (directSaleStats?.historical_cost !== null && directSaleStats?.historical_cost !== undefined
-                        ? Number(directSaleStats.historical_cost)
-                        : this.getStockLevel({ branchId: branchId ?? null, productId }).averageCost);
+                const historicalUnitCost = Number(directSaleStats!.total_cost) / historicalSoldQty;
                 const result = this.returnStock({
                     branchId: branchId ?? null,
                     productId,
@@ -1749,7 +1994,7 @@ export class InventoryService {
                 };
             }
 
-            // No direct SALE movement on the original order: either a cooked/recipe meal or deferred deduction.
+            // No direct SALE movement on the original order: either a cooked/recipe meal or split/deferred lineage.
             const hasRecipeConsumptionOnOrder = this.db.prepare(`
                 SELECT 1
                 FROM inventory_movements
@@ -1760,6 +2005,34 @@ export class InventoryService {
             if (hasRecipeConsumptionOnOrder || getRecipeComponents(this.db, productId).length > 0) {
                 return { totalCost: 0, unitCost: 0, movementId: null };
             }
+
+            const orderColumns = new Set(
+                (this.db.prepare('PRAGMA table_info(orders)').all() as Array<{ name: string }>).map(c => c.name)
+            );
+            const hasSplitMergedCols = orderColumns.has('split_from_order_id') || orderColumns.has('merged_into_order_id');
+            if (hasSplitMergedCols) {
+                const splitCol = orderColumns.has('split_from_order_id') ? 'split_from_order_id' : 'NULL AS split_from_order_id';
+                const mergeCol = orderColumns.has('merged_into_order_id') ? 'merged_into_order_id' : 'NULL AS merged_into_order_id';
+                const orderLineage = this.db.prepare(
+                    `SELECT ${splitCol}, ${mergeCol} FROM orders WHERE id = ?`
+                ).get(orderId) as { split_from_order_id: string | null; merged_into_order_id: string | null } | undefined;
+                if (orderLineage?.split_from_order_id || orderLineage?.merged_into_order_id) {
+                    const lineRecognition = orderLineId
+                        ? (this.db.prepare(
+                            "SELECT COALESCE(cost_recognition_status, 'POSTED') AS status FROM order_lines WHERE id = ?"
+                        ).get(orderLineId) as { status: string } | undefined)
+                        : undefined;
+                    if (!lineRecognition || lineRecognition.status === 'POSTED') {
+                        throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                            orderId,
+                            orderLineId: orderLineId ?? null,
+                            productId,
+                            reason: 'legacy_split_merge_lineage_unverified'
+                        });
+                    }
+                }
+            }
+
             return { totalCost: 0, unitCost: 0, movementId: null };
         }
 

@@ -437,11 +437,18 @@ test('crash-safe restore recovers from RestoreManifest after swap interruption, 
             updatedAt: new Date().toISOString()
         });
 
+        const { readRestoreManifest, finalizeSuccessfulRestore } = require('../src/db/restoreRecovery');
         const rec = recoverInterruptedRestore(swapDbPath);
         assert.equal(rec.recovered, true);
         assert.equal(fs.existsSync(swapDbPath), true);
-        assert.equal(fs.existsSync(getRestoreManifestPath(swapDbPath)), false);
+        assert.equal(readRestoreManifest(swapDbPath).stage, 'RESTORED');
         assert.equal(getOrCreateDatabaseEpoch(swapDbPath), nextEpoch);
+        const finalized = finalizeSuccessfulRestore(swapDbPath);
+        assert.equal(finalized.finalized, true);
+        assert.equal(finalized.cleanedUp, true);
+        assert.equal(readRestoreManifest(swapDbPath), null);
+        assert.equal(fs.existsSync(stagedPath), false);
+        assert.equal(fs.existsSync(displacedPath), false);
 
         const reopened = new Database(swapDbPath, { readonly: true });
         try {
@@ -536,6 +543,46 @@ test('pending Z-report retries respect backoff and never create duplicate print 
         assert.equal(db.prepare('SELECT COUNT(*) AS cnt FROM print_jobs WHERE dedup_key = ?').get(`Z_REPORT:${session.id}`).cnt, 1);
     } finally {
         try { db.close(); } catch {}
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test('1.4.22: restore recovery rejects unapproved external paths and invalid non-DMS sqlite files fail closed', () => {
+    const { verifyValidDmsDatabase, recoverInterruptedRestore, getRestoreManifestPath } = require('../src/db/restoreRecovery');
+    const { isRecoveryRequired, resetLifecycleState } = require('../src/runtime/runtimeLifecycle');
+    const Database = require('better-sqlite3');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dms-restore-sec-'));
+    const dbPath = path.join(tmpDir, 'active.sqlite');
+    const activeDb = new Database(dbPath);
+    activeDb.exec('CREATE TABLE keep_me (id INTEGER PRIMARY KEY); INSERT INTO keep_me VALUES (1);');
+    activeDb.close();
+
+    try {
+        resetLifecycleState();
+        // 1) Non-DMS sqlite database file must be rejected by verifyValidDmsDatabase
+        const randomSqlite = path.join(tmpDir, 'not-dms.sqlite');
+        const badDb = new Database(randomSqlite);
+        badDb.exec('CREATE TABLE foo (x INTEGER);');
+        badDb.close();
+        assert.throws(
+            () => verifyValidDmsDatabase(randomSqlite),
+            (err) => err && (err.code === 'VALIDATION_ERROR' || err.code === 'RESTORE_RECOVERY_REQUIRED')
+        );
+
+        // 2) Path outside approved backup/db directories in restore manifest must fail closed
+        fs.writeFileSync(getRestoreManifestPath(dbPath), JSON.stringify({
+            restoreId: 'ext-path-1',
+            dbPath,
+            safetyBackupPath: path.join(os.tmpdir(), 'outside-evil-safety.sqlite'),
+            stagedRestorePath: path.join(os.tmpdir(), 'outside-evil-staged.sqlite'),
+            stage: 'RESTORED',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+        }), 'utf8');
+        assert.throws(() => recoverInterruptedRestore(dbPath), (err) => err && err.code === 'RESTORE_RECOVERY_REQUIRED');
+        assert.equal(isRecoveryRequired(), true);
+    } finally {
+        resetLifecycleState();
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
 });

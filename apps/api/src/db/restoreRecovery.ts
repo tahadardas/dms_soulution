@@ -26,11 +26,71 @@ export interface RestoreManifest {
     updatedAt: string;
 }
 
+const VALID_STAGES = new Set<RestoreStage>([
+    'PREPARED',
+    'SWAPPING',
+    'RESTORED',
+    'ROLLBACK_REQUIRED',
+    'COMPLETED'
+]);
+
+const REQUIRED_DMS_TABLES = [
+    'schema_migrations',
+    'users',
+    'settings',
+    'accounts',
+    'orders',
+    'pos_sessions',
+    'products'
+] as const;
+
+const MAX_SUPPORTED_MIGRATION_VERSION = 77;
+
 export function getRestoreManifestPath(dbPath: string): string {
     return `${dbPath}.restore-manifest.json`;
 }
 
+function getApprovedRestoreDirectories(dbPath: string): string[] {
+    const dbDir = path.resolve(path.dirname(dbPath));
+    const configuredBackupDir = process.env.DMS_BACKUP_DIR
+        ? path.resolve(process.env.DMS_BACKUP_DIR)
+        : path.resolve(dbDir, 'backups');
+    return Array.from(new Set([dbDir, configuredBackupDir]));
+}
+
+function isWithinApprovedDirectory(candidatePath: string, approvedDirs: string[]): boolean {
+    const resolved = path.resolve(candidatePath);
+    return approvedDirs.some((dir) => {
+        const normalizedDir = dir.endsWith(path.sep) ? dir : `${dir}${path.sep}`;
+        return resolved.startsWith(normalizedDir);
+    });
+}
+
+function validateManifestContract(parsed: RestoreManifest, expectedDbPath: string): void {
+    if (!parsed || typeof parsed !== 'object' || !parsed.restoreId || !VALID_STAGES.has(parsed.stage)) {
+        throw new Error('Invalid restore manifest format or stage');
+    }
+    if (path.resolve(String(parsed.dbPath || '')) !== path.resolve(expectedDbPath)) {
+        throw new Error('Restore manifest dbPath mismatch');
+    }
+    const approvedDirs = getApprovedRestoreDirectories(expectedDbPath);
+    const pathsToCheck = [
+        parsed.safetyBackupPath,
+        parsed.stagedRestorePath,
+        parsed.displacedOriginalPath
+    ].filter((p): p is string => typeof p === 'string' && p.trim().length > 0);
+    if (pathsToCheck.length === 0) {
+        throw new Error('Restore manifest missing artifact paths');
+    }
+    for (const p of pathsToCheck) {
+        if (!isWithinApprovedDirectory(p, approvedDirs)) {
+            throw new Error(`Restore manifest artifact path outside approved directory: ${p}`);
+        }
+    }
+}
+
 export function writeRestoreManifest(manifest: RestoreManifest): void {
+    validateManifestContract(manifest, manifest.dbPath);
     const manifestPath = getRestoreManifestPath(manifest.dbPath);
     fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
     const tempPath = `${manifestPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
@@ -57,15 +117,14 @@ export function readRestoreManifest(dbPath: string): RestoreManifest | null {
     if (!fs.existsSync(manifestPath)) return null;
     try {
         const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as RestoreManifest;
-        if (!parsed || typeof parsed !== 'object' || !parsed.restoreId || !parsed.stage) {
-            throw new Error('Invalid restore manifest format');
-        }
+        validateManifestContract(parsed, dbPath);
         return parsed;
     } catch (error) {
         markRecoveryRequired();
         throw new AppError('RESTORE_RECOVERY_REQUIRED', 503, {
             reason: 'corrupt_restore_manifest',
-            manifestPath
+            manifestPath,
+            detail: error instanceof Error ? error.message : String(error)
         });
     }
 }
@@ -99,10 +158,45 @@ export function verifySqliteFileIntegrity(filePath: string): void {
     }
 }
 
+export function verifyValidDmsDatabase(filePath: string): void {
+    verifySqliteFileIntegrity(filePath);
+    const ro = new Database(filePath, { readonly: true, fileMustExist: true });
+    try {
+        const tables = ro.prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ).all() as Array<{ name: string }>;
+        const tableSet = new Set(tables.map(t => t.name));
+        const missingTables = REQUIRED_DMS_TABLES.filter(name => !tableSet.has(name));
+        if (missingTables.length > 0) {
+            throw new AppError('VALIDATION_ERROR', 422, {
+                reason: 'invalid_dms_database_backup',
+                missingTables: missingTables.join(',')
+            });
+        }
+        const migrations = ro.prepare('SELECT version FROM schema_migrations').all() as Array<{ version: string }>;
+        if (!migrations || migrations.length === 0) {
+            throw new AppError('VALIDATION_ERROR', 422, {
+                reason: 'invalid_dms_database_backup_no_migrations'
+            });
+        }
+        for (const row of migrations) {
+            const parsed = Number.parseInt(String(row.version || ''), 10);
+            if (!Number.isFinite(parsed) || parsed <= 0 || parsed > MAX_SUPPORTED_MIGRATION_VERSION) {
+                throw new AppError('VALIDATION_ERROR', 422, {
+                    reason: 'unsupported_database_migration_version',
+                    version: String(row.version || '')
+                });
+            }
+        }
+    } finally {
+        ro.close();
+    }
+}
+
 function tryVerifySqliteFile(filePath?: string): boolean {
     if (!filePath || !fs.existsSync(filePath)) return false;
     try {
-        verifySqliteFileIntegrity(filePath);
+        verifyValidDmsDatabase(filePath);
         return true;
     } catch {
         return false;
@@ -110,21 +204,64 @@ function tryVerifySqliteFile(filePath?: string): boolean {
 }
 
 function replaceTargetWithVerifiedFile(sourcePath: string, targetPath: string): void {
-    verifySqliteFileIntegrity(sourcePath);
+    verifyValidDmsDatabase(sourcePath);
     removeDbSidecars(targetPath);
     const stagingCopy = `${targetPath}.recover-${crypto.randomUUID()}.tmp`;
     fs.copyFileSync(sourcePath, stagingCopy);
     try {
-        verifySqliteFileIntegrity(stagingCopy);
+        verifyValidDmsDatabase(stagingCopy);
         if (fs.existsSync(targetPath)) {
             fs.rmSync(targetPath, { force: true });
         }
         fs.renameSync(stagingCopy, targetPath);
-        verifySqliteFileIntegrity(targetPath);
+        verifyValidDmsDatabase(targetPath);
     } catch (err) {
         fs.rmSync(stagingCopy, { force: true });
         throw err;
     }
+}
+
+export function cleanupCompletedRestoreArtifacts(manifest: RestoreManifest): boolean {
+    let allRemoved = true;
+    const targets = [
+        manifest.stagedRestorePath,
+        manifest.displacedOriginalPath,
+        manifest.safetyBackupPath
+    ].filter((p): p is string => Boolean(p));
+
+    for (const filePath of targets) {
+        try {
+            fs.rmSync(filePath, { force: true });
+        } catch {
+            allRemoved = false;
+        }
+    }
+    if (allRemoved) {
+        try {
+            removeRestoreManifest(manifest.dbPath);
+        } catch {
+            allRemoved = false;
+        }
+    }
+    return allRemoved;
+}
+
+export function finalizeSuccessfulRestore(dbPath: string): { finalized: boolean; cleanedUp: boolean } {
+    if (!dbPath || dbPath === ':memory:') {
+        return { finalized: false, cleanedUp: false };
+    }
+    const manifest = readRestoreManifest(dbPath);
+    if (!manifest || manifest.stage !== 'RESTORED') {
+        return { finalized: false, cleanedUp: false };
+    }
+    verifyValidDmsDatabase(dbPath);
+    const completedManifest: RestoreManifest = {
+        ...manifest,
+        stage: 'COMPLETED'
+    };
+    writeRestoreManifest(completedManifest);
+    const cleanedUp = cleanupCompletedRestoreArtifacts(completedManifest);
+    return { finalized: true, cleanedUp };
 }
 
 export function recoverInterruptedRestore(dbPath: string): { recovered: boolean; action?: string } {
@@ -136,13 +273,6 @@ export function recoverInterruptedRestore(dbPath: string): { recovered: boolean;
         return { recovered: false };
     }
 
-    const cleanupLeftovers = () => {
-        fs.rmSync(manifest.stagedRestorePath, { force: true });
-        if (manifest.displacedOriginalPath) fs.rmSync(manifest.displacedOriginalPath, { force: true });
-        if (manifest.safetyBackupPath) fs.rmSync(manifest.safetyBackupPath, { force: true });
-        removeRestoreManifest(dbPath);
-    };
-
     try {
         if (manifest.stage === 'COMPLETED') {
             if (!tryVerifySqliteFile(dbPath)) {
@@ -151,37 +281,42 @@ export function recoverInterruptedRestore(dbPath: string): { recovered: boolean;
             if (manifest.nextEpoch) {
                 setDatabaseEpoch(dbPath, manifest.nextEpoch);
             }
-            cleanupLeftovers();
+            cleanupCompletedRestoreArtifacts(manifest);
             return { recovered: true, action: 'FINALIZED_COMPLETED_CLEANUP' };
         }
 
         if (manifest.stage === 'RESTORED') {
             if (tryVerifySqliteFile(dbPath)) {
                 setDatabaseEpoch(dbPath, manifest.nextEpoch || getOrCreateDatabaseEpoch(dbPath));
-                cleanupLeftovers();
-                return { recovered: true, action: 'COMMITTED_RESTORED_EPOCH' };
+                // Do not delete rescue backups or manifest until API startup succeeds and calls finalizeSuccessfulRestore.
+                return { recovered: true, action: 'AWAITING_RESTORE_FINALIZATION' };
             }
             // Restored DB turned out bad — fall through to rollback recovery below
         }
 
         if (manifest.stage === 'SWAPPING') {
             // Case 1: Swap completed onto dbPath before manifest updated to RESTORED.
-            if (tryVerifySqliteFile(dbPath) && (!fs.existsSync(manifest.stagedRestorePath) || manifest.displacedOriginalPath && fs.existsSync(manifest.displacedOriginalPath))) {
-                setDatabaseEpoch(dbPath, manifest.nextEpoch || crypto.randomUUID());
-                cleanupLeftovers();
-                return { recovered: true, action: 'COMPLETED_INTERRUPTED_SWAP_TARGET' };
+            if (
+                tryVerifySqliteFile(dbPath)
+                && (!fs.existsSync(manifest.stagedRestorePath) || (manifest.displacedOriginalPath && fs.existsSync(manifest.displacedOriginalPath)))
+            ) {
+                const nextEpoch = manifest.nextEpoch || crypto.randomUUID();
+                setDatabaseEpoch(dbPath, nextEpoch);
+                writeRestoreManifest({ ...manifest, nextEpoch, stage: 'RESTORED' });
+                return { recovered: true, action: 'COMPLETED_INTERRUPTED_SWAP_AWAITING_FINALIZATION' };
             }
-            // Case 2: Displaced original moved away (dbPath missing or partial), staged restore is intact -> finish swap.
+            // Case 2: Displaced original moved away, staged restore is intact -> finish swap to RESTORED (keep rescue files!).
             if (tryVerifySqliteFile(manifest.stagedRestorePath)) {
                 removeDbSidecars(dbPath);
                 if (fs.existsSync(dbPath)) {
                     fs.rmSync(dbPath, { force: true });
                 }
                 fs.renameSync(manifest.stagedRestorePath, dbPath);
-                verifySqliteFileIntegrity(dbPath);
-                setDatabaseEpoch(dbPath, manifest.nextEpoch || crypto.randomUUID());
-                cleanupLeftovers();
-                return { recovered: true, action: 'PROMOTED_STAGED_RESTORE' };
+                verifyValidDmsDatabase(dbPath);
+                const nextEpoch = manifest.nextEpoch || crypto.randomUUID();
+                setDatabaseEpoch(dbPath, nextEpoch);
+                writeRestoreManifest({ ...manifest, nextEpoch, stage: 'RESTORED' });
+                return { recovered: true, action: 'PROMOTED_STAGED_RESTORE_AWAITING_FINALIZATION' };
             }
         }
 
@@ -197,17 +332,17 @@ export function recoverInterruptedRestore(dbPath: string): { recovered: boolean;
             }
         }
 
-        // Rollback recovery path (SWAPPING failure, ROLLBACK_REQUIRED, or damaged dbPath)
+        // Rollback recovery path (SWAPPING failure, ROLLBACK_REQUIRED, or damaged RESTORED dbPath)
         if (tryVerifySqliteFile(manifest.displacedOriginalPath)) {
             replaceTargetWithVerifiedFile(manifest.displacedOriginalPath!, dbPath);
             if (manifest.previousEpoch) setDatabaseEpoch(dbPath, manifest.previousEpoch);
-            cleanupLeftovers();
+            cleanupCompletedRestoreArtifacts(manifest);
             return { recovered: true, action: 'ROLLED_BACK_FROM_DISPLACED_ORIGINAL' };
         }
         if (tryVerifySqliteFile(manifest.safetyBackupPath)) {
             replaceTargetWithVerifiedFile(manifest.safetyBackupPath, dbPath);
             if (manifest.previousEpoch) setDatabaseEpoch(dbPath, manifest.previousEpoch);
-            cleanupLeftovers();
+            cleanupCompletedRestoreArtifacts(manifest);
             return { recovered: true, action: 'ROLLED_BACK_FROM_SAFETY_BACKUP' };
         }
 

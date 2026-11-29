@@ -711,6 +711,12 @@
         "databaseEpochMismatch": "Database epoch changed after restore; review pending offline operations.",
         "restoreRecoveryRequired": "Database restore recovery could not complete automatically and requires administrator action.",
         "journalCancelled": "The journal entry is cancelled and cannot be edited or posted.",
+        "databaseEpochUnverified": "Unable to verify the current database epoch; please refresh server connection before retrying.",
+        "durableOperationStorageUnavailable": "Durable local operation storage is unavailable; submission blocked to protect transaction integrity.",
+        "operationAlreadySubmitting": "This financial operation is already being submitted; please wait for completion.",
+        "operationInProgress": "This operation is currently in progress on the server.",
+        "operationPreviouslyRejected": "This operation was previously rejected and cannot be retried automatically.",
+        "inventoryLineageReviewRequired": "Inventory lineage for these historical order lines requires manual review before return.",
         "secureRandomUnavailable": "Cryptographically secure random generator is unavailable in this environment.",
         "databaseUpgradeRequired": "A database upgrade is required before performing this operation."
       },

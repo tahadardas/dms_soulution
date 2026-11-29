@@ -1,6 +1,10 @@
 import { ApiError, NetworkError } from '../lib/api';
 import { generateOperationUuid } from '../lib/operationUuid';
-import { openOutboxDB, PENDING_OPS_STORE_NAME } from './outboxStore';
+import {
+    buildFinancialContextKey,
+    openOutboxDB,
+    PENDING_OPS_STORE_NAME
+} from './outboxStore';
 
 export type FinancialOperationType =
     | 'POS_ORDER'
@@ -22,6 +26,17 @@ export type FinancialOperationStatus =
     | 'REJECTED'
     | 'NEEDS_ATTENTION';
 
+export interface FinancialOperationContext {
+    operationType: FinancialOperationType;
+    installationId: string;
+    databaseEpoch: string;
+    userId: number;
+    branchId: number;
+    stationId?: string;
+    sessionId?: string;
+    resourceId?: string;
+}
+
 export interface PendingFinancialOperation {
     operationId: string;
     operationType: FinancialOperationType;
@@ -32,6 +47,7 @@ export interface PendingFinancialOperation {
     stationId?: string;
     sessionId?: string;
     resourceId?: string;
+    contextKey?: string;
     payload: Record<string, unknown>;
     payloadFingerprint: string;
     status: FinancialOperationStatus;
@@ -42,6 +58,15 @@ export interface PendingFinancialOperation {
     errorCode?: string;
     requiresApproval?: boolean;
 }
+
+const ALLOWED_TRANSITIONS: Record<FinancialOperationStatus, FinancialOperationStatus[]> = {
+    DRAFT: ['SUBMITTING', 'NEEDS_ATTENTION', 'REJECTED'],
+    SUBMITTING: ['COMMITTED', 'UNCERTAIN', 'NEEDS_ATTENTION', 'REJECTED'],
+    UNCERTAIN: ['SUBMITTING', 'COMMITTED', 'NEEDS_ATTENTION', 'REJECTED'],
+    NEEDS_ATTENTION: ['COMMITTED', 'REJECTED'],
+    COMMITTED: [],
+    REJECTED: []
+};
 
 const FORBIDDEN_CREDENTIAL_KEYS = new Set([
     'managerpassword',
@@ -141,61 +166,226 @@ export function isUncertainSubmissionError(err: unknown): boolean {
     return status === 500 || status === 502 || status === 503 || status === 504 || status === 408;
 }
 
-const memoryFallbackStore = new Map<string, PendingFinancialOperation>();
+const DEFINITE_PRE_COMMIT_REJECTION_CODES = new Set([
+    'VALIDATION_ERROR',
+    'INSUFFICIENT_STOCK',
+    'STOCK_INSUFFICIENT',
+    'PRODUCT_INACTIVE',
+    'COURIER_NOT_FOUND',
+    'CUSTOMER_NOT_FOUND',
+    'ORDER_NOT_FOUND',
+    'COUPON_INVALID_OR_EXPIRED',
+    'COUPON_LIMIT_EXCEEDED',
+    'DISCOUNT_LIMIT_EXCEEDED',
+    'AMOUNT_INVALID',
+    'CASH_AMOUNT_INVALID',
+    'CASH_MOVEMENT_REASON_REQUIRED',
+    'CASH_DIFFERENCE_REASON_REQUIRED',
+    'STOCK_TRANSFER_SAME_BRANCH',
+    'WASTE_QUANTITY_INVALID',
+    'WASTE_REASON_REQUIRED',
+    'ORDER_HAS_EXISTING_RETURNS',
+    'RETURN_PAYMENT_RECONCILIATION_REQUIRED',
+    'INVENTORY_LINEAGE_REVIEW_REQUIRED'
+]);
+
+export function isDefinitePreCommitRejection(err: unknown): boolean {
+    if (!err || isUncertainSubmissionError(err)) return false;
+    const anyErr = err as { code?: string; status?: number; data?: { code?: string } };
+    const status = err instanceof ApiError ? err.status : Number(anyErr.status || 0);
+    const code = String(anyErr.code || anyErr.data?.code || '').toUpperCase();
+    if (status === 422) return true;
+    return Boolean(code && DEFINITE_PRE_COMMIT_REJECTION_CODES.has(code));
+}
+
+export function matchesFinancialOperationContext(
+    operation: PendingFinancialOperation,
+    context: FinancialOperationContext
+): boolean {
+    return (
+        operation.operationType === context.operationType
+        && operation.installationId === context.installationId
+        && operation.databaseEpoch === context.databaseEpoch
+        && Number(operation.userId) === Number(context.userId)
+        && Number(operation.branchId) === Number(context.branchId)
+        && (operation.stationId ?? null) === (context.stationId ?? null)
+        && (operation.sessionId ?? null) === (context.sessionId ?? null)
+        && (operation.resourceId ?? null) === (context.resourceId ?? null)
+    );
+}
+
+const UNRESOLVED_STATUSES = new Set<FinancialOperationStatus>(['DRAFT', 'SUBMITTING', 'UNCERTAIN', 'NEEDS_ATTENTION']);
+
+const memoryTestStore = new Map<string, PendingFinancialOperation>();
+let memoryTestStoreEnabled = false;
+
+let inProcessQueue: Promise<unknown> = Promise.resolve();
+
+async function withPrepareLock<T>(fn: () => Promise<T>): Promise<T> {
+    const execute = async (): Promise<T> => {
+        if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+            return await navigator.locks.request('dms-pending-financial-operation-prepare', () => fn());
+        }
+        return await fn();
+    };
+    const next = inProcessQueue.then(execute, execute);
+    inProcessQueue = next.catch(() => undefined);
+    return next;
+}
+
+function createDurableOpError(code: string): Error & { code: string } {
+    const err = new Error(code) as Error & { code: string };
+    err.code = code;
+    return err;
+}
+
+function assertDurableStorageAvailable(): void {
+    if (typeof indexedDB !== 'undefined') return;
+    if (memoryTestStoreEnabled) return;
+    throw createDurableOpError('DURABLE_OPERATION_STORAGE_UNAVAILABLE');
+}
+
+async function openOpsDatabaseOrThrow(): Promise<IDBDatabase | null> {
+    assertDurableStorageAvailable();
+    if (typeof indexedDB === 'undefined') {
+        return null;
+    }
+    try {
+        const db = await openOutboxDB();
+        if (!db.objectStoreNames.contains(PENDING_OPS_STORE_NAME)) {
+            throw createDurableOpError('DURABLE_OPERATION_STORAGE_UNAVAILABLE');
+        }
+        return db;
+    } catch (err) {
+        if (err instanceof Error && err.message === 'DURABLE_OPERATION_STORAGE_UNAVAILABLE') {
+            throw err;
+        }
+        throw createDurableOpError('DURABLE_OPERATION_STORAGE_UNAVAILABLE');
+    }
+}
 
 async function idbGetAll(): Promise<PendingFinancialOperation[]> {
-    if (typeof indexedDB === 'undefined') {
-        return Array.from(memoryFallbackStore.values()).map(op => ({ ...op }));
-    }
-    const db = await openOutboxDB();
-    if (!db.objectStoreNames.contains(PENDING_OPS_STORE_NAME)) {
-        return Array.from(memoryFallbackStore.values()).map(op => ({ ...op }));
+    const db = await openOpsDatabaseOrThrow();
+    if (!db) {
+        return Array.from(memoryTestStore.values()).map(op => ({ ...op }));
     }
     return new Promise((resolve, reject) => {
         const tx = db.transaction(PENDING_OPS_STORE_NAME, 'readonly');
         const req = tx.objectStore(PENDING_OPS_STORE_NAME).getAll();
         req.onsuccess = () => resolve((req.result || []) as PendingFinancialOperation[]);
-        req.onerror = () => reject(req.error);
+        req.onerror = () => reject(req.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+        tx.onabort = () => reject(tx.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
     });
 }
 
 async function idbGet(operationId: string): Promise<PendingFinancialOperation | null> {
-    if (typeof indexedDB === 'undefined') {
-        return memoryFallbackStore.get(operationId) ? { ...memoryFallbackStore.get(operationId)! } : null;
-    }
-    const db = await openOutboxDB();
-    if (!db.objectStoreNames.contains(PENDING_OPS_STORE_NAME)) {
-        return memoryFallbackStore.get(operationId) ?? null;
+    const db = await openOpsDatabaseOrThrow();
+    if (!db) {
+        const found = memoryTestStore.get(operationId);
+        return found ? { ...found } : null;
     }
     return new Promise((resolve, reject) => {
         const tx = db.transaction(PENDING_OPS_STORE_NAME, 'readonly');
         const req = tx.objectStore(PENDING_OPS_STORE_NAME).get(operationId);
         req.onsuccess = () => resolve((req.result as PendingFinancialOperation) || null);
-        req.onerror = () => reject(req.error);
+        req.onerror = () => reject(req.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+        tx.onabort = () => reject(tx.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
     });
 }
 
-async function idbPut(op: PendingFinancialOperation): Promise<void> {
-    if (typeof indexedDB === 'undefined') {
-        memoryFallbackStore.set(op.operationId, { ...op });
-        return;
+async function runAtomicStateTransition(
+    operationId: string,
+    targetStatus: FinancialOperationStatus,
+    buildNext: (current: PendingFinancialOperation, now: string) => PendingFinancialOperation
+): Promise<PendingFinancialOperation | null> {
+    const db = await openOpsDatabaseOrThrow();
+    const now = new Date().toISOString();
+
+    const applyOnRecord = (current: PendingFinancialOperation | undefined): PendingFinancialOperation | null => {
+        if (!current) return null;
+        if (current.status === 'COMMITTED') {
+            if (targetStatus === 'COMMITTED') {
+                return current;
+            }
+            // Never allow late failure/rejection/uncertainty to overwrite a committed operation.
+            return current;
+        }
+        if (current.status === targetStatus && targetStatus === 'REJECTED') {
+            return current;
+        }
+        const allowed = ALLOWED_TRANSITIONS[current.status] || [];
+        if (!allowed.includes(targetStatus)) {
+            if (current.status === 'NEEDS_ATTENTION' && current.errorCode === 'DATABASE_EPOCH_MISMATCH') {
+                throw new Error('DATABASE_EPOCH_MISMATCH');
+            }
+            throw new Error(`INVALID_OPERATION_TRANSITION:${current.status}->${targetStatus}`);
+        }
+        return buildNext(current, now);
+    };
+
+    if (!db) {
+        const current = memoryTestStore.get(operationId);
+        const next = applyOnRecord(current);
+        if (next && next !== current) {
+            memoryTestStore.set(operationId, { ...next });
+        }
+        return next ? { ...next } : null;
     }
-    const db = await openOutboxDB();
-    if (!db.objectStoreNames.contains(PENDING_OPS_STORE_NAME)) {
-        memoryFallbackStore.set(op.operationId, { ...op });
-        return;
-    }
+
     return new Promise((resolve, reject) => {
         const tx = db.transaction(PENDING_OPS_STORE_NAME, 'readwrite');
-        tx.objectStore(PENDING_OPS_STORE_NAME).put(op);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
+        const store = tx.objectStore(PENDING_OPS_STORE_NAME);
+        let finalResult: PendingFinancialOperation | null = null;
+        let validationError: Error | null = null;
+
+        const getReq = store.get(operationId);
+        getReq.onsuccess = () => {
+            try {
+                const current = getReq.result as PendingFinancialOperation | undefined;
+                const next = applyOnRecord(current);
+                finalResult = next;
+                if (next && next !== current) {
+                    store.put(next);
+                }
+            } catch (err) {
+                validationError = err instanceof Error ? err : new Error(String(err));
+                try {
+                    tx.abort();
+                } catch {
+                    // Transaction may already be inactive
+                }
+            }
+        };
+        getReq.onerror = () => {
+            validationError = getReq.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE');
+        };
+        tx.oncomplete = () => resolve(finalResult);
+        tx.onerror = () => reject(validationError || tx.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+        tx.onabort = () => reject(validationError || tx.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
     });
 }
 
-const UNRESOLVED_STATUSES = new Set<FinancialOperationStatus>(['DRAFT', 'SUBMITTING', 'UNCERTAIN', 'NEEDS_ATTENTION']);
+function assertValidEpochContext(input: { installationId: string; databaseEpoch: string }): void {
+    if (!input.installationId || !input.installationId.trim() || input.installationId === 'local') {
+        throw new Error('DATABASE_EPOCH_UNVERIFIED');
+    }
+    if (!input.databaseEpoch || !input.databaseEpoch.trim() || input.databaseEpoch === 'unknown') {
+        throw new Error('DATABASE_EPOCH_UNVERIFIED');
+    }
+}
 
 export const pendingFinancialOperationService = {
+    enableMemoryStoreForTest(enabled = true): void {
+        memoryTestStoreEnabled = enabled;
+        if (!enabled) {
+            memoryTestStore.clear();
+        }
+    },
+
+    clearMemoryStoreForTest(): void {
+        memoryTestStore.clear();
+    },
+
     async listAll(): Promise<PendingFinancialOperation[]> {
         return idbGetAll();
     },
@@ -204,122 +394,170 @@ export const pendingFinancialOperationService = {
         return idbGet(operationId);
     },
 
-    async findActiveForContext(criteria: {
-        operationType: FinancialOperationType;
-        userId: number;
-        branchId: number;
-        sessionId?: string;
-        stationId?: string;
-        resourceId?: string;
-    }): Promise<PendingFinancialOperation | null> {
+    async findActiveForContext(criteria: FinancialOperationContext): Promise<PendingFinancialOperation | null> {
         const all = await idbGetAll();
         const matches = all.filter(op =>
             UNRESOLVED_STATUSES.has(op.status)
-            && op.operationType === criteria.operationType
-            && Number(op.userId) === Number(criteria.userId)
-            && Number(op.branchId) === Number(criteria.branchId)
-            && (criteria.sessionId === undefined || op.sessionId === criteria.sessionId)
-            && (criteria.resourceId === undefined || op.resourceId === criteria.resourceId)
+            && matchesFinancialOperationContext(op, criteria)
         );
         if (matches.length === 0) return null;
         matches.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
         return matches[0];
     },
 
-    async prepareOperation(input: {
-        operationType: FinancialOperationType;
-        installationId: string;
-        databaseEpoch: string;
-        userId: number;
-        branchId: number;
-        stationId?: string;
-        sessionId?: string;
-        resourceId?: string;
+    async prepareOperation(input: FinancialOperationContext & {
         payload: Record<string, unknown>;
         requiresApproval?: boolean;
         existingOperationId?: string;
     }): Promise<{ operation: PendingFinancialOperation; blockedByUnresolved: boolean }> {
+        assertValidEpochContext(input);
         const sanitizedPayload = sanitizeFinancialOperationPayload(input.operationType, input.payload);
         const fingerprint = fingerprintFinancialPayload(input.operationType, sanitizedPayload);
+        const contextKey = buildFinancialContextKey(input.stationId, input.sessionId, input.resourceId);
 
-        let existing = input.existingOperationId ? await idbGet(input.existingOperationId) : null;
-        if (!existing) {
-            existing = await this.findActiveForContext({
-                operationType: input.operationType,
-                userId: input.userId,
-                branchId: input.branchId,
-                sessionId: input.sessionId,
-                stationId: input.stationId,
-                resourceId: input.resourceId
-            });
-        }
+        return withPrepareLock(async () => {
+            const db = await openOpsDatabaseOrThrow();
+            const now = new Date().toISOString();
 
-        if (existing && UNRESOLVED_STATUSES.has(existing.status)) {
-            if (existing.status === 'UNCERTAIN' && existing.payloadFingerprint !== fingerprint) {
-                return { operation: existing, blockedByUnresolved: true };
-            }
-            if (existing.status === 'DRAFT' && existing.payloadFingerprint !== fingerprint) {
-                const updatedDraft: PendingFinancialOperation = {
-                    ...existing,
+            const evaluateOrCreate = (
+                byId: PendingFinancialOperation | null,
+                contextCandidates: PendingFinancialOperation[]
+            ): { operation: PendingFinancialOperation; blockedByUnresolved: boolean; mutated: boolean } => {
+                let existing = byId && UNRESOLVED_STATUSES.has(byId.status) ? byId : null;
+                if (!existing) {
+                    const active = contextCandidates
+                        .filter(op => UNRESOLVED_STATUSES.has(op.status) && matchesFinancialOperationContext(op, input))
+                        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+                    existing = active[0] || null;
+                }
+
+                if (existing) {
+                    if (!matchesFinancialOperationContext(existing, input)) {
+                        return { operation: existing, blockedByUnresolved: true, mutated: false };
+                    }
+                    if (existing.status === 'NEEDS_ATTENTION' || existing.status === 'SUBMITTING') {
+                        return { operation: existing, blockedByUnresolved: true, mutated: false };
+                    }
+                    if (existing.status === 'UNCERTAIN') {
+                        return {
+                            operation: existing,
+                            blockedByUnresolved: existing.payloadFingerprint !== fingerprint,
+                            mutated: false
+                        };
+                    }
+                    if (existing.status === 'DRAFT') {
+                        const updatedDraft: PendingFinancialOperation = {
+                            ...existing,
+                            contextKey,
+                            payload: sanitizedPayload,
+                            payloadFingerprint: fingerprint,
+                            updatedAt: now,
+                            requiresApproval: existing.requiresApproval || Boolean(input.requiresApproval)
+                        };
+                        return { operation: updatedDraft, blockedByUnresolved: false, mutated: true };
+                    }
+                }
+
+                const created: PendingFinancialOperation = {
+                    operationId: generateOperationUuid(),
+                    operationType: input.operationType,
+                    installationId: input.installationId,
+                    databaseEpoch: input.databaseEpoch,
+                    userId: input.userId,
+                    branchId: input.branchId,
+                    stationId: input.stationId,
+                    sessionId: input.sessionId,
+                    resourceId: input.resourceId,
+                    contextKey,
                     payload: sanitizedPayload,
                     payloadFingerprint: fingerprint,
-                    updatedAt: new Date().toISOString(),
-                    requiresApproval: Boolean(input.requiresApproval ?? existing.requiresApproval)
+                    status: 'DRAFT',
+                    createdAt: now,
+                    updatedAt: now,
+                    attemptCount: 0,
+                    requiresApproval: Boolean(input.requiresApproval)
                 };
-                await idbPut(updatedDraft);
-                return { operation: updatedDraft, blockedByUnresolved: false };
-            }
-            return { operation: existing, blockedByUnresolved: false };
-        }
+                return { operation: created, blockedByUnresolved: false, mutated: true };
+            };
 
-        const now = new Date().toISOString();
-        const created: PendingFinancialOperation = {
-            operationId: generateOperationUuid(),
-            operationType: input.operationType,
-            installationId: input.installationId,
-            databaseEpoch: input.databaseEpoch,
-            userId: input.userId,
-            branchId: input.branchId,
-            stationId: input.stationId,
-            sessionId: input.sessionId,
-            resourceId: input.resourceId,
-            payload: sanitizedPayload,
-            payloadFingerprint: fingerprint,
-            status: 'DRAFT',
-            createdAt: now,
-            updatedAt: now,
-            attemptCount: 0,
-            requiresApproval: Boolean(input.requiresApproval)
-        };
-        await idbPut(created);
-        return { operation: created, blockedByUnresolved: false };
+            if (!db) {
+                const byId = input.existingOperationId ? (memoryTestStore.get(input.existingOperationId) || null) : null;
+                const candidates = Array.from(memoryTestStore.values());
+                const outcome = evaluateOrCreate(byId ? { ...byId } : null, candidates.map(c => ({ ...c })));
+                if (outcome.mutated) {
+                    memoryTestStore.set(outcome.operation.operationId, { ...outcome.operation });
+                }
+                return { operation: { ...outcome.operation }, blockedByUnresolved: outcome.blockedByUnresolved };
+            }
+
+            return new Promise((resolve, reject) => {
+                const tx = db.transaction(PENDING_OPS_STORE_NAME, 'readwrite');
+                const store = tx.objectStore(PENDING_OPS_STORE_NAME);
+                let finalResponse: { operation: PendingFinancialOperation; blockedByUnresolved: boolean } | null = null;
+
+                const finishLookup = (byId: PendingFinancialOperation | null) => {
+                    const contextIndex = store.indexNames.contains('operationContext')
+                        ? store.index('operationContext')
+                        : null;
+                    const candidatesReq = contextIndex
+                        ? contextIndex.getAll([
+                            input.installationId,
+                            input.databaseEpoch,
+                            input.userId,
+                            input.branchId,
+                            input.operationType,
+                            contextKey
+                        ])
+                        : store.getAll();
+                    candidatesReq.onsuccess = () => {
+                        const candidates = (candidatesReq.result || []) as PendingFinancialOperation[];
+                        const outcome = evaluateOrCreate(byId, candidates);
+                        if (outcome.mutated) {
+                            store.put(outcome.operation);
+                        }
+                        finalResponse = {
+                            operation: outcome.operation,
+                            blockedByUnresolved: outcome.blockedByUnresolved
+                        };
+                    };
+                    candidatesReq.onerror = () => reject(candidatesReq.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+                };
+
+                if (input.existingOperationId) {
+                    const byIdReq = store.get(input.existingOperationId);
+                    byIdReq.onsuccess = () => finishLookup((byIdReq.result as PendingFinancialOperation) || null);
+                    byIdReq.onerror = () => reject(byIdReq.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+                } else {
+                    finishLookup(null);
+                }
+
+                tx.oncomplete = () => {
+                    if (finalResponse) resolve(finalResponse);
+                    else reject(new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+                };
+                tx.onerror = () => reject(tx.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+                tx.onabort = () => reject(tx.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+            });
+        });
     },
 
     async markSubmitting(operationId: string): Promise<PendingFinancialOperation | null> {
-        const current = await idbGet(operationId);
-        if (!current) return null;
-        const next: PendingFinancialOperation = {
+        return runAtomicStateTransition(operationId, 'SUBMITTING', (current, now) => ({
             ...current,
             status: 'SUBMITTING',
             attemptCount: current.attemptCount + 1,
-            updatedAt: new Date().toISOString()
-        };
-        await idbPut(next);
-        return next;
+            updatedAt: now
+        }));
     },
 
     async markCommitted(operationId: string, result: unknown): Promise<PendingFinancialOperation | null> {
-        const current = await idbGet(operationId);
-        if (!current) return null;
-        const next: PendingFinancialOperation = {
+        return runAtomicStateTransition(operationId, 'COMMITTED', (current, now) => ({
             ...current,
             status: 'COMMITTED',
             result,
             errorCode: undefined,
-            updatedAt: new Date().toISOString()
-        };
-        await idbPut(next);
-        return next;
+            updatedAt: now
+        }));
     },
 
     async markUncertain(
@@ -327,85 +565,139 @@ export const pendingFinancialOperationService = {
         errorCode = 'OPERATION_UNCERTAIN',
         requiresApproval?: boolean
     ): Promise<PendingFinancialOperation | null> {
-        const current = await idbGet(operationId);
-        if (!current) return null;
-        const next: PendingFinancialOperation = {
+        return runAtomicStateTransition(operationId, 'UNCERTAIN', (current, now) => ({
             ...current,
             status: 'UNCERTAIN',
             errorCode,
             requiresApproval: requiresApproval !== undefined ? requiresApproval : current.requiresApproval,
-            updatedAt: new Date().toISOString()
-        };
-        await idbPut(next);
-        return next;
+            updatedAt: now
+        }));
     },
 
     async markRejected(operationId: string, errorCode?: string): Promise<PendingFinancialOperation | null> {
-        const current = await idbGet(operationId);
-        if (!current) return null;
-        const next: PendingFinancialOperation = {
+        return runAtomicStateTransition(operationId, 'REJECTED', (current, now) => ({
             ...current,
             status: 'REJECTED',
             errorCode,
-            updatedAt: new Date().toISOString()
-        };
-        await idbPut(next);
-        return next;
+            updatedAt: now
+        }));
     },
 
     async markNeedsAttention(operationId: string, errorCode: string): Promise<PendingFinancialOperation | null> {
-        const current = await idbGet(operationId);
-        if (!current) return null;
-        const next: PendingFinancialOperation = {
+        return runAtomicStateTransition(operationId, 'NEEDS_ATTENTION', (current, now) => ({
             ...current,
             status: 'NEEDS_ATTENTION',
             errorCode,
-            updatedAt: new Date().toISOString()
-        };
-        await idbPut(next);
-        return next;
+            updatedAt: now
+        }));
     },
 
     async recoverInterruptedOnStartup(): Promise<PendingFinancialOperation[]> {
-        const all = await idbGetAll();
-        const recovered: PendingFinancialOperation[] = [];
-        for (const op of all) {
-            if (op.status === 'SUBMITTING') {
-                const updated: PendingFinancialOperation = {
-                    ...op,
-                    status: 'UNCERTAIN',
-                    errorCode: op.errorCode || 'OPERATION_UNCERTAIN',
-                    updatedAt: new Date().toISOString()
-                };
-                await idbPut(updated);
-                recovered.push(updated);
-            } else if (op.status === 'UNCERTAIN' || op.status === 'NEEDS_ATTENTION') {
-                recovered.push(op);
+        const db = await openOpsDatabaseOrThrow();
+        const now = new Date().toISOString();
+
+        if (!db) {
+            const recovered: PendingFinancialOperation[] = [];
+            for (const op of memoryTestStore.values()) {
+                if (op.status === 'SUBMITTING') {
+                    const updated: PendingFinancialOperation = {
+                        ...op,
+                        status: 'UNCERTAIN',
+                        errorCode: op.errorCode || 'OPERATION_UNCERTAIN',
+                        updatedAt: now
+                    };
+                    memoryTestStore.set(op.operationId, updated);
+                    recovered.push({ ...updated });
+                } else if (op.status === 'UNCERTAIN' || op.status === 'NEEDS_ATTENTION') {
+                    recovered.push({ ...op });
+                }
             }
+            return recovered;
         }
-        return recovered;
+
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(PENDING_OPS_STORE_NAME, 'readwrite');
+            const store = tx.objectStore(PENDING_OPS_STORE_NAME);
+            const recovered: PendingFinancialOperation[] = [];
+            const req = store.getAll();
+            req.onsuccess = () => {
+                const all = (req.result || []) as PendingFinancialOperation[];
+                for (const op of all) {
+                    if (op.status === 'SUBMITTING') {
+                        const updated: PendingFinancialOperation = {
+                            ...op,
+                            status: 'UNCERTAIN',
+                            errorCode: op.errorCode || 'OPERATION_UNCERTAIN',
+                            updatedAt: now
+                        };
+                        store.put(updated);
+                        recovered.push(updated);
+                    } else if (op.status === 'UNCERTAIN' || op.status === 'NEEDS_ATTENTION') {
+                        recovered.push(op);
+                    }
+                }
+            };
+            req.onerror = () => reject(req.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+            tx.oncomplete = () => resolve(recovered);
+            tx.onerror = () => reject(tx.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+            tx.onabort = () => reject(tx.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+        });
     },
 
-    async reconcileDatabaseEpoch(currentEpoch: string): Promise<PendingFinancialOperation[]> {
-        if (!currentEpoch) return [];
-        const all = await idbGetAll();
-        const mismatched: PendingFinancialOperation[] = [];
-        for (const op of all) {
-            if (UNRESOLVED_STATUSES.has(op.status) && op.databaseEpoch && op.databaseEpoch !== currentEpoch) {
-                const updated: PendingFinancialOperation = {
-                    ...op,
-                    status: 'NEEDS_ATTENTION',
-                    errorCode: 'DATABASE_EPOCH_MISMATCH',
-                    updatedAt: new Date().toISOString()
-                };
-                await idbPut(updated);
-                mismatched.push(updated);
-            }
-        }
-        return mismatched;
-    },
+    async reconcileDatabaseEpoch(
+        installationId: string,
+        currentEpoch: string
+    ): Promise<PendingFinancialOperation[]> {
+        if (!installationId || !currentEpoch || currentEpoch === 'unknown') return [];
+        const db = await openOpsDatabaseOrThrow();
+        const now = new Date().toISOString();
 
-    clearMemoryStoreForTest(): void {
-        memoryFallbackStore.clear();
+        const shouldMark = (op: PendingFinancialOperation) =>
+            op.installationId === installationId
+            && UNRESOLVED_STATUSES.has(op.status)
+            && op.databaseEpoch !== currentEpoch;
+
+        if (!db) {
+            const mismatched: PendingFinancialOperation[] = [];
+            for (const op of memoryTestStore.values()) {
+                if (shouldMark(op)) {
+                    const updated: PendingFinancialOperation = {
+                        ...op,
+                        status: 'NEEDS_ATTENTION',
+                        errorCode: 'DATABASE_EPOCH_MISMATCH',
+                        updatedAt: now
+                    };
+                    memoryTestStore.set(op.operationId, updated);
+                    mismatched.push({ ...updated });
+                }
+            }
+            return mismatched;
+        }
+
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(PENDING_OPS_STORE_NAME, 'readwrite');
+            const store = tx.objectStore(PENDING_OPS_STORE_NAME);
+            const mismatched: PendingFinancialOperation[] = [];
+            const req = store.getAll();
+            req.onsuccess = () => {
+                const all = (req.result || []) as PendingFinancialOperation[];
+                for (const op of all) {
+                    if (shouldMark(op)) {
+                        const updated: PendingFinancialOperation = {
+                            ...op,
+                            status: 'NEEDS_ATTENTION',
+                            errorCode: 'DATABASE_EPOCH_MISMATCH',
+                            updatedAt: now
+                        };
+                        store.put(updated);
+                        mismatched.push(updated);
+                    }
+                }
+            };
+            req.onerror = () => reject(req.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+            tx.oncomplete = () => resolve(mismatched);
+            tx.onerror = () => reject(tx.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+            tx.onabort = () => reject(tx.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+        });
     }
 };

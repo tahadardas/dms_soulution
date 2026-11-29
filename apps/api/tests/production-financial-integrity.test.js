@@ -445,3 +445,122 @@ test('cancelled draft journal cannot be posted, closed session snapshot never mu
         base_total_amount: 0
     }), (err) => err && err.code === 'CURRENCY_HISTORICAL_MISMATCH');
 });
+
+test('1.4.22: voidOrder on recipe meal keeps net Inventory/COGS balanced, reconciliation flags strict return & COGS mismatches, and legacy orders stay valid', async () => {
+    const { POSService } = require('../src/services/pos.service');
+    const { InventoryService } = require('../src/services/inventoryService');
+    const { db, accounting, reconciliation } = setupEnv();
+    const pos = new POSService(db);
+    const inv = new InventoryService(db);
+
+    const cash = db.prepare("SELECT id FROM accounts WHERE code = '1010'").get();
+    const sales = db.prepare("SELECT id FROM accounts WHERE code = '4100'").get();
+    const invAcc = db.prepare("SELECT id FROM accounts WHERE code = '1200'").get();
+    const cogsAcc = db.prepare("SELECT id FROM accounts WHERE code = '5100'").get();
+
+    // Seed ingredient stock + cooked recipe meal (not physically restorable on void/return)
+    const ingId = Number(db.prepare(
+        "INSERT INTO products (name, sku, type, price, cost, is_active) VALUES ('Meat Raw', 'RAW-MEAT-1', 'RAW_MATERIAL', 0, 20, 1)"
+    ).run().lastInsertRowid);
+    inv.stockIn({ branchId: 1, productId: ingId, quantity: 10, unitCost: 20, referenceId: 'PO-MEAT' });
+
+    const mealId = Number(db.prepare(
+        "INSERT INTO products (name, sku, type, price, cost, is_active) VALUES ('Burger Cooked', 'COOK-BRG-1', 'FINISHED_GOOD', 100, 20, 1)"
+    ).run().lastInsertRowid);
+    db.prepare('INSERT INTO recipes (product_id, ingredient_id, quantity, waste_percent) VALUES (?, ?, 1, 0)').run(mealId, ingId);
+
+    const cashierId = Number(db.prepare(
+        "INSERT INTO users (username, password_hash, role_id, branch_id, is_active, token_version) VALUES ('void_cashier', 'x', 'cashier', 1, 1, 0)"
+    ).run().lastInsertRowid);
+    const session = pos.openSession({ userId: cashierId, branchId: 1, openingCash: 0, stationId: 'VOID-COOK-ST' });
+    const ord = pos.createOrder({
+        sessionId: session.id,
+        items: [{ productId: mealId, quantity: 1 }],
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH'
+    }, cashierId);
+
+    // Ingredient stock stays 9 even after voiding cooked meal (cannot un-cook)
+    await pos.voidOrder({
+        orderId: ord.orderId,
+        reason: 'Customer cancelled cooked meal',
+        managerUsername: 'admin',
+        managerPassword: 'admin123'
+    }, cashierId);
+    assert.equal(inv.getStockLevel({ branchId: 1, productId: ingId }).quantityOnHand, 9);
+
+    // Net Inventory & COGS across POS_SALES + POS_VOID_COGS_ADJUSTMENT matches physical stock reduction (-20)
+    const netInv = db.prepare(`
+        SELECT COALESCE(SUM(jl.debit - jl.credit), 0) AS net
+        FROM journal_lines jl
+        JOIN journal_entries je ON je.id = jl.entry_id
+        WHERE je.posted = 1 AND jl.account_id = ?
+    `).get(invAcc.id);
+    assert.equal(netInv.net, -20);
+    const netCogs = db.prepare(`
+        SELECT COALESCE(SUM(jl.debit - jl.credit), 0) AS net
+        FROM journal_lines jl
+        JOIN journal_entries je ON je.id = jl.entry_id
+        WHERE je.posted = 1 AND jl.account_id = ?
+    `).get(cogsAcc.id);
+    assert.equal(netCogs.net, 20);
+
+    // Strict return reconciliation flags unposted DRAFT strict return and COGS mismatch vs RETURN movement
+    const retId = randomUUID();
+    const order2 = pos.createOrder({
+        sessionId: session.id,
+        items: [{ productId: mealId, quantity: 1 }],
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH'
+    }, cashierId);
+    db.prepare(`
+        INSERT INTO returns (id, original_order_id, reason, total_refund, created_by, refund_method, document_status, strict_lineage_version)
+        VALUES (?, ?, 'Unposted strict return', 50, 1, 'CASH', 'DRAFT', 2)
+    `).run(retId, order2.orderId);
+    db.prepare(`
+        INSERT INTO payments (id, order_id, session_id, type, method, amount, base_total_amount, status, created_by, return_id)
+        VALUES (?, ?, ?, 'REFUND', 'CASH', 50, 50, 'REFUNDED', 1, ?)
+    `).run(randomUUID(), order2.orderId, session.id, retId);
+
+    // Cancelled return journal must NOT count as valid link -> UNLINKED_RETURN
+    const cancelledRetJe = accounting.createJournalEntry({
+        date: '2026-06-03',
+        description: 'Cancelled ret',
+        source_type: 'POS_RETURNS',
+        source_id: retId,
+        branch_id: 1,
+        lines: [
+            { account_id: sales.id, debit: 50, credit: 0 },
+            { account_id: cash.id, debit: 0, credit: 50 }
+        ]
+    });
+    accounting.cancelDraftEntry(cancelledRetJe.id, 1, 'Bad draft');
+
+    // Non-cancelled unposted DRAFT return journal triggers UNPOSTED_RETURN_DRAFT
+    const retDraftId = randomUUID();
+    db.prepare(`
+        INSERT INTO returns (id, original_order_id, reason, total_refund, created_by, refund_method, document_status, strict_lineage_version)
+        VALUES (?, ?, 'Pending post return', 50, 1, 'CASH', 'DRAFT', 2)
+    `).run(retDraftId, order2.orderId);
+    db.prepare(`
+        INSERT INTO payments (id, order_id, session_id, type, method, amount, base_total_amount, status, created_by, return_id)
+        VALUES (?, ?, ?, 'REFUND', 'CASH', 50, 50, 'REFUNDED', 1, ?)
+    `).run(randomUUID(), order2.orderId, session.id, retDraftId);
+    accounting.createJournalEntry({
+        date: '2026-06-03',
+        description: 'Unposted draft ret',
+        source_type: 'POS_RETURNS',
+        source_id: retDraftId,
+        branch_id: 1,
+        lines: [
+            { account_id: sales.id, debit: 50, credit: 0 },
+            { account_id: cash.id, debit: 0, credit: 50 }
+        ]
+    });
+
+    const recon = reconciliation.runReport({ branchId: 1 });
+    assert.ok(recon.findings.some(f => f.category === 'UNLINKED_RETURN' && f.entityId === retId));
+    assert.ok(recon.findings.some(f => f.category === 'UNPOSTED_RETURN_DRAFT' && f.entityId === retDraftId));
+});

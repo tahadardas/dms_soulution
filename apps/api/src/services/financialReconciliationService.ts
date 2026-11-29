@@ -187,6 +187,12 @@ export class FinancialReconciliationService {
         }
 
         // 3e. Returns & refund payments must link to POS_RETURNS where source_id = return.id (NOT order.id)
+        const hasStrictLineageCol = (this.db.prepare('PRAGMA table_info(returns)').all() as Array<{ name: string }>)
+            .some(col => col.name === 'strict_lineage_version');
+        const hasCancelledCol = (this.db.prepare('PRAGMA table_info(journal_entries)').all() as Array<{ name: string }>)
+            .some(col => col.name === 'cancelled_at');
+        const activeJeJoinFilter = hasCancelledCol ? 'AND je.cancelled_at IS NULL' : '';
+
         const unlinkedReturns = this.db.prepare(`
             SELECT r.id AS return_id, r.original_order_id AS order_id, o.branch_id, COALESCE(r.base_total_amount, r.total_refund) AS base_amount
             FROM returns r
@@ -195,6 +201,7 @@ export class FinancialReconciliationService {
                 SELECT 1 FROM journal_entries je
                 WHERE je.source_id = r.id
                   AND je.source_type = 'POS_RETURNS'
+                  ${activeJeJoinFilter}
             )
             ${branchFilter('o')}
         `).all(...branchParam) as any[];
@@ -205,8 +212,29 @@ export class FinancialReconciliationService {
                 entityType: 'RETURN',
                 entityId: String(row.return_id),
                 branchId: row.branch_id ?? null,
-                message: `Return ${row.return_id} for order ${row.order_id} has no matching POS_RETURNS journal entry (source_id = return.id).`,
+                message: `Return ${row.return_id} for order ${row.order_id} has no valid non-cancelled POS_RETURNS journal entry (source_id = return.id).`,
                 details: { orderId: row.order_id, baseAmount: row.base_amount }
+            });
+        }
+
+        const draftPendingReturns = this.db.prepare(`
+            SELECT r.id AS return_id, r.original_order_id AS order_id, o.branch_id, je.id AS entry_id
+            FROM returns r
+            JOIN orders o ON o.id = r.original_order_id
+            JOIN journal_entries je ON je.source_id = r.id AND je.source_type = 'POS_RETURNS'
+            WHERE je.posted = 0
+              ${hasCancelledCol ? 'AND je.cancelled_at IS NULL' : ''}
+              ${branchFilter('o')}
+        `).all(...branchParam) as any[];
+        for (const row of draftPendingReturns) {
+            findings.push({
+                category: 'UNPOSTED_RETURN_DRAFT',
+                severity: 'WARNING',
+                entityType: 'RETURN',
+                entityId: String(row.return_id),
+                branchId: row.branch_id ?? null,
+                message: `Return ${row.return_id} journal entry ${row.entry_id} is DRAFT awaiting posting.`,
+                details: { orderId: row.order_id, journalEntryId: row.entry_id }
             });
         }
 
@@ -219,7 +247,7 @@ export class FinancialReconciliationService {
                 FROM payments p
                 JOIN orders o ON o.id = p.order_id
                 LEFT JOIN returns r ON r.id = p.return_id
-                LEFT JOIN journal_entries je ON je.source_id = r.id AND je.source_type = 'POS_RETURNS'
+                LEFT JOIN journal_entries je ON je.source_id = r.id AND je.source_type = 'POS_RETURNS' ${activeJeJoinFilter}
                 WHERE p.type = 'REFUND'
                   AND p.status = 'REFUNDED'
                   AND p.return_id IS NOT NULL
@@ -242,6 +270,35 @@ export class FinancialReconciliationService {
                 });
             }
 
+            if (hasStrictLineageCol) {
+                const strictReturnsMissingPayments = this.db.prepare(`
+                    SELECT r.id AS return_id, r.original_order_id AS order_id, o.branch_id,
+                           COALESCE(r.base_total_amount, r.total_refund) AS return_amount
+                    FROM returns r
+                    JOIN orders o ON o.id = r.original_order_id
+                    WHERE COALESCE(r.strict_lineage_version, 1) >= 2
+                      AND COALESCE(r.base_total_amount, r.total_refund) > 0.01
+                      AND NOT EXISTS (
+                          SELECT 1 FROM payments p
+                          WHERE p.return_id = r.id
+                            AND p.type = 'REFUND'
+                            AND p.status = 'REFUNDED'
+                      )
+                      ${branchFilter('o')}
+                `).all(...branchParam) as any[];
+                for (const row of strictReturnsMissingPayments) {
+                    findings.push({
+                        category: 'UNLINKED_PAYMENT',
+                        severity: 'CRITICAL',
+                        entityType: 'RETURN',
+                        entityId: String(row.return_id),
+                        branchId: row.branch_id ?? null,
+                        message: `Non-zero return ${row.return_id} has no linked REFUND payment row.`,
+                        details: { orderId: row.order_id, returnAmount: row.return_amount }
+                    });
+                }
+            }
+
             const mismatchedReturnTotals = this.db.prepare(`
                 SELECT r.id AS return_id, r.original_order_id AS order_id, o.branch_id,
                        COALESCE(r.base_total_amount, r.total_refund) AS return_amount,
@@ -251,7 +308,10 @@ export class FinancialReconciliationService {
                 LEFT JOIN payments p ON p.return_id = r.id AND p.type = 'REFUND' AND p.status = 'REFUNDED'
                 GROUP BY r.id
                 HAVING ABS(COALESCE(r.base_total_amount, r.total_refund) - COALESCE(SUM(COALESCE(p.base_total_amount, p.amount)), 0)) > 0.05
-                   AND EXISTS (SELECT 1 FROM payments p2 WHERE p2.return_id = r.id)
+                   AND (
+                       EXISTS (SELECT 1 FROM payments p2 WHERE p2.return_id = r.id)
+                       ${hasStrictLineageCol ? 'OR COALESCE(r.strict_lineage_version, 1) >= 2' : ''}
+                   )
                 ${branchId !== null ? ' AND o.branch_id = ?' : ''}
             `).all(...branchParam) as any[];
             for (const row of mismatchedReturnTotals) {
@@ -264,6 +324,58 @@ export class FinancialReconciliationService {
                     message: `Return ${row.return_id} refund payments (${row.refund_payments_total}) do not match return total (${row.return_amount}).`,
                     details: { orderId: row.order_id, returnAmount: row.return_amount, refundPaymentsTotal: row.refund_payments_total }
                 });
+            }
+
+            const inventoryAccountRow = this.db.prepare("SELECT id FROM accounts WHERE code = '1200' LIMIT 1").get() as { id?: number } | undefined;
+            if (inventoryAccountRow?.id) {
+                const returnCogsMismatches = this.db.prepare(`
+                    SELECT
+                        r.id AS return_id,
+                        r.original_order_id AS order_id,
+                        o.branch_id,
+                        COALESCE((
+                            SELECT SUM(ABS(COALESCE(im.base_quantity, im.quantity)) * COALESCE(im.unit_cost, 0))
+                            FROM inventory_movements im
+                            WHERE im.reference_id = r.id
+                              AND im.type = 'RETURN'
+                        ), 0) AS movement_cost,
+                        COALESCE((
+                            SELECT SUM(jl.debit)
+                            FROM journal_entries je
+                            JOIN journal_lines jl ON jl.entry_id = je.id
+                            WHERE je.source_id = r.id
+                              AND je.source_type = 'POS_RETURNS'
+                              ${activeJeJoinFilter}
+                              AND jl.account_id = ?
+                        ), 0) AS journal_inventory_debit
+                    FROM returns r
+                    JOIN orders o ON o.id = r.original_order_id
+                    WHERE 1=1
+                      ${branchFilter('o')}
+                `).all(inventoryAccountRow.id, ...branchParam) as Array<{
+                    return_id: string;
+                    order_id: string;
+                    branch_id: number | null;
+                    movement_cost: number;
+                    journal_inventory_debit: number;
+                }>;
+                for (const row of returnCogsMismatches) {
+                    if (Math.abs(Number(row.movement_cost || 0) - Number(row.journal_inventory_debit || 0)) > 0.05) {
+                        findings.push({
+                            category: 'RETURN_INVENTORY_COGS_MISMATCH',
+                            severity: 'CRITICAL',
+                            entityType: 'RETURN',
+                            entityId: String(row.return_id),
+                            branchId: row.branch_id ?? null,
+                            message: `Return ${row.return_id} restored inventory movement cost (${row.movement_cost}) differs from journal inventory debit (${row.journal_inventory_debit}).`,
+                            details: {
+                                orderId: row.order_id,
+                                movementCost: row.movement_cost,
+                                journalInventoryDebit: row.journal_inventory_debit
+                            }
+                        });
+                    }
+                }
             }
 
             const legacyNullReturnIdRefunds = this.db.prepare(`

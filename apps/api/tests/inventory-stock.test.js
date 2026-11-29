@@ -295,3 +295,74 @@ test('adjustStock and transferStock are idempotent with clientOperationUuid and 
 
     db.close();
 });
+
+test('1.4.22: processReturn uses exact order_line_inventory_allocations, respects branch/cap, and throws INVENTORY_LINEAGE_REVIEW_REQUIRED when historical cost is missing', () => {
+    const { db, admin } = createDb();
+    const { randomUUID } = require('node:crypto');
+    const inventoryService = new InventoryService(db);
+    const posService = new POSService(db);
+
+    const productId = createProduct(db, 'Juice Bottle', 'INV-ALLOC-1', 'FINISHED_GOOD', 0, 25);
+    // Batch 1 at cost 10 (qty 2), then sell line 1 (qty 2); later restock at cost 30 (qty 2), add line 2 (qty 2)
+    inventoryService.stockIn({ branchId: 1, productId, quantity: 2, unitCost: 10, referenceId: 'PO-B1' });
+    const session = posService.openSession({ userId: admin.id, branchId: 1, openingCash: 0, stationId: 'ALLOC-ST' });
+
+    const { TableService } = require('../src/services/table.service');
+    const tableSvc = new TableService(db);
+    const area = tableSvc.createArea({ name: 'Alloc Hall' });
+    const tableId = tableSvc.createTable({ areaId: area.id, tableNumber: 'T-ALLOC', seats: 4 }).id;
+    tableSvc.openTable(tableId, admin.id);
+
+    const check = posService.createOrder({
+        sessionId: session.id,
+        orderType: 'DINE_IN',
+        paymentMode: 'PAY_LATER',
+        paymentMethod: 'CASH',
+        tableId,
+        items: [{ productId, quantity: 2 }]
+    }, admin.id);
+    const line1 = db.prepare('SELECT id FROM order_lines WHERE order_id = ?').get(check.orderId);
+
+    // Restock at higher unit cost 30 (stock currently 0, so WAC becomes 30) and add second line on same product
+    inventoryService.stockIn({ branchId: 1, productId, quantity: 2, unitCost: 30, referenceId: 'PO-B2' });
+    posService.addItemsToCheck(check.orderId, [{ productId, quantity: 2 }], admin.id, {
+        sessionId: session.id,
+        clientOperationUuid: randomUUID()
+    });
+    const lines = db.prepare('SELECT id, cost_at_time FROM order_lines WHERE order_id = ? ORDER BY id ASC').all(check.orderId);
+    assert.equal(lines.length, 2);
+    assert.equal(lines[0].cost_at_time, 10);
+    assert.equal(lines[1].cost_at_time, 30);
+
+    // Returning from line 1 MUST restore at 10 (its own allocation), even though later WAC is 30!
+    const retLine1 = inventoryService.processReturn(productId, 1, randomUUID(), 1, admin.id, 999, {
+        originalOrderId: check.orderId,
+        orderLineId: lines[0].id
+    });
+    assert.equal(retLine1.unitCost, 10);
+    assert.equal(retLine1.totalCost, 10);
+
+    // Requesting qty exceeding remaining allocated quantity on line 1 is capped strictly at remaining (1)
+    const retLine1Cap = inventoryService.processReturn(productId, 5, randomUUID(), 1, admin.id, undefined, {
+        originalOrderId: check.orderId,
+        orderLineId: lines[0].id
+    });
+    assert.equal(retLine1Cap.totalCost, 10);
+
+    // Missing historical unit_cost on a pre-allocation movement throws INVENTORY_LINEAGE_REVIEW_REQUIRED instead of guessing current WAC
+    const legacyOrdId = randomUUID();
+    db.prepare(`
+        INSERT INTO orders (id, session_id, branch_id, order_number, status, total_amount, order_type, payment_status, payment_method)
+        VALUES (?, ?, 1, 'LEG-MISSING-COST', 'COMPLETED', 50, 'TAKEAWAY', 'PAID', 'CASH')
+    `).run(legacyOrdId, session.id);
+    db.prepare(`
+        INSERT INTO inventory_movements (id, product_id, type, quantity, base_quantity, unit_cost, reference_id, branch_id, date)
+        VALUES (?, ?, 'SALE', -1, -1, NULL, ?, 1, datetime('now'))
+    `).run(randomUUID(), productId, legacyOrdId);
+    assert.throws(
+        () => inventoryService.processReturn(productId, 1, randomUUID(), 1, admin.id, undefined, { originalOrderId: legacyOrdId }),
+        (err) => err && err.code === 'INVENTORY_LINEAGE_REVIEW_REQUIRED'
+    );
+
+    db.close();
+});

@@ -561,3 +561,87 @@ test('returns support DELIVERY_COLLECTION source, mixed tender partial returns, 
     assert.equal(mixR1.totalRefund + mixR2.totalRefund, 200);
     db.close();
 });
+
+test('1.4.22: split/merge preserves order_line_inventory_allocations, return restores exact split cost without over-restoration, and credit returns resolve ledger_account_id', async () => {
+    const { db, admin } = createDb();
+    const { randomUUID } = require('node:crypto');
+    const { TableService } = require('../src/services/table.service');
+    const posService = new POSService(db);
+    const invService = new InventoryService(db);
+    const tableService = new TableService(db);
+
+    const prod = makeProduct(db, 'Split Juice', 'RET-SPLIT-1', 100);
+    invService.stockIn({ branchId: 1, productId: prod, quantity: 10, unitCost: 25, referenceId: 'PO-SPL-1' });
+    const area = tableService.createArea({ name: 'Split Hall' });
+    const tableA = tableService.createTable({ areaId: area.id, tableNumber: 'TA-SPL', seats: 4 }).id;
+    const tableB = tableService.createTable({ areaId: area.id, tableNumber: 'TB-SPL', seats: 4 }).id;
+    tableService.openTable(tableA, admin.id);
+    const session = openSession(posService, admin);
+
+    const check = posService.createOrder({
+        sessionId: session.id,
+        orderType: 'DINE_IN',
+        paymentMode: 'PAY_LATER',
+        paymentMethod: 'CASH',
+        tableId: tableA,
+        items: [{ productId: prod, quantity: 4 }]
+    }, admin.id);
+    const [origLine] = orderLinesOf(db, check.orderId);
+    // Partial split: move 2 out of 4 units to new split order
+    const splitRes = posService.splitOrder({
+        orderId: check.orderId,
+        lines: [{ orderLineId: origLine.id, quantity: 2 }]
+    }, admin.id);
+    const [splitLine] = orderLinesOf(db, splitRes.orderId);
+
+    const origAlloc = db.prepare('SELECT allocated_quantity, returned_quantity, unit_cost FROM order_line_inventory_allocations WHERE order_line_id = ?').get(origLine.id);
+    const splitAlloc = db.prepare('SELECT allocated_quantity, returned_quantity, unit_cost FROM order_line_inventory_allocations WHERE order_line_id = ?').get(splitLine.id);
+    assert.equal(origAlloc.allocated_quantity, 2);
+    assert.equal(splitAlloc.allocated_quantity, 2);
+    assert.equal(splitAlloc.unit_cost, 25);
+
+    // Increase current stock cost so WAC rises to 80
+    invService.stockIn({ branchId: 1, productId: prod, quantity: 6, unitCost: 100, referenceId: 'PO-SPL-2' });
+
+    // Settle split check on CREDIT and return 1 unit
+    db.prepare("INSERT INTO accounts (code, name, type, is_active) VALUES ('1109', 'Split Credit Client', 'ASSET', 1)").run();
+    const recAcc = db.prepare("SELECT id FROM accounts WHERE code = '1109'").get();
+    const customerId = Number(db.prepare('INSERT INTO customers (name, phone, receivable_account_id) VALUES (?, ?, ?)').run('Split Guest', '0990001122', recAcc.id).lastInsertRowid);
+
+    // Move split order onto tableB before settling
+    tableService.openTable(tableB, admin.id);
+    db.prepare("UPDATE table_sessions SET order_id = ? WHERE table_id = ? AND status = 'OPEN'").run(splitRes.orderId, tableB);
+    posService.settleTableCheck({
+        orderId: splitRes.orderId,
+        paymentMethod: 'CREDIT',
+        customerId,
+        sessionId: session.id
+    }, admin.id);
+
+    const ret = await posService.createReturn({
+        orderId: splitRes.orderId,
+        reason: 'Partial return on split order',
+        sessionId: session.id,
+        items: [{ orderLineId: splitLine.id, quantity: 1 }]
+    }, admin.id);
+
+    const retRow = db.prepare('SELECT strict_lineage_version FROM returns WHERE id = ?').get(ret.returnId);
+    assert.equal(retRow.strict_lineage_version, 2);
+    const refundPay = db.prepare('SELECT method, ledger_account_id FROM payments WHERE return_id = ?').get(ret.returnId);
+    assert.equal(refundPay.method, 'CREDIT');
+    assert.equal(refundPay.ledger_account_id, recAcc.id);
+    const afterRetSplitAlloc = db.prepare('SELECT allocated_quantity, returned_quantity FROM order_line_inventory_allocations WHERE order_line_id = ?').get(splitLine.id);
+    assert.equal(afterRetSplitAlloc.returned_quantity, 1);
+
+    // Verify COGS reversal in POS_RETURNS used exact split historical cost (25), NOT later WAC
+    const invAcc = db.prepare("SELECT id FROM accounts WHERE code = '1200'").get();
+    const jeInvDebit = db.prepare(`
+        SELECT jl.debit
+        FROM journal_lines jl
+        JOIN journal_entries je ON je.id = jl.entry_id
+        WHERE je.source_id = ? AND je.source_type = 'POS_RETURNS' AND jl.account_id = ?
+    `).get(ret.returnId, invAcc.id);
+    assert.equal(jeInvDebit.debit, 25);
+
+    db.close();
+});

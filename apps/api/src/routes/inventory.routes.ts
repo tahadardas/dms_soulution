@@ -8,6 +8,7 @@ import { authenticate } from '../middleware/auth';
 import { requireAnyPermission, requirePermission } from '../middleware/rbac';
 import { auditAction } from '../middleware/audit';
 import { PERMISSIONS } from '../config/permissions';
+import { assertFinancialRequestIdentity, isProtectedFinancialMutationRoute } from '../db/databaseEpoch';
 import { resolveUploadsDirectory } from '../config/storagePaths';
 import { StocktakeService } from '../services/stocktakeService';
 import { AccessScopeService } from '../services/accessScopeService';
@@ -67,6 +68,17 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
         if (error instanceof AppError) return sendAppError(reply, error);
         return reply.code(400).send({ error: getErrorMessage(error) });
     };
+
+    fastify.addHook('onRequest', async (request, reply) => {
+        if (isProtectedFinancialMutationRoute(request.method, request.url) && !(request as any).__dmsEpochVerified) {
+            try {
+                assertFinancialRequestIdentity(request.headers, db);
+                (request as any).__dmsEpochVerified = true;
+            } catch (err) {
+                return sendScopedError(reply, err);
+            }
+        }
+    });
 
     // Strict numerics: z.number() rejects numeric strings, NaN and Infinity —
     // nothing coerces silently to 0, and actual counts can never be negative.

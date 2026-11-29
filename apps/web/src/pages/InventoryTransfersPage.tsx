@@ -10,12 +10,12 @@ import { useAuth } from '../context/AuthContext';
 import {
     pendingFinancialOperationService,
     isUncertainSubmissionError,
+    isDefinitePreCommitRejection,
     type PendingFinancialOperation
 } from '../services/pendingFinancialOperationService';
 import {
     ensureServerIdentityInfo,
-    getCachedDatabaseEpoch,
-    getCachedInstallationId,
+    requireVerifiedServerIdentity,
     resolveActiveApiBaseUrl
 } from '../services/outboxSyncService';
 import '../styles/InventoryTransfersPage.css';
@@ -78,8 +78,12 @@ export const InventoryTransfersPage: React.FC = () => {
         let cancelled = false;
         void (async () => {
             await pendingFinancialOperationService.recoverInterruptedOnStartup();
+            const identity = await ensureServerIdentityInfo(resolveActiveApiBaseUrl());
+            if (!identity?.installationId || !identity.databaseEpoch) return;
             const existing = await pendingFinancialOperationService.findActiveForContext({
                 operationType: 'INVENTORY_TRANSFER',
+                installationId: identity.installationId,
+                databaseEpoch: identity.databaseEpoch,
                 userId: user.id,
                 branchId: Number(fromBranch || user.branch_id || 1)
             });
@@ -156,20 +160,20 @@ export const InventoryTransfersPage: React.FC = () => {
 
         submitLockRef.current = true;
         setIsSaving(true);
+        let activeOpId = pendingOp?.operationId;
         try {
             const baseUrl = resolveActiveApiBaseUrl();
-            const identity = await ensureServerIdentityInfo(baseUrl);
-            const installationId = identity?.installationId || getCachedInstallationId(baseUrl) || 'local';
-            const databaseEpoch = identity?.databaseEpoch || getCachedDatabaseEpoch(baseUrl) || 'unknown';
+            const identity = await requireVerifiedServerIdentity(baseUrl, { requireLiveIdentity: true });
             const { operation, blockedByUnresolved } = await pendingFinancialOperationService.prepareOperation({
                 operationType: 'INVENTORY_TRANSFER',
-                installationId,
-                databaseEpoch,
+                installationId: identity.installationId,
+                databaseEpoch: identity.databaseEpoch,
                 userId: Number(user?.id || 0),
                 branchId: Number(fromBranch),
                 payload,
                 existingOperationId: pendingOp?.operationId
             });
+            activeOpId = operation.operationId;
             if (blockedByUnresolved) {
                 setPendingOp(operation);
                 setError(t('errors.api.codes.operationUncertain', 'لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.'));
@@ -181,6 +185,11 @@ export const InventoryTransfersPage: React.FC = () => {
 
             const res = await api('/inventory/transfers', {
                 method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-DMS-Database-Epoch': operation.databaseEpoch,
+                    'X-DMS-Installation-Id': operation.installationId
+                },
                 body: JSON.stringify({
                     ...sendPayload,
                     clientOperationUuid: operation.operationId
@@ -195,17 +204,20 @@ export const InventoryTransfersPage: React.FC = () => {
             setDescription('');
             loadRecent();
         } catch (err: any) {
-            if (pendingOp?.operationId && isUncertainSubmissionError(err)) {
-                const updated = await pendingFinancialOperationService.markUncertain(pendingOp.operationId, err?.code || 'OPERATION_UNCERTAIN');
+            if (activeOpId && isUncertainSubmissionError(err)) {
+                const updated = await pendingFinancialOperationService.markUncertain(activeOpId, err?.code || 'OPERATION_UNCERTAIN');
                 if (updated) setPendingOp(updated);
                 const message = t('errors.api.codes.operationUncertain', 'لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.');
                 setError(message);
                 toast.error(message);
             } else {
                 const code = err?.code;
-                if (pendingOp?.operationId && code && code !== 'OPERATION_UNCERTAIN') {
-                    await pendingFinancialOperationService.markRejected(pendingOp.operationId, code);
+                if (activeOpId && isDefinitePreCommitRejection(err)) {
+                    await pendingFinancialOperationService.markRejected(activeOpId, code);
                     setPendingOp(null);
+                } else if (activeOpId && (code === 'DATABASE_EPOCH_MISMATCH' || code === 'DATABASE_EPOCH_UNVERIFIED')) {
+                    const updated = await pendingFinancialOperationService.markNeedsAttention(activeOpId, code);
+                    if (updated) setPendingOp(updated);
                 }
                 const message = err?.message || t('errors.inventory.transferCreateFailed');
                 setError(message);

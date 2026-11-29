@@ -3,7 +3,7 @@ import { getDatabaseInstance, openDatabase, resetDatabaseInstance, resolveDbPath
 import { migrateDatabase } from './db/migrate';
 import { seedDatabase } from './db/seed';
 import { getOrCreateDatabaseEpoch } from './db/databaseEpoch';
-import { recoverInterruptedRestore, removeRestoreManifest, writeRestoreManifest, readRestoreManifest } from './db/restoreRecovery';
+import { recoverInterruptedRestore } from './db/restoreRecovery';
 
 const recordApplicationRelease = (db: DatabaseType): void => {
     const version = process.env.DMS_APP_VERSION?.trim();
@@ -18,15 +18,10 @@ const recordApplicationRelease = (db: DatabaseType): void => {
 export const initDB = (): DatabaseType => {
     const dbPath = resolveDbPath();
     recoverInterruptedRestore(dbPath);
-    const pendingManifest = dbPath !== ':memory:' ? readRestoreManifest(dbPath) : null;
     const db = openDatabase(dbPath);
     migrateDatabase(db, { dbPath });
     seedDatabase(db);
     getOrCreateDatabaseEpoch(dbPath);
-    if (pendingManifest && pendingManifest.stage === 'RESTORED') {
-        writeRestoreManifest({ ...pendingManifest, stage: 'COMPLETED' });
-        removeRestoreManifest(dbPath);
-    }
     // SQLite 3.46+ bounds the ANALYZE work performed by optimize. The 0x10002
     // startup mask also considers tables not queried by this fresh connection,
     // keeping planner statistics current after additive application upgrades.

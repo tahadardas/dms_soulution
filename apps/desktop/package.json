@@ -1,6 +1,6 @@
 {
   "name": "@dms/desktop",
-  "version": "1.4.21",
+  "version": "1.4.22",
   "description": "DMS SOULUTION POS - Desktop Application",
   "author": "DMS Team",
   "main": "dist/main.js",

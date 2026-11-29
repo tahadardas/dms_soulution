@@ -9,6 +9,7 @@ import { getOrCreateDatabaseEpoch, setDatabaseEpoch } from '../db/databaseEpoch'
 import {
     removeRestoreManifest,
     type RestoreManifest,
+    verifyValidDmsDatabase,
     writeRestoreManifest
 } from '../db/restoreRecovery';
 import {
@@ -190,7 +191,7 @@ export class BackupService {
             if (!fs.existsSync(backupPath)) {
                 throw new Error('Backup file not found');
             }
-            this.assertIntegrity(backupPath);
+            verifyValidDmsDatabase(backupPath);
 
             await waitForRestoreDrain();
 
@@ -207,12 +208,12 @@ export class BackupService {
 
             // Capture and verify consistent safety snapshot BEFORE touching active DB file.
             await this.db.backup(safetyBackupPath);
-            this.assertIntegrity(safetyBackupPath);
+            verifyValidDmsDatabase(safetyBackupPath);
             safetyBackupVerified = true;
 
             // Create and verify staged restore file before closing SQLite and swapping.
             fs.copyFileSync(backupPath, stagedRestorePath);
-            this.assertIntegrity(stagedRestorePath);
+            verifyValidDmsDatabase(stagedRestorePath);
 
             writeRestoreManifest({ ...baseManifest(), stage: 'PREPARED' });
 
@@ -233,7 +234,7 @@ export class BackupService {
                     fs.renameSync(dbPath, displacedOriginalPath);
                 }
                 fs.renameSync(stagedRestorePath, dbPath);
-                this.assertIntegrity(dbPath);
+                verifyValidDmsDatabase(dbPath);
 
                 setDatabaseEpoch(dbPath, nextEpoch);
                 writeRestoreManifest({ ...baseManifest(), stage: 'RESTORED' });
@@ -241,10 +242,7 @@ export class BackupService {
                 restoreSucceeded = true;
                 restartRequired = true;
                 markRestartRequired();
-                fs.rmSync(displacedOriginalPath, { force: true });
-                fs.rmSync(safetyBackupPath, { force: true });
-                writeRestoreManifest({ ...baseManifest(), stage: 'COMPLETED' });
-                removeRestoreManifest(dbPath);
+                // Rescue files and RESTORED manifest are preserved intentionally until API startup finalizes restore.
             } catch (restoreErr) {
                 fs.rmSync(stagedRestorePath, { force: true });
                 this.removeSidecarFiles(dbPath);
@@ -260,9 +258,9 @@ export class BackupService {
 
                 if (rescueSource) {
                     try {
-                        this.assertIntegrity(rescueSource);
+                        verifyValidDmsDatabase(rescueSource);
                         fs.copyFileSync(rescueSource, dbPath);
-                        this.assertIntegrity(dbPath);
+                        verifyValidDmsDatabase(dbPath);
                         setDatabaseEpoch(dbPath, previousEpoch);
                         rollbackSucceeded = true;
                         restartRequired = true;
@@ -296,13 +294,13 @@ export class BackupService {
                 }
                 removeRestoreManifest(dbPath);
                 exitRestoreLock();
-            } else if (restoreSucceeded || rollbackSucceeded) {
+            } else if (!restoreSucceeded && rollbackSucceeded) {
                 fs.rmSync(displacedOriginalPath, { force: true });
                 fs.rmSync(safetyBackupPath, { force: true });
                 removeRestoreManifest(dbPath);
                 markRestartRequired();
             } else {
-                // Keep restore lock, manifest, and rescue backups untouched on unrecovered failure.
+                // Preserve rescue backups and manifest on both RESTORED (awaiting startup finalization) and unrecovered failure.
                 enterRestoreLock();
                 if (!restartRequired) {
                     markRestartRequired();

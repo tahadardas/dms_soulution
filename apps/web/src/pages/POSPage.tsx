@@ -37,12 +37,12 @@ import { POSAddonManagementModal, ProductAddonPickerModal } from './pos-componen
 import {
     pendingFinancialOperationService,
     isUncertainSubmissionError,
+    isDefinitePreCommitRejection,
     type PendingFinancialOperation
 } from '../services/pendingFinancialOperationService';
 import {
     ensureServerIdentityInfo,
-    getCachedDatabaseEpoch,
-    getCachedInstallationId,
+    requireVerifiedServerIdentity,
     resolveActiveApiBaseUrl
 } from '../services/outboxSyncService';
 
@@ -638,11 +638,17 @@ export const POSPage: React.FC = () => {
         setActiveCashMovementOp(null);
         if (!session || !user) return;
         const operationType = type === 'CASH_IN' ? 'POS_CASH_IN' : 'POS_CASH_OUT';
-        void pendingFinancialOperationService.findActiveForContext({
-            operationType,
-            userId: user.id,
-            branchId: session.branchId,
-            sessionId: session.id
+        void ensureServerIdentityInfo(resolveActiveApiBaseUrl()).then((identity) => {
+            if (!identity?.installationId || !identity.databaseEpoch) return;
+            return pendingFinancialOperationService.findActiveForContext({
+                operationType,
+                installationId: identity.installationId,
+                databaseEpoch: identity.databaseEpoch,
+                userId: user.id,
+                branchId: session.branchId,
+                stationId: session.stationId ?? undefined,
+                sessionId: session.id
+            });
         }).then((existing) => {
             if (!existing) return;
             setActiveCashMovementOp(existing);
@@ -693,9 +699,7 @@ export const POSPage: React.FC = () => {
         let operationId = activeCashMovementOp?.operationId;
         try {
             const baseUrl = resolveActiveApiBaseUrl();
-            const identity = await ensureServerIdentityInfo(baseUrl);
-            const installationId = identity?.installationId || getCachedInstallationId(baseUrl) || 'local';
-            const databaseEpoch = identity?.databaseEpoch || getCachedDatabaseEpoch(baseUrl) || 'unknown';
+            const identity = await requireVerifiedServerIdentity(baseUrl, { requireLiveIdentity: true });
             const rawPayload = {
                 sessionId: session.id,
                 amount,
@@ -705,8 +709,8 @@ export const POSPage: React.FC = () => {
 
             const { operation, blockedByUnresolved } = await pendingFinancialOperationService.prepareOperation({
                 operationType,
-                installationId,
-                databaseEpoch,
+                installationId: identity.installationId,
+                databaseEpoch: identity.databaseEpoch,
                 userId: user.id,
                 branchId: session.branchId,
                 stationId: session.stationId ?? undefined,
@@ -754,6 +758,11 @@ export const POSPage: React.FC = () => {
 
             const res = await api(cashMovementType === 'CASH_IN' ? '/pos/cash-in' : '/pos/cash-out', {
                 method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-DMS-Database-Epoch': operation.databaseEpoch,
+                    'X-DMS-Installation-Id': operation.installationId
+                },
                 body: JSON.stringify({
                     ...stablePayload,
                     clientOperationUuid: operation.operationId,
@@ -801,9 +810,12 @@ export const POSPage: React.FC = () => {
                 }
                 toast.error(t('errors.api.codes.operationUncertain', 'لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.'));
             } else {
-                if (operationId && err?.code) {
-                    await pendingFinancialOperationService.markRejected(operationId, err.code);
+                if (operationId && isDefinitePreCommitRejection(err)) {
+                    await pendingFinancialOperationService.markRejected(operationId, err?.code);
                     setActiveCashMovementOp(null);
+                } else if (operationId && (err?.code === 'DATABASE_EPOCH_MISMATCH' || err?.code === 'DATABASE_EPOCH_UNVERIFIED')) {
+                    const updated = await pendingFinancialOperationService.markNeedsAttention(operationId, err.code);
+                    if (updated) setActiveCashMovementOp(updated);
                 }
                 toast.error(msg || t('errors.pos.cashMovementFailed'));
             }

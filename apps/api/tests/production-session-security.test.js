@@ -404,7 +404,7 @@ test('legacy JWT without sid is rejected on 0075-migrated database and inactive 
     }, 101);
 
     assert.throws(
-        () => pos.addItemsToCheck(openCheck.orderId, [{ productId: inactiveProdId, quantity: 1 }], 101),
+        () => pos.addItemsToCheck(openCheck.orderId, [{ productId: inactiveProdId, quantity: 1 }], 101, { sessionId: session.id }),
         (err) => err && err.code === 'PRODUCT_INACTIVE'
     );
 });
@@ -543,4 +543,231 @@ test('1.4.21 Phase 21.1: lost-response lookup, scope mismatch, branch manager ap
         paymentMode: 'PAY_NOW',
         paymentMethod: 'CASH'
     }, 101), (err) => err && (err.code === 'SESSION_CLOSED' || err.code === 'SESSION_NOT_OPEN'));
+});
+
+test('1.4.22: financial routes enforce epoch headers, submitOrder coupon retry preserves hash, and missing legacy payload_hash is never blind-replayed', async () => {
+    const Fastify = require('fastify');
+    const { posRoutes } = require('../src/routes/pos.routes');
+    const { DiscountService } = require('../src/services/discount.service');
+    const { OperationIdempotencyService } = require('../src/services/operationIdempotencyService');
+    const {
+        assertFinancialRequestIdentity,
+        DATABASE_EPOCH_HEADER,
+        INSTALLATION_ID_HEADER,
+        getOrCreateDatabaseEpoch
+    } = require('../src/db/databaseEpoch');
+
+    const db = openTestDb();
+    const { prodId } = seedUsersAndProducts(db);
+    const pos = new POSService(db);
+    const discounts = new DiscountService(db);
+    const passHash = AuthService.hashPassword('StrongPass!123');
+    db.prepare(`
+        INSERT OR IGNORE INTO users (id, username, password_hash, role_id, branch_id, is_active, token_version)
+        VALUES (201, 'mgr_epoch', ?, 'supervisor', 1, 1, 0)
+    `).run(passHash);
+
+    const sOpen = pos.openSession({ userId: 101, branchId: 1, openingCash: 100, stationId: 'EPOCH-ST' });
+
+    // 1) Coupon submitOrder retry succeeds with identical originalRequest even though discount was applied internally
+    const rule = discounts.createRule({
+        name: 'Promo 10',
+        type: 'FIXED',
+        value: 10,
+        isActive: true
+    });
+    const coupon = discounts.createCoupon({
+        code: 'SAVE10',
+        discountRuleId: rule.id,
+        usageLimit: 1,
+        isActive: true
+    });
+    assert.ok(coupon.id);
+
+    const couponUuid = randomUUID();
+    const couponReq = {
+        sessionId: sOpen.id,
+        clientOrderUuid: couponUuid,
+        couponCode: 'SAVE10',
+        discountAmount: 0,
+        discountType: 'PERCENTAGE',
+        items: [{ productId: prodId, quantity: 1 }],
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH'
+    };
+    const submittedFirst = await pos.submitOrder(couponReq, 101);
+    assert.equal(submittedFirst.totalAmount, 140);
+    // Retry even after coupon usage count hit max_uses=1 AND without coupon error or false IDEMPOTENCY_CONFLICT
+    const submittedRetry = await pos.submitOrder(couponReq, 101);
+    assert.equal(submittedRetry.orderId, submittedFirst.orderId);
+    assert.equal(submittedRetry.idempotent, true);
+
+    // 2) Legacy order with missing payload_hash refuses blind write replay but keeps read-only lookup open
+    const legacyUuid = randomUUID();
+    const legacyOrder = pos.createOrder({
+        sessionId: sOpen.id,
+        clientOrderUuid: legacyUuid,
+        items: [{ productId: prodId, quantity: 1 }],
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH'
+    }, 101);
+    db.prepare('UPDATE orders SET payload_hash = NULL WHERE id = ?').run(legacyOrder.orderId);
+    assert.throws(() => pos.createOrder({
+        sessionId: sOpen.id,
+        clientOrderUuid: legacyUuid,
+        items: [{ productId: prodId, quantity: 1 }],
+        orderType: 'TAKEAWAY',
+        paymentMode: 'PAY_NOW',
+        paymentMethod: 'CASH'
+    }, 101), (err) => err && err.code === 'IDEMPOTENCY_OWNERSHIP_REVIEW_REQUIRED');
+    const opLookup = pos.getOperationStatusForActor(legacyUuid, 101, 'POS_ORDER');
+    assert.equal(opLookup.found, true);
+    assert.equal(opLookup.status, 'COMMITTED');
+
+    // 3) PolicyService assertApprovalStillValid rejects actor mismatch and null branch/amount bypass
+    const policy = new PolicyService(db);
+    const { token: mgrToken } = await policy.requireManagerApproval(
+        'mgr_epoch', 'StrongPass!123', 'VOID_ORDER', 'ORDER', legacyOrder.orderId, 101, 'Test', undefined,
+        { targetBranchId: 1, amount: 150 }
+    );
+    assert.throws(() => policy.assertApprovalStillValid(mgrToken, {
+        action: 'VOID_ORDER',
+        entityType: 'ORDER',
+        entityId: legacyOrder.orderId,
+        targetBranchId: 1,
+        amount: 150,
+        requestedBy: 102
+    }), (err) => err && err.code === 'FORBIDDEN');
+    assert.throws(() => policy.assertApprovalStillValid({ ...mgrToken, amount: null }, {
+        action: 'VOID_ORDER',
+        entityType: 'ORDER',
+        entityId: legacyOrder.orderId,
+        targetBranchId: 1,
+        amount: 150,
+        requestedBy: 101
+    }), (err) => err && err.code === 'SESSION_STATE_CHANGED');
+
+    // 4) OperationIdempotencyService enforces legacy missing-scope review & full sessionId+stationId matching
+    const idemp = new OperationIdempotencyService(db);
+    const legacyIdempKey = randomUUID();
+    db.prepare(`
+        INSERT INTO operation_idempotency (
+            operation_scope, idempotency_key, user_id, branch_id, session_id, station_id,
+            payload_hash, payload_hash_version, resource_type, resource_id, response_json, status
+        ) VALUES ('POS_CASH_IN', ?, 101, 1, NULL, NULL, 'h1', 1, 'CASH_MOVEMENT', 'cm-1', '{"ok":true}', 'COMMITTED')
+    `).run(legacyIdempKey);
+    assert.throws(() => idemp.lookup({
+        operationType: 'POS_CASH_IN',
+        userId: 101,
+        branchId: 1,
+        sessionId: sOpen.id,
+        stationId: 'EPOCH-ST'
+    }, legacyIdempKey, 'h1'), (err) => err && err.code === 'IDEMPOTENCY_OWNERSHIP_REVIEW_REQUIRED');
+
+    const fullScopeKey = randomUUID();
+    idemp.save({
+        operationType: 'POS_CASH_IN',
+        userId: 101,
+        branchId: 1,
+        sessionId: sOpen.id,
+        stationId: 'EPOCH-ST'
+    }, fullScopeKey, 'h2', 'CASH_MOVEMENT', 'cm-2', { ok: true }, 2);
+    assert.throws(() => idemp.lookup({
+        operationType: 'POS_CASH_IN',
+        userId: 101,
+        branchId: 1,
+        sessionId: sOpen.id
+    }, fullScopeKey, 'h2'), (err) => err && err.code === 'IDEMPOTENCY_SCOPE_MISMATCH');
+
+    const rejectedKey = randomUUID();
+    db.prepare(`
+        INSERT INTO operation_idempotency (
+            operation_scope, idempotency_key, user_id, branch_id, session_id, station_id,
+            payload_hash, payload_hash_version, resource_type, resource_id, status, error_code
+        ) VALUES ('POS_CASH_IN', ?, 101, 1, ?, 'EPOCH-ST', 'h3', 2, 'CASH_MOVEMENT', 'cm-3', 'REJECTED', 'VALIDATION_ERROR')
+    `).run(rejectedKey, sOpen.id);
+    assert.throws(() => idemp.lookup({
+        operationType: 'POS_CASH_IN',
+        userId: 101,
+        branchId: 1,
+        sessionId: sOpen.id,
+        stationId: 'EPOCH-ST'
+    }, rejectedKey, 'h3'), (err) => err && err.code === 'OPERATION_PREVIOUSLY_REJECTED');
+
+    const pendingKey = randomUUID();
+    db.prepare(`
+        INSERT INTO operation_idempotency (
+            operation_scope, idempotency_key, user_id, branch_id, session_id, station_id,
+            payload_hash, payload_hash_version, resource_type, resource_id, status
+        ) VALUES ('POS_CASH_IN', ?, 101, 1, ?, 'EPOCH-ST', 'h4', 2, 'CASH_MOVEMENT', 'cm-4', 'PENDING')
+    `).run(pendingKey, sOpen.id);
+    assert.throws(() => idemp.lookup({
+        operationType: 'POS_CASH_IN',
+        userId: 101,
+        branchId: 1,
+        sessionId: sOpen.id,
+        stationId: 'EPOCH-ST'
+    }, pendingKey, 'h4'), (err) => err && err.code === 'OPERATION_IN_PROGRESS');
+
+    // 5) HTTP Fastify route enforces X-DMS-Database-Epoch and X-DMS-Installation-Id on POST /pos/orders
+    const app = Fastify({ logger: false });
+    app.decorate('db', db);
+    app.addHook('onRequest', async (request, reply) => {
+        if (request.method === 'POST' && request.url.startsWith('/pos/orders')) {
+            try {
+                assertFinancialRequestIdentity(request.headers, db);
+            } catch (err) {
+                return reply.status(err.statusCode || 409).send({ code: err.code, error: err.message });
+            }
+        }
+    });
+    await app.register(posRoutes);
+    const login = await AuthService.login('cashier1', 'StrongPass!123');
+    const authHeaders = { authorization: `Bearer ${login.accessToken}` };
+    const instRow = db.prepare('SELECT installation_id FROM server_identity WHERE singleton_id = 1').get();
+    const epoch = getOrCreateDatabaseEpoch();
+
+    const missingEpochRes = await app.inject({
+        method: 'POST',
+        url: '/pos/orders',
+        headers: authHeaders,
+        payload: { sessionId: sOpen.id, items: [{ productId: prodId, quantity: 1 }] }
+    });
+    assert.equal(missingEpochRes.statusCode, 409);
+    assert.equal(missingEpochRes.json().code, 'DATABASE_EPOCH_UNVERIFIED');
+
+    const wrongEpochRes = await app.inject({
+        method: 'POST',
+        url: '/pos/orders',
+        headers: {
+            ...authHeaders,
+            [DATABASE_EPOCH_HEADER]: 'stale-epoch-xyz',
+            [INSTALLATION_ID_HEADER]: instRow.installation_id
+        },
+        payload: { sessionId: sOpen.id, items: [{ productId: prodId, quantity: 1 }] }
+    });
+    assert.equal(wrongEpochRes.statusCode, 409);
+    assert.equal(wrongEpochRes.json().code, 'DATABASE_EPOCH_MISMATCH');
+
+    const okRes = await app.inject({
+        method: 'POST',
+        url: '/pos/orders',
+        headers: {
+            ...authHeaders,
+            [DATABASE_EPOCH_HEADER]: epoch,
+            [INSTALLATION_ID_HEADER]: instRow.installation_id
+        },
+        payload: {
+            sessionId: sOpen.id,
+            clientOrderUuid: randomUUID(),
+            items: [{ productId: prodId, quantity: 1 }],
+            orderType: 'TAKEAWAY',
+            paymentMode: 'PAY_NOW',
+            paymentMethod: 'CASH'
+        }
+    });
+    assert.equal(okRes.statusCode, 200);
+    await app.close();
 });

@@ -122,7 +122,7 @@ test('TABLE_SERVICE full cycle: open, initial items, KDS, later addition, delta 
         order.orderId,
         [{ productId: fries, quantity: 2 }],
         admin.id,
-        { notes: ['ملاحظة أضيفت إلى الحساب المفتوح'] }
+        { notes: ['ملاحظة أضيفت إلى الحساب المفتوح'], sessionId: session.id }
     );
     assert.equal(added.orderId, order.orderId);
     assert.equal(added.replayed, false);
@@ -237,9 +237,9 @@ test('offline F8 replay of an addition never duplicates lines, stock, or KOT', (
         items: [{ productId: meal, quantity: 1 }]
     }, admin.id);
     const uuid = randomUUID();
-    const first = posService.addItemsToCheck(order.orderId, [{ productId: meal, quantity: 1 }], admin.id, { clientOperationUuid: uuid });
+    const first = posService.addItemsToCheck(order.orderId, [{ productId: meal, quantity: 1 }], admin.id, { clientOperationUuid: uuid, sessionId: session.id });
     assert.equal(first.replayed, false);
-    const second = posService.addItemsToCheck(order.orderId, [{ productId: meal, quantity: 1 }], admin.id, { clientOperationUuid: uuid });
+    const second = posService.addItemsToCheck(order.orderId, [{ productId: meal, quantity: 1 }], admin.id, { clientOperationUuid: uuid, sessionId: session.id });
     assert.equal(second.replayed, true);
     assert.deepEqual(second.addedLineIds, first.addedLineIds);
     assert.equal(db.prepare('SELECT COUNT(*) as c FROM order_lines WHERE order_id = ?').get(order.orderId).c, 2);
@@ -299,7 +299,7 @@ test('dine-in pay-later without a table is rejected; additions to paid orders ar
         paymentMethod: 'CASH', items: [{ productId: meal, quantity: 1 }]
     }, admin.id);
     assert.throws(
-        () => posService.addItemsToCheck(paid.orderId, [{ productId: meal, quantity: 1 }], admin.id),
+        () => posService.addItemsToCheck(paid.orderId, [{ productId: meal, quantity: 1 }], admin.id, { sessionId: session.id }),
         /حساب صالة مفتوح/
     );
     db.close();
@@ -331,7 +331,7 @@ test('addItemsToCheck idempotency survives settlement, rejects payload mutation,
         check.orderId,
         [{ productId: drink, quantity: 2 }],
         admin.id,
-        { clientOperationUuid: opUuid }
+        { clientOperationUuid: opUuid, sessionId: session.id }
     );
     assert.equal(added.replayed, false);
     assert.equal(added.totalAmount, 35000);
@@ -345,7 +345,7 @@ test('addItemsToCheck idempotency survives settlement, rejects payload mutation,
         check.orderId,
         [{ productId: drink, quantity: 5 }],
         admin.id,
-        { clientOperationUuid: opUuid }
+        { clientOperationUuid: opUuid, sessionId: session.id }
     ), (err) => err && err.code === 'IDEMPOTENCY_CONFLICT');
 
     // Settle the check completely, then replay the add-items UUID -> must replay previous result cleanly
@@ -359,9 +359,84 @@ test('addItemsToCheck idempotency survives settlement, rejects payload mutation,
         check.orderId,
         [{ productId: drink, quantity: 2 }],
         admin.id,
-        { clientOperationUuid: opUuid }
+        { clientOperationUuid: opUuid, sessionId: session.id }
     );
     assert.equal(replayedAfterSettle.replayed, true);
     assert.deepEqual(replayedAfterSettle.addedLineIds, added.addedLineIds);
+    db.close();
+});
+
+test('addItemsToCheck enforces active session scope and rejects missing/closed/cross-branch sessions; settleTableCheck saves customer snapshots and ledger_account_id', () => {
+    const { db, admin } = createDb();
+    const posService = new POSService(db);
+    const tableService = new TableService(db);
+    const meal = makeProduct(db, 'Mansaf', 'TS-SCOPE-1', 40000);
+    seedProductStock(db, meal, 20, 1);
+    const table = makeTable(db);
+    tableService.openTable(table.id, admin.id);
+    const session = openPosSession(posService, admin);
+
+    const branch2Id = Number(db.prepare("INSERT INTO branches (name, settings) VALUES ('Branch Two', '{}')").run().lastInsertRowid);
+    db.prepare(`
+        INSERT INTO accounts (code, name, type, is_active) VALUES ('1101', 'Customer Test Rec', 'ASSET', 1)
+    `).run();
+    const recAcc = db.prepare("SELECT id FROM accounts WHERE code = '1101'").get();
+    const customerId = Number(db.prepare(`
+        INSERT INTO customers (name, phone, receivable_account_id) VALUES ('Tariq Client', '0998877665', ?)
+    `).run(recAcc.id).lastInsertRowid);
+
+    const check = posService.createOrder({
+        sessionId: session.id,
+        orderType: 'DINE_IN',
+        paymentMode: 'PAY_LATER',
+        paymentMethod: 'CASH',
+        tableId: table.id,
+        items: [{ productId: meal, quantity: 1 }]
+    }, admin.id);
+
+    // 1) Missing sessionId throws SESSION_SCOPE_MISMATCH
+    assert.throws(
+        () => posService.addItemsToCheck(check.orderId, [{ productId: meal, quantity: 1 }], admin.id, { clientOperationUuid: randomUUID() }),
+        (err) => err && err.code === 'SESSION_SCOPE_MISMATCH'
+    );
+
+    // 2) Cross-branch open session throws BRANCH_ACCESS_DENIED
+    const branch2Session = posService.openSession({ userId: admin.id, branchId: branch2Id, openingCash: 0, stationId: 'BR2-ST' });
+    assert.throws(
+        () => posService.addItemsToCheck(check.orderId, [{ productId: meal, quantity: 1 }], admin.id, {
+            clientOperationUuid: randomUUID(),
+            sessionId: branch2Session.id
+        }),
+        (err) => err && err.code === 'BRANCH_ACCESS_DENIED'
+    );
+
+    // 3) Closed session rejects new add-items
+    const closedSession = posService.openSession({ userId: admin.id, branchId: 1, openingCash: 0, stationId: 'CLOSED-ST' });
+    db.prepare("UPDATE pos_sessions SET status = 'CLOSED', end_time = datetime('now') WHERE id = ?").run(closedSession.id);
+    assert.throws(
+        () => posService.addItemsToCheck(check.orderId, [{ productId: meal, quantity: 1 }], admin.id, {
+            clientOperationUuid: randomUUID(),
+            sessionId: closedSession.id
+        }),
+        (err) => err && (err.code === 'SESSION_CLOSED' || err.code === 'SESSION_NOT_OPEN')
+    );
+
+    // 4) Credit settlement updates customer_id, snapshots, and payments.ledger_account_id
+    posService.settleTableCheck({
+        orderId: check.orderId,
+        paymentMethod: 'CREDIT',
+        sessionId: session.id,
+        customerId,
+        clientOperationUuid: randomUUID()
+    }, admin.id);
+
+    const settledOrder = db.prepare('SELECT customer_id, customer_name_snapshot, customer_phone_snapshot FROM orders WHERE id = ?').get(check.orderId);
+    assert.equal(settledOrder.customer_id, customerId);
+    assert.equal(settledOrder.customer_name_snapshot, 'Tariq Client');
+    assert.equal(settledOrder.customer_phone_snapshot, '0998877665');
+
+    const settledPay = db.prepare("SELECT method, ledger_account_id FROM payments WHERE order_id = ? AND type = 'PAYMENT'").get(check.orderId);
+    assert.equal(settledPay.method, 'CREDIT');
+    assert.equal(settledPay.ledger_account_id, recAcc.id);
     db.close();
 });

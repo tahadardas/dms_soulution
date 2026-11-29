@@ -13,6 +13,7 @@ import { MergePOSOrdersBodySchema, SplitPOSOrderBodySchema } from '@dms/shared';
 import { PermissionService } from '../services/permissionService';
 import { AccessScopeService } from '../services/accessScopeService';
 import { AppError, sendAppError } from '../errors/errorContract';
+import { assertFinancialRequestIdentity, isProtectedFinancialMutationRoute } from '../db/databaseEpoch';
 
 const CLOSE_SESSION_ERROR_CODES: Array<[RegExp, string]> = [
     [/فرق الصندوق|سبب لفرق/, 'CASH_DIFFERENCE_REASON_REQUIRED'],
@@ -174,6 +175,17 @@ export async function posRoutes(fastify: FastifyInstance) {
     const service = new POSService(db);
     const accessScope = new AccessScopeService(db);
 
+    fastify.addHook('onRequest', async (request, reply) => {
+        if (isProtectedFinancialMutationRoute(request.method, request.url) && !(request as any).__dmsEpochVerified) {
+            try {
+                assertFinancialRequestIdentity(request.headers, db);
+                (request as any).__dmsEpochVerified = true;
+            } catch (err) {
+                return sendAppError(reply, err);
+            }
+        }
+    });
+
     fastify.get('/pos/sessions/all', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SESSION_VIEW_ALL)]
     }, async (request, reply) => {
@@ -314,6 +326,7 @@ export async function posRoutes(fastify: FastifyInstance) {
     });
 
     const AddItemsBodySchema = z.object({
+        sessionId: z.string().trim().min(1),
         items: z.array(z.object({
             productId: z.coerce.number().int().positive(),
             quantity: z.coerce.number().positive(),
@@ -341,7 +354,8 @@ export async function posRoutes(fastify: FastifyInstance) {
         try {
             return service.addItemsToCheck(orderId, body.items as any, userId, {
                 clientOperationUuid: body.clientOperationUuid,
-                notes: body.notes
+                notes: body.notes,
+                sessionId: body.sessionId
             });
         } catch (err: any) {
             if (err instanceof AppError) return sendAppError(reply, err);

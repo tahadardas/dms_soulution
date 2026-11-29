@@ -64,6 +64,26 @@ test('HOST restore is blocked outside maintenance and succeeds after maintenance
         assert.equal(restored.prepare("SELECT value FROM settings WHERE key = 'host-restore-probe'").get().value, '"before"');
         assert.equal(restored.pragma('integrity_check', { simple: true }), 'ok');
         assert.equal(restored.pragma('foreign_key_check').length, 0);
+
+        const { readRestoreManifest, finalizeSuccessfulRestore } = require('../src/db/restoreRecovery');
+        const { isRestoreAwaitingFinalization, markRestoreAwaitingFinalization, resetLifecycleState } = require('../src/runtime/runtimeLifecycle');
+        const dbPath = process.env.DMS_DB_PATH;
+        const manifestAfterRestore = readRestoreManifest(dbPath);
+        assert.ok(manifestAfterRestore, 'Restore manifest must remain RESTORED until startup finalization');
+        assert.equal(manifestAfterRestore.stage, 'RESTORED');
+        assert.equal(fs.existsSync(manifestAfterRestore.safetyBackupPath), true);
+        if (manifestAfterRestore.displacedOriginalPath) {
+            assert.equal(fs.existsSync(manifestAfterRestore.displacedOriginalPath), true);
+        }
+
+        // Only explicit startup finalization cleans up artifacts & clears manifest
+        markRestoreAwaitingFinalization();
+        assert.equal(isRestoreAwaitingFinalization(), true);
+        const finalized = finalizeSuccessfulRestore(dbPath);
+        assert.equal(finalized.finalized, true);
+        assert.equal(finalized.cleanedUp, true);
+        assert.equal(readRestoreManifest(dbPath), null);
+        resetLifecycleState();
     } finally {
         await app.close();
         resetDB();

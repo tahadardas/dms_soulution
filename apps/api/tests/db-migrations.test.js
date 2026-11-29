@@ -699,3 +699,73 @@ test('0054 restaurant copy upgrades through LAN schema with orders and custom te
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test('migration 0077 upgrades cleanly from 0076 preserving legacy orders, returns, and payments while adding allocation & lineage columns', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dms-mig-0077-'));
+    const dbPath = path.join(dir, 'upgrade-0076-to-0077.db');
+    const db = openDatabase(dbPath);
+    try {
+        // Apply all migrations up through 0076 first
+        migrateThrough(db, '0076');
+        assert.equal(db.prepare("SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1").get().version, '0076');
+
+        const existingBranch = db.prepare('SELECT id FROM branches LIMIT 1').get();
+        const branchId = existingBranch
+            ? Number(existingBranch.id)
+            : Number(db.prepare("INSERT INTO branches (name, settings) VALUES ('Legacy Branch 0076', '{}')").run().lastInsertRowid);
+        const existingRole = db.prepare("SELECT id FROM roles LIMIT 1").get();
+        const roleId = existingRole
+            ? existingRole.id
+            : (() => { db.prepare("INSERT INTO roles (id, name, permissions) VALUES ('admin', 'Admin', '[]')").run(); return 'admin'; })();
+        const existingUser = db.prepare('SELECT id FROM users LIMIT 1').get();
+        const userId = existingUser
+            ? Number(existingUser.id)
+            : Number(db.prepare("INSERT INTO users (username, password_hash, role_id, branch_id) VALUES ('mig0076', 'x', ?, ?)").run(roleId, branchId).lastInsertRowid);
+        const productId = Number(db.prepare(
+            "INSERT INTO products (name, sku, type, price, cost, stock_quantity, is_active) VALUES ('Legacy Cola', 'LEG-0076', 'FINISHED_GOOD', 50, 20, 10, 1)"
+        ).run().lastInsertRowid);
+        const sessId = 'SESS-0076-UPG';
+        db.prepare(`
+            INSERT INTO pos_sessions (id, user_id, branch_id, start_time, opening_cash, status)
+            VALUES (?, ?, ?, datetime('now'), 0, 'OPEN')
+        `).run(sessId, userId, branchId);
+        const ordId = 'ORD-0076-UPG';
+        db.prepare(`
+            INSERT INTO orders (id, session_id, branch_id, order_number, status, total_amount, order_type, payment_status, payment_method)
+            VALUES (?, ?, ?, 'ORD-0076-1', 'COMPLETED', 50, 'TAKEAWAY', 'PAID', 'CASH')
+        `).run(ordId, sessId, branchId);
+        db.prepare(`
+            INSERT INTO order_lines (order_id, product_id, quantity, unit_price, cost_at_time, total_price)
+            VALUES (?, ?, 1, 50, 20, 50)
+        `).run(ordId, productId);
+        db.prepare(`
+            INSERT INTO payments (id, order_id, session_id, type, method, amount, status, created_by)
+            VALUES ('PAY-0076-UPG', ?, ?, 'PAYMENT', 'CASH', 50, 'COMPLETED', ?)
+        `).run(ordId, sessId, userId);
+        db.prepare(`
+            INSERT INTO returns (id, original_order_id, reason, total_refund, created_by, refund_method)
+            VALUES ('RET-0076-UPG', ?, 'Legacy return', 50, ?, 'CASH')
+        `).run(ordId, userId);
+
+        // Upgrade to latest (0077+)
+        const upgradeResult = migrateDatabase(db, { dbPath });
+        assert.ok(upgradeResult.applied.includes('0077'));
+        assert.equal(db.pragma('integrity_check', { simple: true }), 'ok');
+        assert.equal(db.pragma('foreign_key_check').length, 0);
+
+        const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'order_line_inventory_allocations'").get();
+        assert.ok(tables);
+        const paymentCols = db.prepare('PRAGMA table_info(payments)').all().map(c => c.name);
+        assert.ok(paymentCols.includes('ledger_account_id'));
+        const legacyPay = db.prepare("SELECT ledger_account_id, amount FROM payments WHERE id = 'PAY-0076-UPG'").get();
+        assert.equal(legacyPay.amount, 50);
+        assert.equal(legacyPay.ledger_account_id, null);
+
+        const legacyRet = db.prepare("SELECT strict_lineage_version, total_refund FROM returns WHERE id = 'RET-0076-UPG'").get();
+        assert.equal(legacyRet.total_refund, 50);
+        assert.equal(legacyRet.strict_lineage_version, 1);
+    } finally {
+        db.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});

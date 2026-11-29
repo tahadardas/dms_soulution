@@ -12,7 +12,8 @@ import {
 import { buildOutboxScopeKey, type OutboxEntry, type OutboxScope } from './outboxStore';
 import {
     pendingFinancialOperationService,
-    sanitizeFinancialOperationPayload
+    sanitizeFinancialOperationPayload,
+    isDefinitePreCommitRejection
 } from './pendingFinancialOperationService';
 
 describe('Offline outbox security & scope isolation', () => {
@@ -67,15 +68,20 @@ describe('Offline outbox security & scope isolation', () => {
     });
 
     it('fails closed when currentScope is null and rejects mismatches on installation, branch, user, station, or sessionId', () => {
-        const active: OutboxScope = {
+        const legacyShape: OutboxScope = {
             installationId: 'inst-A',
             branchId: 1,
             userId: 7,
             stationId: 'STATION-1',
             sessionId: 'SESSION-1'
         };
+        const active: OutboxScope = {
+            ...legacyShape,
+            databaseEpoch: 'epoch-1'
+        };
 
-        expect(buildOutboxScopeKey(active)).toBe('inst-A:1:7:STATION-1:SESSION-1');
+        expect(buildOutboxScopeKey(legacyShape)).toBe('inst-A:1:7:STATION-1:SESSION-1');
+        expect(hasMatchingOutboxScope(legacyShape, active).reason).toBe('DATABASE_EPOCH_UNVERIFIED');
         expect(hasMatchingOutboxScope(active, active).matches).toBe(true);
         expect(hasMatchingOutboxScope(active, null).matches).toBe(false);
         expect(hasMatchingOutboxScope(undefined, active).matches).toBe(false);
@@ -160,6 +166,7 @@ describe('Offline outbox security & scope isolation', () => {
     });
 
     it('persists UNCERTAIN operations across simulated restart, refuses UUID swap, enforces epoch, strips credentials, and blocks unsafe discard', async () => {
+        pendingFinancialOperationService.enableMemoryStoreForTest(true);
         pendingFinancialOperationService.clearMemoryStoreForTest();
 
         const first = await pendingFinancialOperationService.prepareOperation({
@@ -212,11 +219,24 @@ describe('Offline outbox security & scope isolation', () => {
         expect(secondAttempt.blockedByUnresolved).toBe(true);
         expect(secondAttempt.operation.operationId).toBe(first.operation.operationId);
 
-        // Database epoch change moves unresolved operation to NEEDS_ATTENTION instead of re-sending
-        const mismatched = await pendingFinancialOperationService.reconcileDatabaseEpoch('epoch-2-restored');
-        expect(mismatched).toHaveLength(1);
-        expect(mismatched[0].status).toBe('NEEDS_ATTENTION');
-        expect(mismatched[0].errorCode).toBe('DATABASE_EPOCH_MISMATCH');
+        // Database epoch change scoped to installationId moves unresolved operation to NEEDS_ATTENTION
+        const otherInstOp = await pendingFinancialOperationService.prepareOperation({
+            operationType: 'POS_CASH_IN',
+            installationId: 'inst-other',
+            databaseEpoch: 'epoch-1',
+            userId: 5,
+            branchId: 2,
+            stationId: 'ST-2',
+            sessionId: 'SESS-OTHER',
+            payload: { sessionId: 'SESS-OTHER', amount: 50, reason: 'Float', method: 'CASH' }
+        });
+        const mismatched = await pendingFinancialOperationService.reconcileDatabaseEpoch('inst-1', 'epoch-2-restored');
+        expect(mismatched.some(op => op.operationId === first.operation.operationId)).toBe(true);
+        const firstAfterEpoch = mismatched.find(op => op.operationId === first.operation.operationId)!;
+        expect(firstAfterEpoch.status).toBe('NEEDS_ATTENTION');
+        expect(firstAfterEpoch.errorCode).toBe('DATABASE_EPOCH_MISMATCH');
+        const otherAfter = await pendingFinancialOperationService.getById(otherInstOp.operation.operationId);
+        expect(otherAfter?.status).toBe('DRAFT');
 
         // Admin with branch_id NULL opens session on branch 2 -> OutboxScope enforces session.branchId & databaseEpoch
         const adminScope: OutboxScope = {
@@ -254,5 +274,90 @@ describe('Offline outbox security & scope isolation', () => {
         expect(isEntrySafeToDiscard(pendingEntry)).toBe(false);
         expect(isEntrySafeToDiscard({ ...pendingEntry, status: 'synced' })).toBe(true);
         expect(isEntrySafeToDiscard({ ...pendingEntry, errorCode: 'REJECTED' })).toBe(true);
+    });
+
+    it('enforces durable storage availability, single-flight prepare lock, state transitions, and strict pre-commit error classification', async () => {
+        // 1) Refuse silent memory fallback when IndexedDB is unavailable in non-explicit mode
+        pendingFinancialOperationService.clearMemoryStoreForTest();
+        pendingFinancialOperationService.enableMemoryStoreForTest(false);
+        await expect(pendingFinancialOperationService.prepareOperation({
+            operationType: 'POS_CASH_IN',
+            installationId: 'inst-no-idb',
+            databaseEpoch: 'epoch-1',
+            userId: 1,
+            branchId: 1,
+            stationId: 'ST-1',
+            sessionId: 'SESS-1',
+            payload: { sessionId: 'SESS-1', amount: 10, reason: 'Test', method: 'CASH' }
+        })).rejects.toMatchObject({ code: 'DURABLE_OPERATION_STORAGE_UNAVAILABLE' });
+
+        // 2) Single-flight concurrent prepareOperation shares one UUID for identical active context
+        pendingFinancialOperationService.enableMemoryStoreForTest(true);
+        pendingFinancialOperationService.clearMemoryStoreForTest();
+        const [a, b] = await Promise.all([
+            pendingFinancialOperationService.prepareOperation({
+                operationType: 'POS_ORDER',
+                installationId: 'inst-lock',
+                databaseEpoch: 'epoch-1',
+                userId: 2,
+                branchId: 1,
+                stationId: 'ST-1',
+                sessionId: 'SESS-LOCK',
+                payload: { sessionId: 'SESS-LOCK', items: [{ productId: 1, quantity: 1 }] }
+            }),
+            pendingFinancialOperationService.prepareOperation({
+                operationType: 'POS_ORDER',
+                installationId: 'inst-lock',
+                databaseEpoch: 'epoch-1',
+                userId: 2,
+                branchId: 1,
+                stationId: 'ST-1',
+                sessionId: 'SESS-LOCK',
+                payload: { sessionId: 'SESS-LOCK', items: [{ productId: 1, quantity: 1 }] }
+            })
+        ]);
+        expect(a.operation.operationId).toBe(b.operation.operationId);
+
+        // 3) Illegal transitions blocked (COMMITTED never reverts to UNCERTAIN; NEEDS_ATTENTION -> SUBMITTING throws)
+        await pendingFinancialOperationService.markSubmitting(a.operation.operationId);
+        await pendingFinancialOperationService.markCommitted(a.operation.operationId, { orderId: 'ORD-1' });
+        const afterLateUncertain = await pendingFinancialOperationService.markUncertain(a.operation.operationId);
+        expect(afterLateUncertain?.status).toBe('COMMITTED');
+
+        const attn = await pendingFinancialOperationService.prepareOperation({
+            operationType: 'POS_CASH_OUT',
+            installationId: 'inst-lock',
+            databaseEpoch: 'epoch-1',
+            userId: 2,
+            branchId: 1,
+            stationId: 'ST-1',
+            sessionId: 'SESS-LOCK',
+            payload: { sessionId: 'SESS-LOCK', amount: 20, reason: 'Ops', method: 'CASH' }
+        });
+        await pendingFinancialOperationService.markNeedsAttention(attn.operation.operationId, 'DATABASE_EPOCH_UNVERIFIED');
+        await expect(pendingFinancialOperationService.markSubmitting(attn.operation.operationId)).rejects.toThrow(/INVALID_OPERATION_TRANSITION/);
+
+        // 4) Generic HTTP 400 or NEEDS_ATTENTION codes are NOT treated as definite pre-commit rejections; explicit pre-commit codes are
+        expect(isDefinitePreCommitRejection(new ApiError({
+            status: 400,
+            code: 'HTTP_400',
+            message: 'Bad request',
+            path: '/pos/orders',
+            method: 'POST'
+        }))).toBe(false);
+        expect(isDefinitePreCommitRejection(new ApiError({
+            status: 409,
+            code: 'SESSION_CLOSED',
+            message: 'Session closed',
+            path: '/pos/orders',
+            method: 'POST'
+        }))).toBe(false);
+        expect(isDefinitePreCommitRejection(new ApiError({
+            status: 400,
+            code: 'VALIDATION_ERROR',
+            message: 'Validation failed',
+            path: '/pos/orders',
+            method: 'POST'
+        }))).toBe(true);
     });
 });

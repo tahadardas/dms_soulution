@@ -56,8 +56,11 @@ export const ORDER_OUTBOX_ALLOWED_KEYS = [
 export const ADD_ITEMS_OUTBOX_ALLOWED_KEYS = [
     'items',
     'notes',
+    'sessionId',
     'clientOperationUuid'
 ] as const;
+
+const lastReconciledEpochByInstallation = new Map<string, string>();
 
 const FORBIDDEN_SECRET_KEYS = new Set([
     'managerUsername',
@@ -192,27 +195,65 @@ export async function ensureServerIdentityInfo(
 ): Promise<{ installationId: string; databaseEpoch?: string } | null> {
     const cachedInst = options.requireLiveIdentity ? null : getCachedInstallationId(baseUrl);
     const cachedEpoch = options.requireLiveIdentity ? null : getCachedDatabaseEpoch(baseUrl);
+    const hasCachedInst = Boolean(cachedInst && cachedInst.trim() && cachedInst !== 'local');
+    const cachedIdentity: { installationId: string; databaseEpoch?: string } | null = hasCachedInst
+        ? {
+            installationId: cachedInst!.trim(),
+            ...(cachedEpoch && cachedEpoch.trim() && cachedEpoch !== 'unknown'
+                ? { databaseEpoch: cachedEpoch.trim() }
+                : {})
+        }
+        : null;
     try {
         const info = await apiFetch<{ installationId?: string; databaseEpoch?: string }>(baseUrl, '/server-info', {
             method: 'GET',
             timeoutMs: 4000,
             skipAuthRefresh: true
         });
-        if (info?.installationId) {
-            setCachedInstallationId(baseUrl, info.installationId);
-            if (info.databaseEpoch) {
-                setCachedDatabaseEpoch(baseUrl, info.databaseEpoch);
-                await pendingFinancialOperationService.reconcileDatabaseEpoch(info.databaseEpoch);
+        const liveInst = typeof info?.installationId === 'string' ? info.installationId.trim() : '';
+        const liveEpoch = typeof info?.databaseEpoch === 'string' ? info.databaseEpoch.trim() : '';
+        if (options.requireLiveIdentity && (!liveInst || !liveEpoch || liveEpoch === 'unknown')) {
+            return null;
+        }
+        if (liveInst) {
+            setCachedInstallationId(baseUrl, liveInst);
+            if (liveEpoch && liveEpoch !== 'unknown') {
+                setCachedDatabaseEpoch(baseUrl, liveEpoch);
+                if (lastReconciledEpochByInstallation.get(liveInst) !== liveEpoch) {
+                    lastReconciledEpochByInstallation.set(liveInst, liveEpoch);
+                    await pendingFinancialOperationService.reconcileDatabaseEpoch(liveInst, liveEpoch);
+                }
+                return {
+                    installationId: liveInst,
+                    databaseEpoch: liveEpoch
+                };
             }
-            return {
-                installationId: info.installationId,
-                databaseEpoch: info.databaseEpoch
-            };
+            return options.requireLiveIdentity ? null : { installationId: liveInst };
+        }
+        if (options.requireLiveIdentity) {
+            return null;
         }
     } catch {
-        return cachedInst ? { installationId: cachedInst, databaseEpoch: cachedEpoch ?? undefined } : null;
+        return cachedIdentity;
     }
-    return cachedInst ? { installationId: cachedInst, databaseEpoch: cachedEpoch ?? undefined } : null;
+    return cachedIdentity;
+}
+
+export async function requireVerifiedServerIdentity(
+    baseUrl: string = resolveActiveApiBaseUrl(),
+    options: { requireLiveIdentity?: boolean } = {}
+): Promise<{ installationId: string; databaseEpoch: string }> {
+    const identity = await ensureServerIdentityInfo(baseUrl, options);
+    if (
+        !identity?.installationId || identity.installationId === 'local'
+        || !identity.databaseEpoch || identity.databaseEpoch === 'unknown'
+    ) {
+        throw new Error('DATABASE_EPOCH_UNVERIFIED');
+    }
+    return {
+        installationId: identity.installationId,
+        databaseEpoch: identity.databaseEpoch
+    };
 }
 
 export async function ensureServerInstallationId(
@@ -245,9 +286,6 @@ export function canLookupEntryInCurrentEnvironment(
     if (entryScope.installationId !== currentScope.installationId) {
         return { allowed: false, reason: 'OUTBOX_SCOPE_MISMATCH:installation_changed' };
     }
-    if (currentScope.databaseEpoch && entryScope.databaseEpoch && entryScope.databaseEpoch !== currentScope.databaseEpoch) {
-        return { allowed: false, reason: 'DATABASE_EPOCH_MISMATCH:database_epoch_changed' };
-    }
     if (Number(entryScope.userId) !== Number(currentScope.userId)) {
         return { allowed: false, reason: 'OUTBOX_SCOPE_MISMATCH:user_changed' };
     }
@@ -264,6 +302,15 @@ export function hasMatchingOutboxScope(
     const lookupCheck = canLookupEntryInCurrentEnvironment(entryScope, currentScope);
     if (!lookupCheck.allowed) {
         return { matches: false, reason: lookupCheck.reason };
+    }
+    if (
+        !entryScope?.databaseEpoch || !currentScope?.databaseEpoch
+        || entryScope.databaseEpoch === 'unknown' || currentScope.databaseEpoch === 'unknown'
+    ) {
+        return { matches: false, reason: 'DATABASE_EPOCH_UNVERIFIED' };
+    }
+    if (entryScope.databaseEpoch !== currentScope.databaseEpoch) {
+        return { matches: false, reason: 'DATABASE_EPOCH_MISMATCH' };
     }
     if (!entryScope!.stationId || !currentScope!.stationId || !entryScope!.sessionId || !currentScope!.sessionId) {
         return { matches: false, reason: 'OUTBOX_SCOPE_MISMATCH:incomplete_scope' };
@@ -321,14 +368,20 @@ export function classifyOutboxSyncError(err: unknown): {
         'BRANCH_ACCESS_DENIED',
         'IDEMPOTENCY_CONFLICT',
         'IDEMPOTENCY_SCOPE_MISMATCH',
+        'IDEMPOTENCY_OWNERSHIP_REVIEW_REQUIRED',
         'OUTBOX_SCOPE_MISMATCH',
         'DATABASE_EPOCH_MISMATCH',
+        'DATABASE_EPOCH_UNVERIFIED',
+        'OPERATION_PREVIOUSLY_REJECTED',
         'CURRENCY_CONFIGURATION_INVALID',
         'MANAGER_APPROVAL_REQUIRED',
         'VALIDATION_ERROR',
         'PRODUCT_INACTIVE',
         'FORBIDDEN'
     ]);
+    if (code === 'OPERATION_IN_PROGRESS' || code === 'OPERATION_UNCERTAIN') {
+        return { action: 'retry', code, message };
+    }
     if (
         (status >= 400 && status < 500 && status !== 408 && status !== 429) ||
         (code && nonRetryableCodes.has(code))
@@ -530,6 +583,37 @@ async function lookupEntryOperationStatus(
     }
 }
 
+async function finalizeOutboxOperation(
+    entry: OutboxEntry,
+    result: Record<string, unknown>
+): Promise<void> {
+    const syncedAt = new Date().toISOString();
+    if (typeof indexedDB !== 'undefined') {
+        await outboxStore.finalizeOperationInSingleTransaction(
+            entry.id,
+            entry.clientOrderUuid,
+            result,
+            syncedAt
+        );
+        return;
+    }
+    await outboxStore.update(entry.id, {
+        status: 'synced',
+        syncedAt,
+        serverResult: result,
+        error: undefined,
+        errorCode: undefined,
+        nextRetryAt: undefined
+    });
+    const op = await pendingFinancialOperationService.getById(entry.clientOrderUuid);
+    if (op) {
+        if (op.status === 'DRAFT') {
+            await pendingFinancialOperationService.markSubmitting(entry.clientOrderUuid);
+        }
+        await pendingFinancialOperationService.markCommitted(entry.clientOrderUuid, result);
+    }
+}
+
 async function verifyCycleStillValid(
     expected: {
         baseUrl: string;
@@ -547,10 +631,10 @@ async function verifyCycleStillValid(
     if (!latestToken) return { ok: false };
     if (resolveActiveApiBaseUrl() !== expected.baseUrl) return { ok: false };
     const liveScope = await resolveCurrentRuntimeScope(expected.baseUrl, true);
-    if (!liveScope) return { ok: false };
+    if (!liveScope || !liveScope.databaseEpoch || liveScope.databaseEpoch === 'unknown') return { ok: false };
     if (
         liveScope.installationId !== expected.installationId
-        || (expected.databaseEpoch && liveScope.databaseEpoch && liveScope.databaseEpoch !== expected.databaseEpoch)
+        || liveScope.databaseEpoch !== expected.databaseEpoch
         || Number(liveScope.userId) !== Number(expected.userId)
         || (liveScope.branchId ?? null) !== expected.branchId
         || liveScope.stationId !== expected.stationId
@@ -567,6 +651,19 @@ async function performPendingOrderSync(
     const interrupted = await outboxStore.getAll('syncing');
     for (const entry of interrupted) {
         await outboxStore.update(entry.id, { status: 'pending' });
+    }
+
+    // Reconcile any previously synced outbox entries whose durable financial operation remained unresolved.
+    const alreadySynced = await outboxStore.getAll('synced');
+    for (const syncedEntry of alreadySynced) {
+        try {
+            const linkedOp = await pendingFinancialOperationService.getById(syncedEntry.clientOrderUuid);
+            if (linkedOp && linkedOp.status !== 'COMMITTED' && linkedOp.status !== 'REJECTED') {
+                await finalizeOutboxOperation(syncedEntry, syncedEntry.serverResult || {});
+            }
+        } catch {
+            // Skip if store is temporarily unavailable
+        }
     }
 
     const pending = await outboxStore.getAll('pending');
@@ -610,13 +707,14 @@ async function performPendingOrderSync(
         try {
             const lookup = await lookupEntryOperationStatus(baseUrl, verified.token, opType, approvalEntry.clientOrderUuid);
             if (lookup.status === 'COMMITTED') {
+                await finalizeOutboxOperation(approvalEntry, lookup.result || {});
+            } else if (lookup.status === 'REJECTED') {
                 await outboxStore.update(approvalEntry.id, {
-                    status: 'synced',
-                    syncedAt: new Date().toISOString(),
-                    serverResult: lookup.result || {},
-                    error: undefined,
-                    errorCode: undefined
+                    status: 'needs-attention',
+                    errorCode: lookup.errorCode || 'REJECTED',
+                    lastAttemptAt: new Date().toISOString()
                 });
+                await pendingFinancialOperationService.markRejected(approvalEntry.clientOrderUuid, lookup.errorCode).catch(() => undefined);
             }
         } catch {
             // Leave awaiting manager approval / manual confirmation
@@ -638,7 +736,7 @@ async function performPendingOrderSync(
 
         const opType: FinancialOperationType = entry.kind === 'add-items' ? 'POS_ADD_ITEMS' : 'POS_ORDER';
 
-        // Phase 5.3 Step 1: Lookup is allowed even if old POS session closed, as long as server/epoch/user/branch match.
+        // Phase 5.3 Step 1: Lookup is allowed even if old POS session closed or epoch rotated, as long as installation/user/branch match.
         const lookupCheck = canLookupEntryInCurrentEnvironment(entry.scope, currentScope);
         if (!lookupCheck.allowed) {
             await outboxStore.update(entry.id, {
@@ -655,14 +753,7 @@ async function performPendingOrderSync(
         try {
             const lookup = await lookupEntryOperationStatus(baseUrl, token, opType, entry.clientOrderUuid);
             if (lookup.status === 'COMMITTED') {
-                await outboxStore.update(entry.id, {
-                    status: 'synced',
-                    syncedAt: new Date().toISOString(),
-                    serverResult: lookup.result || {},
-                    error: undefined,
-                    errorCode: undefined,
-                    nextRetryAt: undefined
-                });
+                await finalizeOutboxOperation(entry, lookup.result || {});
                 continue;
             }
             if (lookup.status === 'REJECTED') {
@@ -672,21 +763,25 @@ async function performPendingOrderSync(
                     error: lookup.errorCode || 'تم رفض العملية على الخادم.',
                     lastAttemptAt: new Date().toISOString()
                 });
+                await pendingFinancialOperationService.markRejected(entry.clientOrderUuid, lookup.errorCode).catch(() => undefined);
                 continue;
             }
         } catch {
             // Proceed only after re-verifying replay scope & lease.
         }
 
-        // Phase 5.3 Step 2: Replay requires exact active session & station match (never adopt new session).
+        // Phase 5.3 Step 2: Replay requires exact active session, station, and database epoch match.
         const scopeCheck = hasMatchingOutboxScope(entry.scope, currentScope);
         if (!scopeCheck.matches) {
+            const scopeErrorCode = scopeCheck.reason === 'DATABASE_EPOCH_UNVERIFIED'
+                ? 'DATABASE_EPOCH_UNVERIFIED'
+                : scopeCheck.reason?.startsWith('DATABASE_EPOCH_MISMATCH')
+                    ? 'DATABASE_EPOCH_MISMATCH'
+                    : 'OUTBOX_SCOPE_MISMATCH';
             await outboxStore.update(entry.id, {
                 status: 'needs-attention',
-                errorCode: scopeCheck.reason?.startsWith('DATABASE_EPOCH_MISMATCH')
-                    ? 'DATABASE_EPOCH_MISMATCH'
-                    : 'OUTBOX_SCOPE_MISMATCH',
-                error: scopeCheck.reason || 'OUTBOX_SCOPE_MISMATCH',
+                errorCode: scopeErrorCode,
+                error: scopeCheck.reason || scopeErrorCode,
                 lastAttemptAt: new Date().toISOString()
             });
             continue;
@@ -722,20 +817,17 @@ async function performPendingOrderSync(
         const attemptSync = async (activeToken: string) => apiFetch<Record<string, unknown>>(baseUrl, path, {
             method: 'POST',
             body: JSON.stringify(cleanPayload),
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+                'Content-Type': 'application/json',
+                ...(entry.scope?.databaseEpoch ? { 'X-DMS-Database-Epoch': entry.scope.databaseEpoch } : {}),
+                ...(entry.scope?.installationId ? { 'X-DMS-Installation-Id': entry.scope.installationId } : {})
+            },
             skipAuthRefresh: true
         }, activeToken);
 
         try {
             const result = await attemptSync(token);
-            await outboxStore.update(entry.id, {
-                status: 'synced',
-                syncedAt: new Date().toISOString(),
-                serverResult: result,
-                error: undefined,
-                errorCode: undefined,
-                nextRetryAt: undefined
-            });
+            await finalizeOutboxOperation(entry, result);
         } catch (err: unknown) {
             const classified = classifyOutboxSyncError(err);
             if (classified.action === 'auth-refresh') {
@@ -749,14 +841,7 @@ async function performPendingOrderSync(
                         token = postRefreshVerify.token;
                         try {
                             const retryResult = await attemptSync(token);
-                            await outboxStore.update(entry.id, {
-                                status: 'synced',
-                                syncedAt: new Date().toISOString(),
-                                serverResult: retryResult,
-                                error: undefined,
-                                errorCode: undefined,
-                                nextRetryAt: undefined
-                            });
+                            await finalizeOutboxOperation(entry, retryResult);
                             continue;
                         } catch (retryErr) {
                             const retryClassified = classifyOutboxSyncError(retryErr);
@@ -892,28 +977,36 @@ function appendOutboxAuditRecord(record: Record<string, unknown>): void {
     }
 }
 
-export function isEntrySafeToDiscard(entry: OutboxEntry, options?: { adminSettledReason?: string }): boolean {
+export function isEntrySafeToDiscard(
+    entry: OutboxEntry,
+    options?: { serverSettlementRef?: string; serverSettlementVerified?: boolean }
+): boolean {
     if (entry.status === 'synced') return true;
     if (entry.errorCode === 'REJECTED') return true;
-    return Boolean(options?.adminSettledReason && options.adminSettledReason.trim().length >= 3);
+    return Boolean(
+        options?.serverSettlementVerified === true
+        && options?.serverSettlementRef
+        && options.serverSettlementRef.trim().length > 0
+        && entry.serverResult
+    );
 }
 
 export async function discardOutboxEntry(
     id: string,
-    options?: { adminSettledReason?: string }
+    options?: { serverSettlementRef?: string; serverSettlementVerified?: boolean }
 ): Promise<void> {
     const entries = await outboxStore.getAll();
     const entry = entries.find(e => e.id === id);
     if (!entry) return;
     if (!isEntrySafeToDiscard(entry, options)) {
-        throw new Error('لا يمكن حذف عملية مالية غير محسومة قبل تأكيد نتيجتها أو تسويتها إدارياً.');
+        throw new Error('لا يمكن حذف عملية مالية غير محسومة قبل وجود تأكيد أو مرجع تسوية موثق من الخادم.');
     }
     appendOutboxAuditRecord({
         action: 'OUTBOX_ENTRY_CLOSED',
         operationId: entry.clientOrderUuid,
         previousStatus: entry.status,
         errorCode: entry.errorCode || null,
-        reason: options?.adminSettledReason || entry.status
+        reason: options?.serverSettlementRef || entry.status
     });
     await outboxStore.remove(id);
     await emitPendingCount();

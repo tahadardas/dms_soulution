@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { parseServerDate } from '../../lib/serverDate';
 import { Button, useToast } from '@dms/ui';
 import { ArrowRight, Clock3, Eye, MapPin, Package, Phone, UserRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../hooks/useApi';
+import { useAuth } from '../../context/AuthContext';
 import { usePOS } from '../../context/POSContext';
 import { useCurrencyFormatter } from '../../hooks/useCurrencyFormatter';
 import { PendingDeliveryOrder } from '../../types/orders';
@@ -11,6 +12,16 @@ import { useCan } from '../../hooks/useCan';
 import { PERMISSIONS } from '../../lib/permissions';
 import { POSActivityModal } from './POSActivityModal';
 import { POSOrderDetailsPanel } from './POSOrderDetailsPanel';
+import {
+    pendingFinancialOperationService,
+    isUncertainSubmissionError,
+    isDefinitePreCommitRejection,
+    type PendingFinancialOperation
+} from '../../services/pendingFinancialOperationService';
+import {
+    requireVerifiedServerIdentity,
+    resolveActiveApiBaseUrl
+} from '../../services/outboxSyncService';
 
 interface PendingDeliveryDrawerProps {
     isOpen: boolean;
@@ -25,6 +36,7 @@ const PAYMENT_METHODS: PaymentMethod[] = ['CASH', 'CARD', 'TRANSFER'];
 export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ isOpen, onClose, onCompleted }) => {
     const { t } = useTranslation();
     const api = useApi();
+    const { user } = useAuth();
     const { formatCurrency } = useCurrencyFormatter();
     const toast = useToast();
     const { session } = usePOS();
@@ -36,6 +48,8 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
     const [collectionPaymentMethod, setCollectionPaymentMethod] = useState<PaymentMethod>('CASH');
     const [isCollecting, setIsCollecting] = useState(false);
     const [viewOrderId, setViewOrderId] = useState<string | null>(null);
+    const [pendingCollectOp, setPendingCollectOp] = useState<PendingFinancialOperation | null>(null);
+    const collectLockRef = useRef<boolean>(false);
 
     const fetchOrders = useCallback(async () => {
         if (!session?.id) return;
@@ -58,31 +72,112 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
             setCollectingOrder(null);
             setViewOrderId(null);
             setCollectionPaymentMethod('CASH');
+            setPendingCollectOp(null);
             void fetchOrders();
         }
     }, [fetchOrders, isOpen]);
 
     const handleCollect = async () => {
-        if (!collectingOrder || !session || !canCollectDelivery) return;
+        if (collectLockRef.current || !collectingOrder || !session || !user || !canCollectDelivery || isCollecting) return;
+        collectLockRef.current = true;
         setIsCollecting(true);
         setError('');
+        let operationId = pendingCollectOp?.operationId;
         try {
-            await api(`/pos/orders/${collectingOrder.id}/collect-delivery`, {
+            const identity = await requireVerifiedServerIdentity(resolveActiveApiBaseUrl(), { requireLiveIdentity: true });
+            const rawPayload = {
+                orderId: collectingOrder.id,
+                amount: collectingOrder.total,
+                paymentMethod: collectionPaymentMethod,
+                sessionId: session.id
+            };
+            const { operation, blockedByUnresolved } = await pendingFinancialOperationService.prepareOperation({
+                operationType: 'POS_DELIVERY_COLLECTION',
+                installationId: identity.installationId,
+                databaseEpoch: identity.databaseEpoch,
+                userId: Number(user.id),
+                branchId: Number(session.branchId),
+                stationId: session.stationId ?? undefined,
+                sessionId: session.id,
+                resourceId: collectingOrder.id,
+                payload: rawPayload,
+                existingOperationId: pendingCollectOp?.operationId
+            });
+            operationId = operation.operationId;
+            setPendingCollectOp(operation);
+
+            if (blockedByUnresolved) {
+                setError(t('errors.api.codes.operationUncertain', 'لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.'));
+                return;
+            }
+
+            if (operation.status === 'UNCERTAIN') {
+                try {
+                    const lookup = await api<{ status?: string; errorCode?: string; result?: any }>(
+                        `/operations/POS_DELIVERY_COLLECTION/${encodeURIComponent(operation.operationId)}`
+                    );
+                    if (lookup?.status === 'COMMITTED') {
+                        await pendingFinancialOperationService.markCommitted(operation.operationId, lookup.result || lookup);
+                        setPendingCollectOp(null);
+                        toast.success(t('pos.pendingOrders.collectSuccess'));
+                        setCollectingOrder(null);
+                        setCollectionPaymentMethod('CASH');
+                        await fetchOrders();
+                        onCompleted?.();
+                        return;
+                    }
+                    if (lookup?.status === 'REJECTED') {
+                        await pendingFinancialOperationService.markRejected(operation.operationId, lookup.errorCode);
+                        setPendingCollectOp(null);
+                        setError(lookup.errorCode || t('pos.pendingOrders.collectFailed'));
+                        return;
+                    }
+                } catch {
+                    // Proceed with same UUID and saved payload snapshot
+                }
+            }
+
+            const sendPayload = operation.status === 'UNCERTAIN' ? operation.payload : rawPayload;
+            await pendingFinancialOperationService.markSubmitting(operation.operationId);
+
+            const res = await api(`/pos/orders/${operation.resourceId || collectingOrder.id}/collect-delivery`, {
                 method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-DMS-Database-Epoch': operation.databaseEpoch,
+                    'X-DMS-Installation-Id': operation.installationId
+                },
                 body: JSON.stringify({
-                    amount: collectingOrder.total,
-                    paymentMethod: collectionPaymentMethod,
-                    sessionId: session.id
+                    amount: sendPayload.amount,
+                    paymentMethod: sendPayload.paymentMethod,
+                    sessionId: operation.sessionId,
+                    clientOperationUuid: operation.operationId
                 })
             });
+            await pendingFinancialOperationService.markCommitted(operation.operationId, res);
+            setPendingCollectOp(null);
             toast.success(t('pos.pendingOrders.collectSuccess'));
             setCollectingOrder(null);
             setCollectionPaymentMethod('CASH');
             await fetchOrders();
             onCompleted?.();
         } catch (err: any) {
-            setError(err?.message || t('pos.pendingOrders.collectFailed'));
+            if (operationId && isUncertainSubmissionError(err)) {
+                const updated = await pendingFinancialOperationService.markUncertain(operationId, err?.code || 'OPERATION_UNCERTAIN');
+                if (updated) setPendingCollectOp(updated);
+                setError(t('errors.api.codes.operationUncertain', 'لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.'));
+            } else {
+                if (operationId && isDefinitePreCommitRejection(err)) {
+                    await pendingFinancialOperationService.markRejected(operationId, err?.code);
+                    setPendingCollectOp(null);
+                } else if (operationId && (err?.code === 'DATABASE_EPOCH_MISMATCH' || err?.code === 'DATABASE_EPOCH_UNVERIFIED')) {
+                    const updated = await pendingFinancialOperationService.markNeedsAttention(operationId, err.code);
+                    if (updated) setPendingCollectOp(updated);
+                }
+                setError(err?.message || t('pos.pendingOrders.collectFailed'));
+            }
         } finally {
+            collectLockRef.current = false;
             setIsCollecting(false);
         }
     };

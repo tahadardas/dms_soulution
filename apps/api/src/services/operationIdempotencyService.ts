@@ -182,23 +182,64 @@ export class OperationIdempotencyService {
             });
         }
 
-        if (scope.sessionId && ownerSessionId && String(ownerSessionId) !== String(scope.sessionId)) {
-            throw new AppError('IDEMPOTENCY_SCOPE_MISMATCH', 409, {
-                reason: 'idempotency_session_mismatch',
-                expectedSessionId: ownerSessionId,
-                actualSessionId: scope.sessionId
-            });
-        }
-
-        if (scope.stationId && row.station_id && String(row.station_id) !== String(scope.stationId)) {
-            throw new AppError('IDEMPOTENCY_SCOPE_MISMATCH', 409, {
-                reason: 'idempotency_station_mismatch',
-                expectedStationId: row.station_id,
-                actualStationId: scope.stationId
-            });
-        }
-
         const storedVersion = Number(row.payload_hash_version ?? 1);
+        const requiresFullPosScope = new Set([
+            'POS_ORDER',
+            'POS_ADD_ITEMS',
+            'POS_CASH_IN',
+            'POS_CASH_OUT',
+            'POS_TABLE_SETTLEMENT',
+            'POS_DELIVERY_COLLECTION',
+            'POS_VOID'
+        ]).has(scope.operationType);
+
+        if (requiresFullPosScope) {
+            if (storedVersion < 2 && (ownerSessionId === null || row.station_id === null || row.station_id === undefined)) {
+                if (ownerSessionId === null) {
+                    throw new AppError('IDEMPOTENCY_OWNERSHIP_REVIEW_REQUIRED', 403, {
+                        reason: 'missing_legacy_session_scope'
+                    });
+                }
+            }
+            if ((scope.sessionId ?? null) !== (ownerSessionId ?? null)) {
+                throw new AppError('IDEMPOTENCY_SCOPE_MISMATCH', 409, {
+                    reason: 'idempotency_session_mismatch',
+                    expectedSessionId: ownerSessionId,
+                    actualSessionId: scope.sessionId ?? null
+                });
+            }
+            if (scope.stationId !== undefined && row.station_id !== null && row.station_id !== undefined) {
+                if (String(row.station_id) !== String(scope.stationId)) {
+                    throw new AppError('IDEMPOTENCY_SCOPE_MISMATCH', 409, {
+                        reason: 'idempotency_station_mismatch',
+                        expectedStationId: row.station_id,
+                        actualStationId: scope.stationId
+                    });
+                }
+            } else if (storedVersion >= 2 && (scope.stationId ?? null) !== (row.station_id ?? null)) {
+                throw new AppError('IDEMPOTENCY_SCOPE_MISMATCH', 409, {
+                    reason: 'idempotency_station_mismatch',
+                    expectedStationId: row.station_id ?? null,
+                    actualStationId: scope.stationId ?? null
+                });
+            }
+        } else {
+            if (scope.sessionId && ownerSessionId && String(ownerSessionId) !== String(scope.sessionId)) {
+                throw new AppError('IDEMPOTENCY_SCOPE_MISMATCH', 409, {
+                    reason: 'idempotency_session_mismatch',
+                    expectedSessionId: ownerSessionId,
+                    actualSessionId: scope.sessionId
+                });
+            }
+            if (scope.stationId && row.station_id && String(row.station_id) !== String(scope.stationId)) {
+                throw new AppError('IDEMPOTENCY_SCOPE_MISMATCH', 409, {
+                    reason: 'idempotency_station_mismatch',
+                    expectedStationId: row.station_id,
+                    actualStationId: scope.stationId
+                });
+            }
+        }
+
         const acceptedHashes = storedVersion < 2
             ? [payloadHash, ...(options.legacyHashes || [])]
             : [payloadHash];
@@ -209,7 +250,20 @@ export class OperationIdempotencyService {
         }
 
         if (row.status === 'PENDING') {
-            return { hit: false };
+            throw new AppError('OPERATION_IN_PROGRESS', 409, {
+                operationType: scope.operationType
+            });
+        }
+        if (row.status === 'REJECTED') {
+            throw new AppError('OPERATION_PREVIOUSLY_REJECTED', 409, {
+                operationType: scope.operationType,
+                errorCode: row.error_code ?? null
+            });
+        }
+        if (row.status !== 'COMMITTED') {
+            throw new AppError('OPERATION_UNCERTAIN', 409, {
+                operationType: scope.operationType
+            });
         }
 
         const parsed = row.response_json ? (JSON.parse(row.response_json) as T) : null;

@@ -17,6 +17,7 @@ export interface ManagerApprovalToken {
     entityId?: string;
     targetBranchId: number | null;
     amount: number | null;
+    payloadFingerprint?: string | null;
     tokenVersion: number;
     requiredPermission?: PermissionCode;
     reason?: string;
@@ -132,7 +133,7 @@ export class PolicyService {
         requestedBy?: number,
         reason?: string,
         requiredPermission?: PermissionCode,
-        options?: { targetBranchId?: number | null; amount?: number | null }
+        options?: { targetBranchId?: number | null; amount?: number | null; payloadFingerprint?: string | null }
     ) {
         if (!managerUsername || !managerPassword) {
             throw new Error('Manager approval is required for this action.');
@@ -164,6 +165,7 @@ export class PolicyService {
             entityId,
             targetBranchId: resolvedTargetBranchId,
             amount: options?.amount !== undefined && options?.amount !== null ? Number(options.amount) : null,
+            payloadFingerprint: options?.payloadFingerprint ?? null,
             tokenVersion: Number(freshManager.token_version || 0),
             requiredPermission,
             reason,
@@ -196,6 +198,7 @@ export class PolicyService {
             targetBranchId?: number | null;
             amount?: number | null;
             requestedBy?: number;
+            payloadFingerprint?: string | null;
         }
     ): { approvalId: number | bigint; managerId: number } {
         if (token.action !== expected.action || token.entityType !== expected.entityType) {
@@ -204,14 +207,27 @@ export class PolicyService {
         if ((expected.entityId ?? undefined) !== (token.entityId ?? undefined)) {
             throw new AppError('SESSION_STATE_CHANGED', 409, { reason: 'approval_resource_mismatch' });
         }
+        if (expected.requestedBy !== undefined && Number(expected.requestedBy) !== Number(token.requestedBy)) {
+            throw new AppError('FORBIDDEN', 403, { reason: 'approval_actor_mismatch' });
+        }
         const resolvedBranch = this.resolveTargetBranchId(expected.entityType, expected.entityId, expected.targetBranchId ?? null);
-        if (token.targetBranchId !== null && resolvedBranch !== null && Number(token.targetBranchId) !== Number(resolvedBranch)) {
+        if (
+            (token.targetBranchId !== null || resolvedBranch !== null)
+            && Number(token.targetBranchId ?? -1) !== Number(resolvedBranch ?? -1)
+        ) {
             throw new AppError('BRANCH_ACCESS_DENIED', 403, { reason: 'approval_branch_changed' });
         }
-        if (token.amount !== null && expected.amount !== undefined && expected.amount !== null) {
-            if (Math.abs(Number(token.amount) - Number(expected.amount)) > 0.001) {
+        const expectedAmount = expected.amount !== undefined && expected.amount !== null ? Number(expected.amount) : null;
+        if (token.amount !== null || expectedAmount !== null) {
+            if (token.amount === null || expectedAmount === null || Math.abs(Number(token.amount) - expectedAmount) > 0.001) {
                 throw new AppError('SESSION_STATE_CHANGED', 409, { reason: 'approval_amount_changed' });
             }
+        }
+        if (
+            (expected.payloadFingerprint !== undefined || (token.payloadFingerprint !== undefined && token.payloadFingerprint !== null))
+            && (expected.payloadFingerprint ?? null) !== (token.payloadFingerprint ?? null)
+        ) {
+            throw new AppError('SESSION_STATE_CHANGED', 409, { reason: 'approval_payload_changed' });
         }
 
         const freshManager = this.assertManagerAuthorizedSync({
@@ -603,8 +619,16 @@ export class PolicyService {
         return { approvedBy, approvalToken, requiresManagerApproval: policy.requiresManagerApproval };
     }
 
-    async validateVoid(input: { orderId: string; isPaid: boolean; isPrinted: boolean; reason?: string; managerUsername?: string; managerPassword?: string; userId: number; targetBranchId?: number | null; amount?: number | null }) {
+    evaluateVoidPolicy(input: { isPaid: boolean; isPrinted: boolean; reason?: string }) {
         const settings = this.getSettings();
+        if (settings.requireReasonForVoid && !input.reason) {
+            throw new AppError('VALIDATION_ERROR', 422, { reason: 'void_reason_required' });
+        }
+        const requiresApproval = Boolean((input.isPaid && settings.managerRequiredVoidAfterPayment) || input.isPrinted);
+        return { requiresApproval };
+    }
+
+    async validateVoid(input: { orderId: string; isPaid: boolean; isPrinted: boolean; reason?: string; managerUsername?: string; managerPassword?: string; userId: number; targetBranchId?: number | null; amount?: number | null; payloadFingerprint?: string | null }) {
         const order = this.db.prepare(`
             SELECT o.status, COALESCE(o.branch_id, s.branch_id) AS branch_id, o.total_amount
             FROM orders o
@@ -614,13 +638,15 @@ export class PolicyService {
         if (!order) throw new Error('الطلب غير موجود.');
         if (order.status === 'VOID') throw new Error('الطلب ملغى مسبقاً.');
 
-        if (settings.requireReasonForVoid && !input.reason) {
-            throw new Error('سبب الإلغاء إلزامي.');
-        }
+        const { requiresApproval } = this.evaluateVoidPolicy({
+            isPaid: input.isPaid,
+            isPrinted: input.isPrinted,
+            reason: input.reason
+        });
 
         let approvedBy: number | undefined;
         let approvalToken: ManagerApprovalToken | undefined;
-        if ((input.isPaid && settings.managerRequiredVoidAfterPayment) || input.isPrinted) {
+        if (requiresApproval) {
             if (!input.managerUsername) throw new Error('إلغاء هذا الطلب يتطلب موافقة مدير.');
             const approval = await this.requireManagerApproval(
                 input.managerUsername,
@@ -631,7 +657,11 @@ export class PolicyService {
                 input.userId,
                 input.reason,
                 PERMISSIONS.POS_ORDER_VOID_APPROVE,
-                { targetBranchId: input.targetBranchId ?? order.branch_id ?? null, amount: input.amount ?? Number(order.total_amount || 0) }
+                {
+                    targetBranchId: input.targetBranchId ?? order.branch_id ?? null,
+                    amount: input.amount ?? Number(order.total_amount || 0),
+                    payloadFingerprint: input.payloadFingerprint ?? null
+                }
             );
             approvedBy = approval.managerId;
             approvalToken = approval.token;
@@ -642,7 +672,7 @@ export class PolicyService {
 
     // --- Discount Policy ---
 
-    async validateDiscount(input: { discountPercent: number; discountAmount: number; totalAmount: number; managerUsername?: string; managerPassword?: string; userId: number; reason?: string; targetBranchId?: number | null; orderId?: string }) {
+    async validateDiscount(input: { discountPercent: number; discountAmount: number; totalAmount: number; managerUsername?: string; managerPassword?: string; userId: number; reason?: string; targetBranchId?: number | null; orderId?: string; payloadFingerprint?: string | null }) {
         const settings = this.getSettings();
 
         if (input.discountAmount < 0 || input.discountPercent < 0) {
@@ -670,7 +700,11 @@ export class PolicyService {
                 input.userId,
                 input.reason,
                 PERMISSIONS.POS_DISCOUNT_APPROVE,
-                { targetBranchId: input.targetBranchId ?? null, amount: input.discountAmount }
+                {
+                    targetBranchId: input.targetBranchId ?? null,
+                    amount: input.discountAmount,
+                    payloadFingerprint: input.payloadFingerprint ?? null
+                }
             );
             approvedBy = approval.managerId;
             approvalToken = approval.token;

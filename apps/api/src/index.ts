@@ -35,19 +35,35 @@ import { lanRoutes } from './routes/lan.routes';
 import { notificationRoutes } from './routes/notification.routes';
 import { CORS_METHODS, getCorsOrigins } from './config/security';
 import { resolveDbPath } from './db/connection';
+import {
+    assertFinancialRequestIdentity,
+    DATABASE_EPOCH_HEADER,
+    INSTALLATION_ID_HEADER,
+    isProtectedFinancialMutationRoute
+} from './db/databaseEpoch';
+import {
+    finalizeSuccessfulRestore,
+    readRestoreManifest,
+    recoverInterruptedRestore,
+    writeRestoreManifest
+} from './db/restoreRecovery';
 import { resolveUploadsDirectory } from './config/storagePaths';
 import { LanIdentityService } from './services/lanIdentityService';
 import { acquireServerLock } from './runtime/serverLock';
 import { registerPackagedWebHosting } from './runtime/webHosting';
-import { registerErrorHandling } from './errors/errorContract';
+import { AppError, registerErrorHandling, sendAppError } from './errors/errorContract';
 import {
     beginActiveDbOperation,
     beginMutatingOperation,
     clearRestartRequired,
+    clearRestoreAwaitingFinalization,
     isPrintingPaused,
     isRecoveryRequired,
     isRestartRequired,
+    isRestoreAwaitingFinalization,
     isRestoreInProgress,
+    markRecoveryRequired,
+    markRestoreAwaitingFinalization,
     registerRestartHandler,
     setPrintingTickBusy
 } from './runtime/runtimeLifecycle';
@@ -102,7 +118,8 @@ const createServerInstance = () => {
 
     fastify.register(cors, {
         origin: getCorsOrigins(),
-        methods: CORS_METHODS
+        methods: CORS_METHODS,
+        allowedHeaders: ['Content-Type', 'Authorization', DATABASE_EPOCH_HEADER, INSTALLATION_ID_HEADER]
     });
 
     const MAX_FILE_SIZE = Number(process.env.MAX_UPLOAD_SIZE_MB || 2) * 1024 * 1024;
@@ -143,7 +160,7 @@ const createServerInstance = () => {
                 body: { status: 'RESTORING', timestamp: new Date().toISOString() }
             };
         }
-        if (isRestartRequired() || !db.open) {
+        if (isRestartRequired() || isRestoreAwaitingFinalization() || !db.open) {
             return {
                 statusCode: 503,
                 body: { status: 'RESTART_REQUIRED', timestamp: new Date().toISOString() }
@@ -204,15 +221,35 @@ const createServerInstance = () => {
             });
         }
 
+        const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method);
+        if (isMutation && isRestoreAwaitingFinalization()) {
+            return reply.code(503).send({
+                code: 'RESTORE_RESTART_REQUIRED',
+                error: 'تكتمل الآن إجراءات التحقق بعد استعادة قاعدة البيانات؛ يرجى الانتظار لحظات.'
+            });
+        }
+
+        if (isProtectedFinancialMutationRoute(request.method, routePath) && !(request as any).__dmsEpochVerified) {
+            try {
+                assertFinancialRequestIdentity(request.headers, db);
+                (request as any).__dmsEpochVerified = true;
+            } catch (err) {
+                if (err instanceof AppError) {
+                    return sendAppError(reply, err);
+                }
+                throw err;
+            }
+        }
+
         if (!isRestoreRoute) {
-            if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) {
+            if (isMutation) {
                 (request as any).__releaseDbOp = beginMutatingOperation();
             } else {
                 (request as any).__releaseDbOp = beginActiveDbOperation();
             }
         }
 
-        if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) return;
+        if (!isMutation) return;
 
         const allowedDuringMaintenance = [
             '/api/auth/login', '/api/auth/refresh', '/api/lan/maintenance',
@@ -303,11 +340,18 @@ const stopActiveServer = async () => {
     await current.fastify.close();
 };
 
-const start = async () => {
+export const start = async (rollbackAttempted = false): Promise<void> => {
     clearRestartRequired();
-    const server = createServerInstance();
-    activeServer = server;
+    const dbPath = resolveDbPath();
+    const pendingManifest = dbPath !== ':memory:' ? readRestoreManifest(dbPath) : null;
+    if (pendingManifest?.stage === 'RESTORED') {
+        markRestoreAwaitingFinalization();
+    }
+
+    let server: ReturnType<typeof createServerInstance> | null = null;
     try {
+        server = createServerInstance();
+        activeServer = server;
         const port = Number(process.env.DMS_PORT || 3000);
         const host = process.env.DMS_HOST || '0.0.0.0';
         await server.fastify.listen({ port, host });
@@ -316,13 +360,50 @@ const start = async () => {
         } catch (err) {
             server.fastify.log.error({ err }, 'Pending Z-report recovery error');
         }
+        finalizeSuccessfulRestore(dbPath);
+        clearRestoreAwaitingFinalization();
         if (isHostRuntime) server.lanIdentityService.setHostLifecycle('READY', process.pid);
         server.fastify.log.info(`API listening on http://${host}:${port}`);
     } catch (err) {
-        if (isHostRuntime) {
-            try { server.lanIdentityService.setHostLifecycle('DEGRADED', process.pid, String(err)); } catch { /* ignore */ }
+        await stopActiveServer().catch(() => undefined);
+        resetDB();
+
+        const currentManifest = dbPath !== ':memory:'
+            ? (() => {
+                try {
+                    return readRestoreManifest(dbPath);
+                } catch {
+                    return null;
+                }
+            })()
+            : null;
+        if (!rollbackAttempted && currentManifest && currentManifest.stage === 'RESTORED') {
+            try {
+                writeRestoreManifest({ ...currentManifest, stage: 'ROLLBACK_REQUIRED' });
+                recoverInterruptedRestore(dbPath);
+                clearRestoreAwaitingFinalization();
+                await start(true);
+                return;
+            } catch (recoveryErr) {
+                markRecoveryRequired();
+                if (require.main !== module) {
+                    throw new AppError('RESTORE_RECOVERY_REQUIRED', 503, {
+                        reason: 'restore_startup_and_rollback_failed',
+                        detail: recoveryErr instanceof Error ? recoveryErr.message : String(recoveryErr)
+                    });
+                }
+                console.error('Fatal restore rollback failure:', recoveryErr);
+                process.exit(1);
+            }
         }
-        server.fastify.log.error(err);
+
+        if (isHostRuntime && activeServer) {
+            try { (activeServer as any).lanIdentityService.setHostLifecycle('DEGRADED', process.pid, String(err)); } catch { /* ignore */ }
+        }
+        if (require.main !== module) {
+            throw err;
+        }
+        console.error(err);
         process.exit(1);
     }
 };

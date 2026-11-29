@@ -13,7 +13,6 @@ import {
 import {
     saveOrderOffline,
     saveAddItemsOffline,
-    generateClientOrderUuid,
     startSyncScheduler,
     stopSyncScheduler,
     getPendingCount,
@@ -23,15 +22,15 @@ import {
     syncPendingOrders,
     setOutboxRuntimeScopeProvider,
     ensureServerIdentityInfo,
-    getCachedDatabaseEpoch,
-    getCachedInstallationId,
+    requireVerifiedServerIdentity,
     resolveActiveApiBaseUrl
 } from '../services/outboxSyncService';
 import type { OutboxScope } from '../services/outboxStore';
 import {
     pendingFinancialOperationService,
-    fingerprintFinancialPayload,
-    isUncertainSubmissionError
+    isUncertainSubmissionError,
+    isDefinitePreCommitRejection,
+    type PendingFinancialOperation
 } from '../services/pendingFinancialOperationService';
 
 export interface Product {
@@ -224,7 +223,6 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         uuid: string;
         fingerprint: string;
         submittedAt: string;
-        payload: Record<string, unknown>;
         uncertain: boolean;
     } | null>(null);
     const pendingAddItemsSubmissionRef = useRef<{ uuid: string; orderId: string; fingerprint: string } | null>(null);
@@ -670,24 +668,20 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         }
     };
 
-    const buildCurrentOutboxScope = async (): Promise<OutboxScope | undefined> => {
-        if (!user || !session?.id || session.branchId == null || !stationId) return undefined;
-        const baseUrl = resolveActiveApiBaseUrl();
-        const identity = await ensureServerIdentityInfo(baseUrl);
-        if (!identity?.installationId) return undefined;
-        return {
-            installationId: identity.installationId,
-            databaseEpoch: identity.databaseEpoch,
-            branchId: Number(session.branchId),
-            userId: Number(user.id),
-            stationId,
-            sessionId: session.id
+    const queueOfflineOrder = async (
+        orderData: Record<string, unknown>,
+        operation: PendingFinancialOperation
+    ) => {
+        const hadApprovalCreds = Boolean(orderData.managerUsername || orderData.managerPassword || operation.requiresApproval);
+        const scope: OutboxScope = {
+            installationId: operation.installationId,
+            databaseEpoch: operation.databaseEpoch,
+            branchId: operation.branchId,
+            userId: operation.userId,
+            stationId: operation.stationId || stationId,
+            sessionId: operation.sessionId ?? session?.id
         };
-    };
-
-    const queueOfflineOrder = async (orderData: Record<string, unknown>, clientOrderUuid: string) => {
-        const hadApprovalCreds = Boolean(orderData.managerUsername || orderData.managerPassword);
-        const scope = await buildCurrentOutboxScope();
+        const clientOrderUuid = operation.operationId;
         await saveOrderOffline(orderData, clientOrderUuid, scope, {
             initialStatus: hadApprovalCreds ? 'needs-attention' : 'pending',
             requiresApproval: hadApprovalCreds,
@@ -714,48 +708,75 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     // account instead of opening a second one, including while offline.
     const openCheckCacheRef = useRef<Map<number, string>>(new Map());
 
-    const submitAddItems = async (
+    const executeAddItems = async (
         orderId: string,
         _approval?: { managerUsername?: string; managerPassword?: string; discountReason?: string },
         options?: POSSubmitOptions
     ) => {
-        if (submissionInFlightRef.current) {
-            throw new Error('عملية إرسال سابقة قيد التنفيذ حالياً.');
-        }
+        if (!session || !user) return;
         const pendingOrderNote = String(options?.pendingOrderNote || '').trim();
         const orderNotes = [...notes, ...(pendingOrderNote ? [pendingOrderNote] : [])]
             .filter((note, index, all) => all.indexOf(note) === index);
-        const fingerprint = JSON.stringify({
-            orderId,
-            items: cart.map(i => ({
-                productId: i.id,
-                quantity: i.quantity,
-                note: i.note || null,
-                addons: i.addons.map(addon => ({ addonId: addon.id, quantity: addon.quantity }))
-            })),
-            notes: orderNotes
+        const itemsPayload = cart.map(i => ({
+            productId: i.id,
+            quantity: i.quantity,
+            note: i.note,
+            addons: i.addons.map(addon => ({ addonId: addon.id, quantity: addon.quantity }))
+        }));
+
+        const identity = await requireVerifiedServerIdentity(resolveActiveApiBaseUrl());
+        const existingForOrder = pendingAddItemsSubmissionRef.current?.orderId === orderId
+            ? pendingAddItemsSubmissionRef.current.uuid
+            : undefined;
+        const prepared = await pendingFinancialOperationService.prepareOperation({
+            operationType: 'POS_ADD_ITEMS',
+            installationId: identity.installationId,
+            databaseEpoch: identity.databaseEpoch,
+            userId: Number(user.id),
+            branchId: Number(session.branchId),
+            stationId,
+            sessionId: session.id,
+            resourceId: orderId,
+            payload: {
+                orderId,
+                sessionId: session.id,
+                items: itemsPayload,
+                notes: orderNotes.length > 0 ? orderNotes : undefined
+            },
+            existingOperationId: existingForOrder
         });
-        const pendingAdd = pendingAddItemsSubmissionRef.current;
-        const clientOperationUuid = (pendingAdd && pendingAdd.orderId === orderId && pendingAdd.fingerprint === fingerprint)
-            ? pendingAdd.uuid
-            : generateClientOrderUuid();
-        pendingAddItemsSubmissionRef.current = { uuid: clientOperationUuid, orderId, fingerprint };
-        const payload = {
-            items: cart.map(i => ({
-                productId: i.id,
-                quantity: i.quantity,
-                note: i.note,
-                addons: i.addons.map(addon => ({ addonId: addon.id, quantity: addon.quantity }))
-            })),
-            notes: orderNotes.length > 0 ? orderNotes : undefined,
-            clientOperationUuid
+        if (prepared.blockedByUnresolved) {
+            throw new Error('OPERATION_UNCERTAIN');
+        }
+        const operation = prepared.operation;
+        const clientOperationUuid = operation.operationId;
+        pendingAddItemsSubmissionRef.current = {
+            uuid: clientOperationUuid,
+            orderId,
+            fingerprint: operation.payloadFingerprint
         };
-        submissionInFlightRef.current = true;
+
+        const body = {
+            items: operation.payload.items,
+            notes: operation.payload.notes,
+            sessionId: operation.sessionId,
+            clientOperationUuid: operation.operationId
+        };
+
+        let markedSubmitting = false;
         try {
+            await pendingFinancialOperationService.markSubmitting(clientOperationUuid);
+            markedSubmitting = true;
             const data = await api<any>(`/pos/orders/${orderId}/add-items`, {
                 method: 'POST',
-                body: JSON.stringify(payload)
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-DMS-Database-Epoch': operation.databaseEpoch,
+                    'X-DMS-Installation-Id': operation.installationId
+                },
+                body: JSON.stringify(body)
             });
+            await pendingFinancialOperationService.markCommitted(clientOperationUuid, data);
             pendingAddItemsSubmissionRef.current = null;
             setIsOnline(true);
             setLastOrder({
@@ -784,20 +805,39 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
                 || (err && typeof err === 'object' && 'name' in err && (err as any).name === 'NetworkError');
             if (isNetworkError) {
                 setIsOnline(false);
-                const scope = await buildCurrentOutboxScope();
-                await saveAddItemsOffline(orderId, payload as Record<string, unknown>, clientOperationUuid, scope);
+                const scope: OutboxScope = {
+                    installationId: operation.installationId,
+                    databaseEpoch: operation.databaseEpoch,
+                    branchId: operation.branchId,
+                    userId: operation.userId,
+                    stationId: operation.stationId || stationId,
+                    sessionId: operation.sessionId ?? session.id
+                };
+                await saveAddItemsOffline(orderId, body as Record<string, unknown>, clientOperationUuid, scope);
+                if (markedSubmitting) {
+                    await pendingFinancialOperationService.markUncertain(clientOperationUuid, 'OPERATION_UNCERTAIN');
+                }
                 pendingAddItemsSubmissionRef.current = null;
                 setLastOrder({ orderId, orderNumber: orderId.slice(0, 8), totalAmount: 0 });
                 clearCart();
                 clearNotes();
                 return { offline: true as const, orderId, clientOperationUuid };
             }
+            if (isUncertainSubmissionError(err)) {
+                await pendingFinancialOperationService.markUncertain(
+                    clientOperationUuid,
+                    (err as any)?.code || 'OPERATION_UNCERTAIN'
+                );
+            } else if ((err as any)?.code === 'DATABASE_EPOCH_MISMATCH' || (err as any)?.code === 'DATABASE_EPOCH_UNVERIFIED') {
+                await pendingFinancialOperationService.markNeedsAttention(clientOperationUuid, (err as any).code);
+            } else if (isDefinitePreCommitRejection(err)) {
+                await pendingFinancialOperationService.markRejected(clientOperationUuid, (err as any)?.code);
+                pendingAddItemsSubmissionRef.current = null;
+            }
             if ((err as any)?.code === 'SESSION_CLOSED') {
                 setSession(null);
             }
             throw err;
-        } finally {
-            submissionInFlightRef.current = false;
         }
     };
 
@@ -805,175 +845,143 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         approval?: { managerUsername?: string; managerPassword?: string; discountReason?: string },
         options?: POSSubmitOptions
     ) => {
-        if (!session || cart.length === 0) return;
+        if (!session || !user || cart.length === 0) return;
         if (submissionInFlightRef.current) {
-            throw new Error('عملية إرسال سابقة قيد التنفيذ حالياً.');
+            throw new Error('OPERATION_ALREADY_SUBMITTING');
         }
         if (orderType === 'DINE_IN' && posSettings.tablesEnabled !== false && !activeTableId && !activeTable?.trim()) {
             throw new Error('اختيار الطاولة مطلوب لطلبات الصالة.');
         }
 
-        // Dine-in on a table with an open unpaid check joins that account;
-        // it must never open a second one by accident.
-        if (orderType === 'DINE_IN' && activeTableId) {
-            try {
-                const check = await api<{ order?: { id: string } | null }>(`/restaurant/tables/${activeTableId}/open-check`);
-                if (check?.order?.id) {
-                    openCheckCacheRef.current.set(activeTableId, check.order.id);
-                    return submitAddItems(check.order.id, approval, options);
-                }
-                openCheckCacheRef.current.delete(activeTableId);
-            } catch (err) {
-                const isNetworkError = err instanceof NetworkError
-                    || (err && typeof err === 'object' && 'name' in err && (err as any).name === 'NetworkError');
-                if (isNetworkError) {
-                    const cachedOrderId = openCheckCacheRef.current.get(activeTableId);
-                    if (cachedOrderId) {
-                        return submitAddItems(cachedOrderId, approval, options);
+        submissionInFlightRef.current = true;
+        let activeOperationId: string | null = null;
+        try {
+            // Dine-in on a table with an open unpaid check joins that account;
+            // it must never open a second one by accident.
+            if (orderType === 'DINE_IN' && activeTableId) {
+                try {
+                    const check = await api<{ order?: { id: string } | null }>(`/restaurant/tables/${activeTableId}/open-check`);
+                    if (check?.order?.id) {
+                        openCheckCacheRef.current.set(activeTableId, check.order.id);
+                        return await executeAddItems(check.order.id, approval, options);
                     }
+                    openCheckCacheRef.current.delete(activeTableId);
+                } catch (err) {
+                    const isNetworkError = err instanceof NetworkError
+                        || (err && typeof err === 'object' && 'name' in err && (err as any).name === 'NetworkError');
+                    if (isNetworkError) {
+                        const cachedOrderId = openCheckCacheRef.current.get(activeTableId);
+                        if (cachedOrderId) {
+                            return await executeAddItems(cachedOrderId, approval, options);
+                        }
+                    }
+                    throw err;
                 }
-                throw err;
             }
-        }
 
-        const pendingOrderNote = String(options?.pendingOrderNote || '').trim();
-        const orderNotes = [...notes, ...(pendingOrderNote ? [pendingOrderNote] : [])]
-            .filter((note, index, all) => all.indexOf(note) === index);
+            const pendingOrderNote = String(options?.pendingOrderNote || '').trim();
+            const orderNotes = [...notes, ...(pendingOrderNote ? [pendingOrderNote] : [])]
+                .filter((note, index, all) => all.indexOf(note) === index);
 
-        const existingPending = pendingOrderSubmissionRef.current;
-        const provisionalUuid = existingPending?.uuid || generateClientOrderUuid();
-        const clientSubmittedAt = existingPending?.submittedAt || new Date().toISOString();
+            const orderData = {
+                sessionId: session.id,
+                items: cart.map(i => ({
+                    productId: i.id,
+                    quantity: i.quantity,
+                    note: i.note,
+                    addons: i.addons.map(addon => ({ addonId: addon.id, quantity: addon.quantity }))
+                })),
+                tableId: activeTableId || undefined,
+                tableNumber: activeTable,
+                notes: orderNotes,
+                orderType,
+                paymentMode,
+                paymentMethod,
+                customerName: orderType === 'DELIVERY'
+                    ? deliveryInfo.customerName
+                    : orderType === 'PHONE_PICKUP'
+                        ? pickupInfo.customerName
+                        : selectedCustomer?.name,
+                customerPhone: orderType === 'DELIVERY'
+                    ? deliveryInfo.customerPhone
+                    : orderType === 'PHONE_PICKUP'
+                        ? pickupInfo.customerPhone
+                        : selectedCustomer?.phone || undefined,
+                deliveryPersonName: orderType === 'DELIVERY' ? deliveryInfo.personName : undefined,
+                deliveryPhone: orderType === 'DELIVERY' ? deliveryInfo.customerPhone : undefined,
+                deliveryCourierPhone: orderType === 'DELIVERY' ? deliveryInfo.phone : undefined,
+                deliveryAddress: orderType === 'DELIVERY' ? deliveryInfo.address : undefined,
+                deliveryNotes: orderType === 'DELIVERY' ? deliveryInfo.notes : undefined,
+                deliveryCourierId: orderType === 'DELIVERY' ? deliveryInfo.courierId : undefined,
+                deliveryCourierOneTime: orderType === 'DELIVERY' ? deliveryInfo.courierOneTime : undefined,
+                deliveryCommissionAmount: orderType === 'DELIVERY' ? deliveryInfo.commissionAmount : undefined,
+                deliveryCommissionType: orderType === 'DELIVERY' ? deliveryInfo.commissionType : undefined,
+                discountAmount: discount.amount,
+                discountType: discount.type,
+                discountRuleId: autoAppliedRef.current?.type === 'RULE' ? autoAppliedRef.current.id : undefined,
+                couponCode: couponCode.trim() || undefined,
+                discountReason: approval?.discountReason,
+                serviceCharge,
+                tipsAmount,
+                customerId,
+                printNow: options?.printNow,
+                printTypes: options?.printTypes,
+                receiptIntent: options?.receiptIntent,
+                kitchenIntent: options?.kitchenIntent
+            };
 
-        const orderData = {
-            sessionId: session.id,
-            items: cart.map(i => ({
-                productId: i.id,
-                quantity: i.quantity,
-                note: i.note,
-                addons: i.addons.map(addon => ({ addonId: addon.id, quantity: addon.quantity }))
-            })),
-            tableId: activeTableId || undefined,
-            tableNumber: activeTable,
-            notes: orderNotes,
-            orderType,
-            paymentMode,
-            paymentMethod,
-            customerName: orderType === 'DELIVERY'
-                ? deliveryInfo.customerName
-                : orderType === 'PHONE_PICKUP'
-                    ? pickupInfo.customerName
-                    : selectedCustomer?.name,
-            customerPhone: orderType === 'DELIVERY'
-                ? deliveryInfo.customerPhone
-                : orderType === 'PHONE_PICKUP'
-                    ? pickupInfo.customerPhone
-                    : selectedCustomer?.phone || undefined,
-            deliveryPersonName: orderType === 'DELIVERY' ? deliveryInfo.personName : undefined,
-            deliveryPhone: orderType === 'DELIVERY' ? deliveryInfo.customerPhone : undefined,
-            deliveryCourierPhone: orderType === 'DELIVERY' ? deliveryInfo.phone : undefined,
-            deliveryAddress: orderType === 'DELIVERY' ? deliveryInfo.address : undefined,
-            deliveryNotes: orderType === 'DELIVERY' ? deliveryInfo.notes : undefined,
-            deliveryCourierId: orderType === 'DELIVERY' ? deliveryInfo.courierId : undefined,
-            deliveryCourierOneTime: orderType === 'DELIVERY' ? deliveryInfo.courierOneTime : undefined,
-            deliveryCommissionAmount: orderType === 'DELIVERY' ? deliveryInfo.commissionAmount : undefined,
-            deliveryCommissionType: orderType === 'DELIVERY' ? deliveryInfo.commissionType : undefined,
-            discountAmount: discount.amount,
-            discountType: discount.type,
-            discountRuleId: autoAppliedRef.current?.type === 'RULE' ? autoAppliedRef.current.id : undefined,
-            couponCode: couponCode.trim() || undefined,
-            serviceCharge,
-            tipsAmount,
-            customerId,
-            clientOrderUuid: provisionalUuid,
-            clientSubmittedAt,
-            managerUsername: approval?.managerUsername,
-            managerPassword: approval?.managerPassword,
-            discountReason: approval?.discountReason,
-            printNow: options?.printNow,
-            printTypes: options?.printTypes,
-            receiptIntent: options?.receiptIntent,
-            kitchenIntent: options?.kitchenIntent
-        };
-
-        const validation = CreatePOSOrderSchema.safeParse(orderData);
-        if (!validation.success) {
-            console.error('POS Validation failed:', validation.error.format());
-            throw new Error(validation.error.issues[0].message);
-        }
-
-        const fingerprint = fingerprintFinancialPayload('POS_ORDER', validation.data as Record<string, unknown>);
-        let clientOrderUuid = provisionalUuid;
-        let payloadToSend: Record<string, unknown> = { ...(validation.data as Record<string, unknown>) };
-
-        if (existingPending && existingPending.fingerprint !== fingerprint) {
-            if (existingPending.uncertain) {
-                // Retry the saved uncertain snapshot rather than silently rebuilding or minting a fresh UUID.
-                clientOrderUuid = existingPending.uuid;
-                payloadToSend = {
-                    ...existingPending.payload,
-                    clientOrderUuid,
-                    clientSubmittedAt: existingPending.submittedAt,
-                    managerUsername: approval?.managerUsername,
-                    managerPassword: approval?.managerPassword,
-                    discountReason: approval?.discountReason ?? (existingPending.payload.discountReason as string | undefined)
-                };
-            } else {
-                clientOrderUuid = generateClientOrderUuid();
-                const nextSubmittedAt = new Date().toISOString();
-                payloadToSend = {
-                    ...(validation.data as Record<string, unknown>),
-                    clientOrderUuid,
-                    clientSubmittedAt: nextSubmittedAt
-                };
-                pendingOrderSubmissionRef.current = {
-                    uuid: clientOrderUuid,
-                    fingerprint,
-                    submittedAt: nextSubmittedAt,
-                    payload: payloadToSend,
-                    uncertain: false
-                };
+            const validation = CreatePOSOrderSchema.safeParse(orderData);
+            if (!validation.success) {
+                console.error('POS Validation failed:', validation.error.format());
+                throw new Error(validation.error.issues[0].message);
             }
-        } else if (!existingPending) {
+
+            const identity = await requireVerifiedServerIdentity(resolveActiveApiBaseUrl());
+            const prepared = await pendingFinancialOperationService.prepareOperation({
+                operationType: 'POS_ORDER',
+                installationId: identity.installationId,
+                databaseEpoch: identity.databaseEpoch,
+                userId: Number(user.id),
+                branchId: Number(session.branchId),
+                stationId,
+                sessionId: session.id,
+                payload: validation.data as Record<string, unknown>,
+                requiresApproval: Boolean(approval?.managerUsername || approval?.managerPassword),
+                existingOperationId: pendingOrderSubmissionRef.current?.uuid
+            });
+
+            if (prepared.blockedByUnresolved) {
+                throw new Error('OPERATION_UNCERTAIN');
+            }
+
+            const operation = prepared.operation;
+            const clientOrderUuid = operation.operationId;
+            activeOperationId = clientOrderUuid;
+
             pendingOrderSubmissionRef.current = {
                 uuid: clientOrderUuid,
-                fingerprint,
-                submittedAt: clientSubmittedAt,
-                payload: payloadToSend,
-                uncertain: false
+                fingerprint: operation.payloadFingerprint,
+                submittedAt: operation.createdAt,
+                uncertain: operation.status === 'UNCERTAIN'
             };
-        } else {
-            clientOrderUuid = existingPending.uuid;
-            payloadToSend = {
-                ...existingPending.payload,
+
+            const payloadToSend: Record<string, unknown> = {
+                ...operation.payload,
                 clientOrderUuid,
-                clientSubmittedAt: existingPending.submittedAt,
+                clientSubmittedAt: operation.createdAt,
                 managerUsername: approval?.managerUsername,
                 managerPassword: approval?.managerPassword,
-                discountReason: approval?.discountReason ?? (existingPending.payload.discountReason as string | undefined)
+                discountReason: approval?.discountReason ?? (operation.payload.discountReason as string | undefined)
             };
-        }
 
-        const baseUrl = resolveActiveApiBaseUrl();
-        const installationId = getCachedInstallationId(baseUrl) || 'local';
-        const databaseEpoch = getCachedDatabaseEpoch(baseUrl) || 'unknown';
-        await pendingFinancialOperationService.prepareOperation({
-            operationType: 'POS_ORDER',
-            installationId,
-            databaseEpoch,
-            userId: Number(user?.id || 0),
-            branchId: Number(session.branchId),
-            stationId,
-            sessionId: session.id,
-            payload: payloadToSend,
-            requiresApproval: Boolean(approval?.managerUsername || approval?.managerPassword),
-            existingOperationId: clientOrderUuid
-        });
-
-        submissionInFlightRef.current = true;
-        try {
             await pendingFinancialOperationService.markSubmitting(clientOrderUuid);
             const data = await api<any>('/pos/orders', {
                 method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-DMS-Database-Epoch': operation.databaseEpoch,
+                    'X-DMS-Installation-Id': operation.installationId
+                },
                 body: JSON.stringify(payloadToSend)
             });
 
@@ -994,27 +1002,40 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             }
             return data;
         } catch (err) {
-            if (isUncertainSubmissionError(err)) {
-                if (pendingOrderSubmissionRef.current) {
-                    pendingOrderSubmissionRef.current.uncertain = true;
+            if (activeOperationId) {
+                if (isUncertainSubmissionError(err)) {
+                    if (pendingOrderSubmissionRef.current) {
+                        pendingOrderSubmissionRef.current.uncertain = true;
+                    }
+                    const isNetworkError = err instanceof NetworkError
+                        || (err && typeof err === 'object' && 'name' in err && (err as any).name === 'NetworkError');
+                    if (isNetworkError) {
+                        setIsOnline(false);
+                        const op = await pendingFinancialOperationService.getById(activeOperationId);
+                        if (op) {
+                            return queueOfflineOrder({
+                                ...op.payload,
+                                clientOrderUuid: op.operationId,
+                                clientSubmittedAt: op.createdAt,
+                                ...(approval?.managerUsername || approval?.managerPassword ? { managerUsername: 'present' } : {})
+                            }, op);
+                        }
+                    }
+                    await pendingFinancialOperationService.markUncertain(
+                        activeOperationId,
+                        (err as any)?.code || 'OPERATION_UNCERTAIN',
+                        Boolean(approval?.managerUsername || approval?.managerPassword)
+                    );
+                    throw err;
                 }
-                const isNetworkError = err instanceof NetworkError
-                    || (err && typeof err === 'object' && 'name' in err && (err as any).name === 'NetworkError');
-                if (isNetworkError) {
-                    setIsOnline(false);
-                    return queueOfflineOrder(payloadToSend, clientOrderUuid);
+                if ((err as any)?.code === 'MANAGER_APPROVAL_REQUIRED') {
+                    await pendingFinancialOperationService.markUncertain(activeOperationId, 'MANAGER_APPROVAL_REQUIRED', true);
+                } else if ((err as any)?.code === 'DATABASE_EPOCH_MISMATCH' || (err as any)?.code === 'DATABASE_EPOCH_UNVERIFIED') {
+                    await pendingFinancialOperationService.markNeedsAttention(activeOperationId, (err as any).code);
+                } else if (isDefinitePreCommitRejection(err)) {
+                    await pendingFinancialOperationService.markRejected(activeOperationId, (err as any)?.code);
+                    pendingOrderSubmissionRef.current = null;
                 }
-                await pendingFinancialOperationService.markUncertain(
-                    clientOrderUuid,
-                    (err as any)?.code || 'OPERATION_UNCERTAIN',
-                    Boolean(approval?.managerUsername || approval?.managerPassword)
-                );
-                throw err;
-            }
-            if ((err as any)?.code === 'MANAGER_APPROVAL_REQUIRED') {
-                await pendingFinancialOperationService.markUncertain(clientOrderUuid, 'MANAGER_APPROVAL_REQUIRED', true);
-            } else if ((err as any)?.code && (err as any).code !== 'SESSION_CLOSED') {
-                await pendingFinancialOperationService.markRejected(clientOrderUuid, (err as any).code);
             }
             if ((err as any)?.code === 'SESSION_CLOSED') {
                 setSession(null);

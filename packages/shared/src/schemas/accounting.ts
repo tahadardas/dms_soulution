@@ -35,6 +35,7 @@ export const JournalEntrySchema = z.object({
         'POS_SALES',
         'POS_RETURNS',
         'POS_DELIVERY_COLLECTION',
+        'POS_VOID_COGS_ADJUSTMENT',
         'INVENTORY',
         'PURCHASE_INVOICE',
         'PURCHASE_RETURN',

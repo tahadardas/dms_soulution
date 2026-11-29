@@ -1,5 +1,5 @@
 const DB_NAME = 'dms-outbox';
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 const STORE_NAME = 'pending-orders';
 const LOCK_STORE_NAME = 'sync-locks';
 export const PENDING_OPS_STORE_NAME = 'pending-financial-operations';
@@ -26,6 +26,18 @@ export interface OutboxScope {
     sessionId?: string | null;
 }
 
+export function buildFinancialContextKey(
+    stationId?: string | null,
+    sessionId?: string | null,
+    resourceId?: string | null
+): string {
+    return JSON.stringify([
+        stationId ?? null,
+        sessionId ?? null,
+        resourceId ?? null
+    ]);
+}
+
 export function buildOutboxScopeKey(scope: OutboxScope): string {
     const base = `${scope.installationId}:${scope.branchId ?? 'none'}:${scope.userId}:${scope.stationId}:${scope.sessionId ?? 'none'}`;
     return scope.databaseEpoch ? `${base}:${scope.databaseEpoch}` : base;
@@ -40,11 +52,12 @@ function stripSensitiveFields(data: unknown): Record<string, unknown> {
     return copy;
 }
 
-function hasValidStoredScope(scope: unknown): scope is OutboxScope {
+export function hasValidStoredScope(scope: unknown): scope is OutboxScope {
     if (!scope || typeof scope !== 'object') return false;
     const s = scope as Partial<OutboxScope>;
     return Boolean(
         typeof s.installationId === 'string' && s.installationId.trim()
+        && typeof s.databaseEpoch === 'string' && s.databaseEpoch.trim().length > 0 && s.databaseEpoch !== 'unknown'
         && Number.isInteger(Number(s.userId)) && Number(s.userId) > 0
         && s.branchId !== null && s.branchId !== undefined && Number.isFinite(Number(s.branchId))
         && typeof s.stationId === 'string' && s.stationId.trim()
@@ -72,12 +85,43 @@ export interface OutboxEntry {
     requiresApproval?: boolean;
 }
 
+let sharedDbPromise: Promise<IDBDatabase> | null = null;
+let sharedDbInstance: IDBDatabase | null = null;
+
+export function closeSharedOutboxDB(): void {
+    if (sharedDbInstance) {
+        try {
+            sharedDbInstance.close();
+        } catch {
+            // Ignore already-closed handles
+        }
+        sharedDbInstance = null;
+    }
+    sharedDbPromise = null;
+}
+
 export function openOutboxDB(): Promise<IDBDatabase> {
-    return new Promise((resolve, reject) => {
+    if (sharedDbInstance) {
+        return Promise.resolve(sharedDbInstance);
+    }
+    if (sharedDbPromise) {
+        return sharedDbPromise;
+    }
+    sharedDbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+        if (typeof indexedDB === 'undefined') {
+            sharedDbPromise = null;
+            reject(new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+            return;
+        }
         const req = indexedDB.open(DB_NAME, DB_VERSION);
+        req.onblocked = () => {
+            sharedDbPromise = null;
+            reject(new Error('يرجى إغلاق النوافذ أو علامات التبويب القديمة لإتمام ترقية قاعدة البيانات المحلية.'));
+        };
         req.onupgradeneeded = (event) => {
             const db = req.result;
             const oldVersion = (event as IDBVersionChangeEvent).oldVersion;
+            const tx = req.transaction!;
             if (!db.objectStoreNames.contains(LOCK_STORE_NAME)) {
                 db.createObjectStore(LOCK_STORE_NAME, { keyPath: 'id' });
             }
@@ -86,7 +130,55 @@ export function openOutboxDB(): Promise<IDBDatabase> {
                 opsStore.createIndex('status', 'status', { unique: false });
                 opsStore.createIndex('operationType', 'operationType', { unique: false });
                 opsStore.createIndex('updatedAt', 'updatedAt', { unique: false });
+                opsStore.createIndex(
+                    'operationContext',
+                    ['installationId', 'databaseEpoch', 'userId', 'branchId', 'operationType', 'contextKey'],
+                    { unique: false }
+                );
+            } else {
+                const opsStore = tx.objectStore(PENDING_OPS_STORE_NAME);
+                if (!opsStore.indexNames.contains('operationContext')) {
+                    opsStore.createIndex(
+                        'operationContext',
+                        ['installationId', 'databaseEpoch', 'userId', 'branchId', 'operationType', 'contextKey'],
+                        { unique: false }
+                    );
+                }
+                if (oldVersion < 6) {
+                    const opsCursor = opsStore.openCursor();
+                    opsCursor.onsuccess = () => {
+                        const cursor = opsCursor.result;
+                        if (!cursor) return;
+                        const op = cursor.value as Record<string, any>;
+                        const cleanedPayload = stripSensitiveFields(op.payload);
+                        const contextKey = typeof op.contextKey === 'string' && op.contextKey
+                            ? op.contextKey
+                            : buildFinancialContextKey(op.stationId, op.sessionId, op.resourceId);
+                        const hasValidEpoch = typeof op.databaseEpoch === 'string'
+                            && op.databaseEpoch.trim().length > 0
+                            && op.databaseEpoch !== 'unknown';
+                        let nextStatus = op.status;
+                        let nextErrorCode = op.errorCode;
+                        const isResolved = nextStatus === 'COMMITTED' || nextStatus === 'REJECTED';
+                        if (!isResolved && !hasValidEpoch) {
+                            nextStatus = 'NEEDS_ATTENTION';
+                            nextErrorCode = nextErrorCode || 'DATABASE_EPOCH_UNVERIFIED';
+                        } else if (oldVersion === 5 && nextStatus === 'DRAFT') {
+                            nextStatus = 'NEEDS_ATTENTION';
+                            nextErrorCode = nextErrorCode || 'IDEMPOTENCY_OWNERSHIP_REVIEW_REQUIRED';
+                        }
+                        cursor.update({
+                            ...op,
+                            payload: cleanedPayload,
+                            contextKey,
+                            status: nextStatus,
+                            errorCode: nextErrorCode
+                        });
+                        cursor.continue();
+                    };
+                }
             }
+
             if (!db.objectStoreNames.contains(STORE_NAME)) {
                 const store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
                 store.createIndex('clientOrderUuid', 'clientOrderUuid', { unique: true });
@@ -95,11 +187,11 @@ export function openOutboxDB(): Promise<IDBDatabase> {
                 return;
             }
 
-            const store = req.transaction!.objectStore(STORE_NAME);
+            const store = tx.objectStore(STORE_NAME);
             if (!store.indexNames.contains('scopeKey')) {
                 store.createIndex('scopeKey', 'scopeKey', { unique: false });
             }
-            if (oldVersion < 4) {
+            if (oldVersion < 6) {
                 const cursorRequest = store.openCursor();
                 cursorRequest.onsuccess = () => {
                     const cursor = cursorRequest.result;
@@ -107,6 +199,9 @@ export function openOutboxDB(): Promise<IDBDatabase> {
                     const value = cursor.value as OutboxEntry;
                     const cleanedData = stripSensitiveFields(value.data);
                     const scopeValid = hasValidStoredScope(value.scope);
+                    const missingEpoch = !value.scope?.databaseEpoch
+                        || !value.scope.databaseEpoch.trim()
+                        || value.scope.databaseEpoch === 'unknown';
                     let nextStatus = value.status;
                     let nextErrorCode = value.errorCode;
                     let nextError = value.error;
@@ -114,8 +209,9 @@ export function openOutboxDB(): Promise<IDBDatabase> {
                         nextStatus = 'needs-attention';
                     } else if ((nextStatus === 'pending' || nextStatus === 'syncing') && !scopeValid) {
                         nextStatus = 'needs-attention';
-                        nextErrorCode = nextErrorCode || 'OUTBOX_SCOPE_MISMATCH';
-                        nextError = nextError || 'OUTBOX_SCOPE_MISMATCH:missing_scope';
+                        const fallbackCode = missingEpoch ? 'DATABASE_EPOCH_UNVERIFIED' : 'OUTBOX_SCOPE_MISMATCH';
+                        nextErrorCode = nextErrorCode || fallbackCode;
+                        nextError = nextError || fallbackCode;
                     }
                     cursor.update({
                         ...value,
@@ -129,9 +225,26 @@ export function openOutboxDB(): Promise<IDBDatabase> {
                 };
             }
         };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+            const db = req.result;
+            sharedDbInstance = db;
+            db.onversionchange = () => {
+                closeSharedOutboxDB();
+            };
+            db.onclose = () => {
+                if (sharedDbInstance === db) {
+                    sharedDbInstance = null;
+                    sharedDbPromise = null;
+                }
+            };
+            resolve(db);
+        };
+        req.onerror = () => {
+            sharedDbPromise = null;
+            reject(req.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+        };
     });
+    return sharedDbPromise;
 }
 
 export const outboxStore = {
@@ -141,7 +254,8 @@ export const outboxStore = {
             const tx = db.transaction(STORE_NAME, 'readwrite');
             tx.objectStore(STORE_NAME).add(entry);
             tx.oncomplete = () => resolve();
-            tx.onerror = () => reject(tx.error);
+            tx.onerror = () => reject(tx.error || new Error('IndexedDB add failed'));
+            tx.onabort = () => reject(tx.error || new Error('IndexedDB add aborted'));
         });
     },
 
@@ -169,9 +283,61 @@ export const outboxStore = {
                     store.put(entry);
                 }
             };
-            getReq.onerror = () => reject(tx.error);
+            getReq.onerror = () => reject(getReq.error || tx.error);
             tx.oncomplete = () => resolve();
-            tx.onerror = () => reject(tx.error);
+            tx.onerror = () => reject(tx.error || new Error('IndexedDB update failed'));
+            tx.onabort = () => reject(tx.error || new Error('IndexedDB update aborted'));
+        });
+    },
+
+    async finalizeOperationInSingleTransaction(
+        outboxId: string,
+        operationId: string,
+        result: Record<string, unknown>,
+        syncedAt: string
+    ): Promise<void> {
+        const db = await openOutboxDB();
+        const stores = db.objectStoreNames.contains(PENDING_OPS_STORE_NAME)
+            ? [STORE_NAME, PENDING_OPS_STORE_NAME]
+            : [STORE_NAME];
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(stores, 'readwrite');
+            const outbox = tx.objectStore(STORE_NAME);
+            const getEntryReq = outbox.get(outboxId);
+            getEntryReq.onsuccess = () => {
+                const entry = getEntryReq.result as OutboxEntry | undefined;
+                if (entry) {
+                    outbox.put({
+                        ...entry,
+                        status: 'synced',
+                        syncedAt,
+                        serverResult: result,
+                        error: undefined,
+                        errorCode: undefined,
+                        nextRetryAt: undefined
+                    });
+                }
+            };
+
+            if (stores.includes(PENDING_OPS_STORE_NAME)) {
+                const ops = tx.objectStore(PENDING_OPS_STORE_NAME);
+                const getOpReq = ops.get(operationId);
+                getOpReq.onsuccess = () => {
+                    const op = getOpReq.result as Record<string, any> | undefined;
+                    if (op && op.status !== 'COMMITTED') {
+                        ops.put({
+                            ...op,
+                            status: 'COMMITTED',
+                            result,
+                            errorCode: undefined,
+                            updatedAt: syncedAt
+                        });
+                    }
+                };
+            }
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error || new Error('IndexedDB finalize failed'));
+            tx.onabort = () => reject(tx.error || new Error('IndexedDB finalize aborted'));
         });
     },
 
@@ -181,7 +347,8 @@ export const outboxStore = {
             const tx = db.transaction(STORE_NAME, 'readwrite');
             tx.objectStore(STORE_NAME).delete(id);
             tx.oncomplete = () => resolve();
-            tx.onerror = () => reject(tx.error);
+            tx.onerror = () => reject(tx.error || new Error('IndexedDB remove failed'));
+            tx.onabort = () => reject(tx.error || new Error('IndexedDB remove aborted'));
         });
     },
 

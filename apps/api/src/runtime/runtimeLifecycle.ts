@@ -1,6 +1,7 @@
 let restoreInProgress = false;
 let restartRequired = false;
 let recoveryRequired = false;
+let restoreAwaitingFinalization = false;
 let printingPaused = false;
 let printingTickBusy = false;
 let activeMutatingOperations = 0;
@@ -9,6 +10,18 @@ let restartHandler: (() => Promise<void> | void) | null = null;
 
 export function isRestoreInProgress(): boolean {
     return restoreInProgress;
+}
+
+export function isRestoreAwaitingFinalization(): boolean {
+    return restoreAwaitingFinalization;
+}
+
+export function markRestoreAwaitingFinalization(): void {
+    restoreAwaitingFinalization = true;
+}
+
+export function clearRestoreAwaitingFinalization(): void {
+    restoreAwaitingFinalization = false;
 }
 
 export function isRestartRequired(): boolean {
@@ -63,6 +76,7 @@ export function resetLifecycleState(options: { preserveRestoreLock?: boolean } =
         restoreInProgress = false;
         restartRequired = false;
         recoveryRequired = false;
+        restoreAwaitingFinalization = false;
         printingPaused = false;
     }
     printingTickBusy = false;

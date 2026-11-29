@@ -15,12 +15,12 @@ import { ManagerApprovalModal } from '../../components/ManagerApprovalModal';
 import {
     pendingFinancialOperationService,
     isUncertainSubmissionError,
+    isDefinitePreCommitRejection,
     type PendingFinancialOperation
 } from '../../services/pendingFinancialOperationService';
 import {
     ensureServerIdentityInfo,
-    getCachedDatabaseEpoch,
-    getCachedInstallationId,
+    requireVerifiedServerIdentity,
     resolveActiveApiBaseUrl
 } from '../../services/outboxSyncService';
 
@@ -134,10 +134,15 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
         let cancelled = false;
         void (async () => {
             await pendingFinancialOperationService.recoverInterruptedOnStartup();
+            const identity = await ensureServerIdentityInfo(resolveActiveApiBaseUrl());
+            if (!identity?.installationId || !identity.databaseEpoch) return;
             const existing = await pendingFinancialOperationService.findActiveForContext({
                 operationType: 'POS_RETURN',
+                installationId: identity.installationId,
+                databaseEpoch: identity.databaseEpoch,
                 userId: user.id,
                 branchId: session.branchId,
+                stationId: session.stationId ?? undefined,
                 sessionId: session.id
             });
             if (!cancelled && existing) {
@@ -220,9 +225,7 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
         let operationId = pendingReturnOp?.operationId;
         try {
             const baseUrl = resolveActiveApiBaseUrl();
-            const identity = await ensureServerIdentityInfo(baseUrl);
-            const installationId = identity?.installationId || getCachedInstallationId(baseUrl) || 'local';
-            const databaseEpoch = identity?.databaseEpoch || getCachedDatabaseEpoch(baseUrl) || 'unknown';
+            const identity = await requireVerifiedServerIdentity(baseUrl, { requireLiveIdentity: true });
             const rawPayload = {
                 orderId: returnOrder.id,
                 reason: returnReason.trim(),
@@ -232,8 +235,8 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
 
             const { operation, blockedByUnresolved } = await pendingFinancialOperationService.prepareOperation({
                 operationType: 'POS_RETURN',
-                installationId,
-                databaseEpoch,
+                installationId: identity.installationId,
+                databaseEpoch: identity.databaseEpoch,
                 userId: user.id,
                 branchId: session.branchId,
                 stationId: session.stationId ?? undefined,
@@ -288,6 +291,11 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
                 printErrors?: Array<{ type: string; message: string }>;
             }>('/pos/returns', {
                 method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-DMS-Database-Epoch': operation.databaseEpoch,
+                    'X-DMS-Installation-Id': operation.installationId
+                },
                 body: JSON.stringify({
                     ...sendPayload,
                     clientOperationUuid: operation.operationId,
@@ -334,9 +342,12 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
                 }
                 setFormError(t('errors.api.codes.operationUncertain', 'لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.'));
             } else {
-                if (operationId && err?.code) {
-                    await pendingFinancialOperationService.markRejected(operationId, err.code);
+                if (operationId && isDefinitePreCommitRejection(err)) {
+                    await pendingFinancialOperationService.markRejected(operationId, err?.code);
                     setPendingReturnOp(null);
+                } else if (operationId && (err?.code === 'DATABASE_EPOCH_MISMATCH' || err?.code === 'DATABASE_EPOCH_UNVERIFIED')) {
+                    const updated = await pendingFinancialOperationService.markNeedsAttention(operationId, err.code);
+                    if (updated) setPendingReturnOp(updated);
                 }
                 if (approvalModal.isOpen) {
                     setApprovalModal(prev => ({ ...prev, error: msg || t('errors.pos.returnFailed') }));
