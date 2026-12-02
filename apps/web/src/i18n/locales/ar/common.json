@@ -1035,7 +1035,10 @@
         "authSessionEpochMismatch": "انتهت صلاحية الجلسة بسبب استعادة قاعدة البيانات؛ يرجى إعادة تسجيل الدخول.",
         "pairingRateLimitExceeded": "تم تجاوز الحد المسموح لمحاولات ربط المحطات؛ يرجى المحاولة لاحقاً.",
         "secureRandomUnavailable": "المولد الآمن للمعرفات غير متاح في هذه البيئة.",
-        "databaseUpgradeRequired": "يلزم إكمال ترقية قاعدة البيانات قبل تنفيذ هذه العملية."
+        "databaseUpgradeRequired": "يلزم إكمال ترقية قاعدة البيانات قبل تنفيذ هذه العملية.",
+        "historicalAccountReconciliationRequired": "يتعذر إثبات الحسابات التاريخية لهذه العملية تلقائياً؛ يلزم مراجعة ومصالحة محاسبية.",
+        "outboxScopeUnverified": "نطاق الجلسة أو المحطة غير مكتمل لهذه العملية؛ يلزم مراجعة المشغل قبل الإرسال.",
+        "workstationRepairingRequired": "انتهت صلاحية اعتماد هذه المحطة بعد استعادة قاعدة البيانات؛ يلزم إعادة اعتماد المحطة من قبل المسؤول."
       },
       "fields": {
         "customer": "الزبون",
@@ -1293,7 +1296,8 @@
     },
     "adjust": {
       "actions": {
-        "save": "حفظ"
+        "save": "حفظ",
+        "checkPreviousOperation": "التحقق من حالة العملية السابقة"
       },
       "currentOnHand": "المتاح: {{quantity}} {{unit}}",
       "defaultBranch": "افتراضي الفرع",
@@ -1425,7 +1429,8 @@
     "title": "المخزون",
     "transfers": {
       "actions": {
-        "create": "إنشاء"
+        "create": "إنشاء",
+        "checkPreviousOperation": "التحقق من حالة العملية السابقة"
       },
       "currentOnHand": "المتاح: {{quantity}} {{unit}}",
       "detailsTitle": "تفاصيل",
@@ -1525,6 +1530,15 @@
     "defaultUnbalancedReason": "مسودة غير متوازنة قيد التدقيق"
   },
   "pos": {
+    "outboxQueueTitle": "قائمة انتظار المزامنة",
+    "retrySyncNow": "إعادة المزامنة الآن",
+    "outboxEmpty": "لا توجد عمليات معلقة للمزامنة",
+    "outboxNeedsAttention": "تحتاج لمراجعة",
+    "outboxSyncing": "جارٍ المزامنة",
+    "outboxPending": "بانتظار المزامنة",
+    "unsyncedOrdersWarningLabel": "طلبات غير متزامنة",
+    "unsyncedOrdersWarningCount": "{{count}} طلبات بانتظار المزامنة",
+    "closeSessionOfflineWarning": "تحذير: توجد طلبات محفوظة محلياً لم تتم مزامنتها بعد. يُنصح بمزامنتها قبل إغلاق الوردية.",
     "stationOccupiedTitle": "هذه المحطة مرتبطة بورديّة موظف آخر",
     "stationOccupiedBy": "الموظف: {{name}}",
     "stationOccupiedHidden": "توجد وردية مفتوحة على هذه المحطة.",
@@ -2722,12 +2736,16 @@
         "loading": "جارٍ تحميل مهام الطباعة...",
         "status": {
           "cancelled": "ملغاة",
+          "confirmed": "تم تأكيد التنفيذ",
+          "dispatched": "أُرسلت بياناتها للطابعة",
+          "dispatchedSpooler": "قُبلت في مخزن طباعة Windows",
           "failed": "فاشلة",
           "locked": "محجوزة",
           "pending": "قيد الانتظار",
           "printing": "قيد الطباعة",
           "success": "ناجحة",
-          "successSent": "أُرسلت إلى Windows"
+          "successSent": "أُرسلت إلى Windows",
+          "unknownOutcome": "النتيجة غير محسومة"
         },
         "confirmReprint": "سيتم إنشاء محاولة طباعة جديدة لهذه المهمة. هل تريد المتابعة؟",
         "printingHint": "أُرسلت المهمة إلى Windows بانتظار التأكيد؛ تحقق من الورق قبل إعادة الطباعة.",

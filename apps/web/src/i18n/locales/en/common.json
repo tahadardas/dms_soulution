@@ -726,7 +726,10 @@
         "authSessionEpochMismatch": "Your authentication session was invalidated after database restore; please sign in again.",
         "pairingRateLimitExceeded": "Too many station pairing attempts; please wait before trying again.",
         "secureRandomUnavailable": "Cryptographically secure random generator is unavailable in this environment.",
-        "databaseUpgradeRequired": "A database upgrade is required before performing this operation."
+        "databaseUpgradeRequired": "A database upgrade is required before performing this operation.",
+        "historicalAccountReconciliationRequired": "Historical accounting accounts could not be verified automatically; accounting reconciliation is required.",
+        "outboxScopeUnverified": "Station or session scope is incomplete for this operation; operator review is required before submission.",
+        "workstationRepairingRequired": "This workstation credential is no longer valid after database restore; administrator re-pairing is required."
       },
       "fields": {
         "customer": "Customer",
@@ -984,7 +987,8 @@
     },
     "adjust": {
       "actions": {
-        "save": "Save"
+        "save": "Save",
+        "checkPreviousOperation": "Check previous operation status"
       },
       "currentOnHand": "Available: {{quantity}} {{unit}}",
       "defaultBranch": "Default Branch",
@@ -1116,7 +1120,8 @@
     "title": "Inventory",
     "transfers": {
       "actions": {
-        "create": "Create"
+        "create": "Create",
+        "checkPreviousOperation": "Check previous operation status"
       },
       "currentOnHand": "Available: {{quantity}} {{unit}}",
       "detailsTitle": "Details",
@@ -1525,6 +1530,15 @@
     }
   },
   "pos": {
+    "outboxQueueTitle": "Sync Queue",
+    "retrySyncNow": "Sync Now",
+    "outboxEmpty": "No pending operations to sync",
+    "outboxNeedsAttention": "Needs Attention",
+    "outboxSyncing": "Syncing",
+    "outboxPending": "Pending Sync",
+    "unsyncedOrdersWarningLabel": "Unsynced Orders",
+    "unsyncedOrdersWarningCount": "{{count}} orders pending sync",
+    "closeSessionOfflineWarning": "Warning: There are locally saved orders not synced yet. Syncing before closing the shift is recommended.",
     "stationOccupiedTitle": "This station is assigned to another employee's shift",
     "stationOccupiedBy": "Employee: {{name}}",
     "stationOccupiedHidden": "There is an open shift on this station.",
@@ -2722,12 +2736,16 @@
         "loading": "Loading jobs...",
         "status": {
           "cancelled": "Cancelled",
+          "confirmed": "Confirmed",
+          "dispatched": "Dispatched to Printer",
+          "dispatchedSpooler": "Queued in Windows Spooler",
           "failed": "Failed",
           "locked": "Locked",
           "pending": "Pending",
           "printing": "Printing",
           "success": "Success",
-          "successSent": "Sent to Windows"
+          "successSent": "Sent to Windows",
+          "unknownOutcome": "Outcome Unknown"
         },
         "confirmReprint": "A new print attempt will be created for this job. Continue?",
         "printingHint": "The job was sent to Windows and awaits confirmation; check the paper before reprinting.",

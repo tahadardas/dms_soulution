@@ -21,7 +21,7 @@ test('cashier without an assigned branch opens a session in the only branch', ()
         const other = Number(db.prepare(`
             INSERT INTO users (username, password_hash, role_id, branch_id) VALUES (?, ?, ?, NULL)
         `).run('cashier-no-branch-2', 'x', 'cashier').lastInsertRowid);
-        assert.throws(() => pos.openSession({ userId: other, branchId: null, openingCash: 0, stationId: 'ST-2' }), /يجب تحديد فرع/);
+        assert.throws(() => pos.openSession({ userId: other, branchId: null, openingCash: 0, stationId: 'ST-2' }), (err) => err && err.code === 'BRANCH_ACCESS_DENIED');
     } finally {
         db.close();
     }
@@ -76,7 +76,7 @@ test('the same user can keep independent open sessions on different workstations
     }
 });
 
-test('one workstation supports separate concurrent sessions for different users', () => {
+test('one workstation enforces exclusive open session until closed before another user can open it', () => {
     const db = initDB();
     try {
         const pos = new POSService(db);
@@ -86,14 +86,11 @@ test('one workstation supports separate concurrent sessions for different users'
             VALUES ('cashier-station-owner', 'x', 'cashier', 1)
         `).run().lastInsertRowid);
         const cashierSession = pos.openSession({ userId: cashierId, branchId: 1, openingCash: 0, stationId: 'POS-SHARED' });
-        const adminSession = pos.openSession({ userId: admin.id, branchId: 1, openingCash: 25, stationId: 'POS-SHARED' });
-
-        assert.notEqual(adminSession.id, cashierSession.id);
-        assert.equal(
-            db.prepare("SELECT COUNT(*) AS count FROM pos_sessions WHERE station_id = 'POS-SHARED' AND status = 'OPEN'").get().count,
-            2
+        assert.throws(
+            () => pos.openSession({ userId: admin.id, branchId: 1, openingCash: 25, stationId: 'POS-SHARED' }),
+            (err) => err && err.code === 'SESSION_OCCUPIED_BY_OTHER_USER'
         );
-        assert.equal(pos.getStationStatus(admin.id, 'POS-SHARED').session.id, adminSession.id);
+        assert.equal(pos.getStationStatus(admin.id, 'POS-SHARED').state, 'OCCUPIED_BY_OTHER');
         assert.equal(pos.getStationStatus(cashierId, 'POS-SHARED').session.id, cashierSession.id);
     } finally {
         db.close();

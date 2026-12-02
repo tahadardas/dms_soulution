@@ -1,5 +1,5 @@
 const DB_NAME = 'dms-outbox';
-const DB_VERSION = 7;
+const DB_VERSION = 8;
 const STORE_NAME = 'pending-orders';
 const LOCK_STORE_NAME = 'sync-locks';
 export const PENDING_OPS_STORE_NAME = 'pending-financial-operations';
@@ -157,7 +157,7 @@ export function openOutboxDB(): Promise<IDBDatabase> {
                         { unique: false }
                     );
                 }
-                if (oldVersion < 7) {
+                if (oldVersion < 8) {
                     const opsCursor = opsStore.openCursor();
                     opsCursor.onsuccess = () => {
                         const cursor = opsCursor.result;
@@ -189,7 +189,10 @@ export function openOutboxDB(): Promise<IDBDatabase> {
                             payload: cleanedPayload,
                             contextKey,
                             status: nextStatus,
-                            errorCode: nextErrorCode
+                            errorCode: nextErrorCode,
+                            submissionOwnerId: typeof op.submissionOwnerId === 'string' ? op.submissionOwnerId : undefined,
+                            submissionLeaseUntil: typeof op.submissionLeaseUntil === 'number' ? op.submissionLeaseUntil : undefined,
+                            submissionAttemptId: typeof op.submissionAttemptId === 'string' ? op.submissionAttemptId : undefined
                         });
                         cursor.continue();
                     };
@@ -351,6 +354,9 @@ export const outboxStore = {
                             status: 'COMMITTED',
                             result,
                             errorCode: undefined,
+                            submissionOwnerId: undefined,
+                            submissionLeaseUntil: undefined,
+                            submissionAttemptId: undefined,
                             updatedAt: syncedAt
                         });
                     }
@@ -380,13 +386,61 @@ export const outboxStore = {
                 const getOpReq = ops.get(entry.clientOrderUuid);
                 getOpReq.onsuccess = () => {
                     const op = getOpReq.result as Record<string, any> | undefined;
-                    if (op && op.status !== 'COMMITTED' && op.status !== 'REJECTED') {
+                    if (
+                        op
+                        && op.status !== 'COMMITTED'
+                        && op.status !== 'REJECTED'
+                        && op.status !== 'NEEDS_ATTENTION'
+                    ) {
                         ops.put({
                             ...op,
                             status: 'UNCERTAIN',
                             hasUncertainAttempt: true,
                             errorCode,
                             requiresApproval: requiresApproval !== undefined ? requiresApproval : op.requiresApproval,
+                            submissionOwnerId: undefined,
+                            submissionLeaseUntil: undefined,
+                            submissionAttemptId: undefined,
+                            updatedAt: now
+                        });
+                    }
+                };
+            }
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error || new Error('IndexedDB save failed'));
+            tx.onabort = () => reject(tx.error || new Error('IndexedDB save aborted'));
+        });
+    },
+
+    async saveEntryAndMarkNeedsAttention(
+        entry: OutboxEntry,
+        errorCode: string
+    ): Promise<void> {
+        const db = await openOutboxDB();
+        const stores = db.objectStoreNames.contains(PENDING_OPS_STORE_NAME)
+            ? [STORE_NAME, PENDING_OPS_STORE_NAME]
+            : [STORE_NAME];
+        const now = new Date().toISOString();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(stores, 'readwrite');
+            tx.objectStore(STORE_NAME).put({
+                ...entry,
+                status: 'needs-attention',
+                errorCode
+            });
+            if (stores.includes(PENDING_OPS_STORE_NAME)) {
+                const ops = tx.objectStore(PENDING_OPS_STORE_NAME);
+                const getOpReq = ops.get(entry.clientOrderUuid);
+                getOpReq.onsuccess = () => {
+                    const op = getOpReq.result as Record<string, any> | undefined;
+                    if (op && op.status !== 'COMMITTED' && op.status !== 'REJECTED') {
+                        ops.put({
+                            ...op,
+                            status: 'NEEDS_ATTENTION',
+                            errorCode,
+                            submissionOwnerId: undefined,
+                            submissionLeaseUntil: undefined,
+                            submissionAttemptId: undefined,
                             updatedAt: now
                         });
                     }

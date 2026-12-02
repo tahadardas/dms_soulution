@@ -436,7 +436,7 @@ export class TableService {
         this.db.prepare('UPDATE restaurant_tables SET status = ?, updated_at = datetime(\'now\') WHERE id = ?')
             .run(status, tableId);
         try {
-            RealtimeService.emit('table.status.changed', { tableId, status });
+            RealtimeService.emitAfterCommit(this.db, 'table.status.changed', { tableId, status });
         } catch (err) {
             console.error('[RealtimeService] Failed to emit table.status.changed:', err);
         }

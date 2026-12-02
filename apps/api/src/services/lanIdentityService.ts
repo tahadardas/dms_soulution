@@ -173,21 +173,119 @@ export class LanIdentityService {
             `).get(deviceKey, input.clientInstallationId) as any;
             if (collision) throw new Error('هذه المحطة مرتبطة بالفعل. ألغِ تسجيلها من الخادم قبل إعادة الربط.');
 
-            const id = crypto.randomUUID();
+            const revokedMatches = this.db.prepare(`
+                SELECT id, installation_id, device_key, state
+                FROM workstations
+                WHERE (device_key = ? OR installation_id = ?)
+                  AND state != 'ACTIVE'
+                ORDER BY updated_at DESC
+            `).all(deviceKey, input.clientInstallationId) as Array<{
+                id: string;
+                installation_id: string | null;
+                device_key: string;
+                state: string;
+            }>;
+            if (revokedMatches.length > 1) {
+                throw new Error('توجد سجلات ملغاة متعارضة لهذه المحطة؛ تواصل مع الدعم الفني لمراجعة السجل قبل إعادة الربط.');
+            }
+
+            const existingRevoked = revokedMatches[0];
+            const id = existingRevoked ? existingRevoked.id : crypto.randomUUID();
             const secret = crypto.randomBytes(32).toString('base64url');
             const credential = `${id}.${secret}`;
-            this.db.prepare(`
-                INSERT INTO workstations (
-                    id, name, device_key, branch_id, is_active, last_seen_at, created_at,
-                    installation_id, station_type, capabilities_json, state, revoked_at,
-                    credential_hash, credential_issued_at, credential_expires_at,
-                    security_metadata, updated_at
-                ) VALUES (?, ?, ?, ?, 1, datetime('now'), datetime('now'), ?, ?, ?, 'ACTIVE', NULL, ?, datetime('now'), datetime('now', '+90 days'), ?, datetime('now'))
-            `).run(
-                id, displayName.slice(0, 120), deviceKey.slice(0, 200), pairingCode.branch_id,
-                input.clientInstallationId, pairingCode.station_type, safeJson(input.capabilities),
-                hmac(credential), safeJson({ pairedFrom: remoteAddress || null })
-            );
+            const currentEpoch = getOrCreateDatabaseEpoch();
+            const hasEpochColumn = this.hasCredentialDatabaseEpochColumn();
+            if (existingRevoked) {
+                if (hasEpochColumn) {
+                    this.db.prepare(`
+                        UPDATE workstations
+                        SET name = ?,
+                            device_key = ?,
+                            branch_id = ?,
+                            is_active = 1,
+                            last_seen_at = datetime('now'),
+                            installation_id = ?,
+                            station_type = ?,
+                            capabilities_json = ?,
+                            state = 'ACTIVE',
+                            revoked_at = NULL,
+                            credential_hash = ?,
+                            credential_issued_at = datetime('now'),
+                            credential_expires_at = datetime('now', '+90 days'),
+                            credential_database_epoch = ?,
+                            security_metadata = ?,
+                            updated_at = datetime('now')
+                        WHERE id = ?
+                    `).run(
+                        displayName.slice(0, 120),
+                        deviceKey.slice(0, 200),
+                        pairingCode.branch_id,
+                        input.clientInstallationId,
+                        pairingCode.station_type,
+                        safeJson(input.capabilities),
+                        hmac(credential),
+                        currentEpoch,
+                        safeJson({ pairedFrom: remoteAddress || null, repaired: true }),
+                        id
+                    );
+                } else {
+                    this.db.prepare(`
+                        UPDATE workstations
+                        SET name = ?,
+                            device_key = ?,
+                            branch_id = ?,
+                            is_active = 1,
+                            last_seen_at = datetime('now'),
+                            installation_id = ?,
+                            station_type = ?,
+                            capabilities_json = ?,
+                            state = 'ACTIVE',
+                            revoked_at = NULL,
+                            credential_hash = ?,
+                            credential_issued_at = datetime('now'),
+                            credential_expires_at = datetime('now', '+90 days'),
+                            security_metadata = ?,
+                            updated_at = datetime('now')
+                        WHERE id = ?
+                    `).run(
+                        displayName.slice(0, 120),
+                        deviceKey.slice(0, 200),
+                        pairingCode.branch_id,
+                        input.clientInstallationId,
+                        pairingCode.station_type,
+                        safeJson(input.capabilities),
+                        hmac(credential),
+                        safeJson({ pairedFrom: remoteAddress || null, repaired: true }),
+                        id
+                    );
+                }
+            } else if (hasEpochColumn) {
+                this.db.prepare(`
+                    INSERT INTO workstations (
+                        id, name, device_key, branch_id, is_active, last_seen_at, created_at,
+                        installation_id, station_type, capabilities_json, state, revoked_at,
+                        credential_hash, credential_issued_at, credential_expires_at,
+                        credential_database_epoch, security_metadata, updated_at
+                    ) VALUES (?, ?, ?, ?, 1, datetime('now'), datetime('now'), ?, ?, ?, 'ACTIVE', NULL, ?, datetime('now'), datetime('now', '+90 days'), ?, ?, datetime('now'))
+                `).run(
+                    id, displayName.slice(0, 120), deviceKey.slice(0, 200), pairingCode.branch_id,
+                    input.clientInstallationId, pairingCode.station_type, safeJson(input.capabilities),
+                    hmac(credential), currentEpoch, safeJson({ pairedFrom: remoteAddress || null })
+                );
+            } else {
+                this.db.prepare(`
+                    INSERT INTO workstations (
+                        id, name, device_key, branch_id, is_active, last_seen_at, created_at,
+                        installation_id, station_type, capabilities_json, state, revoked_at,
+                        credential_hash, credential_issued_at, credential_expires_at,
+                        security_metadata, updated_at
+                    ) VALUES (?, ?, ?, ?, 1, datetime('now'), datetime('now'), ?, ?, ?, 'ACTIVE', NULL, ?, datetime('now'), datetime('now', '+90 days'), ?, datetime('now'))
+                `).run(
+                    id, displayName.slice(0, 120), deviceKey.slice(0, 200), pairingCode.branch_id,
+                    input.clientInstallationId, pairingCode.station_type, safeJson(input.capabilities),
+                    hmac(credential), safeJson({ pairedFrom: remoteAddress || null })
+                );
+            }
             this.audit({ action: 'LAN.WorkstationPaired', branchId: pairingCode.branch_id, deviceId: deviceKey, details: { workstationId: id, stationType: pairingCode.station_type, remoteAddress } });
             const credentialRow = this.db.prepare('SELECT credential_expires_at FROM workstations WHERE id = ?')
                 .get(id) as { credential_expires_at: string };
@@ -209,13 +307,44 @@ export class LanIdentityService {
         return pair();
     }
 
+    private hasCredentialDatabaseEpochColumn(): boolean {
+        const cols = this.db.prepare('PRAGMA table_info(workstations)').all() as Array<{ name: string }>;
+        return cols.some(col => col.name === 'credential_database_epoch');
+    }
+
+    isRepairingRequiredForCredential(credential: string): boolean {
+        const normalized = String(credential || '').trim();
+        const [id, secret, ...rest] = normalized.split('.');
+        if (!id || !secret || rest.length > 0) return false;
+        const hasEpochCol = this.hasCredentialDatabaseEpochColumn();
+        const row = this.db.prepare(`
+            SELECT state, revoked_at, credential_hash
+                   ${hasEpochCol ? ', credential_database_epoch' : ''}
+            FROM workstations
+            WHERE id = ?
+        `).get(id) as {
+            state?: string;
+            revoked_at?: string | null;
+            credential_hash?: string | null;
+            credential_database_epoch?: string | null;
+        } | undefined;
+        if (!row) return false;
+        if (row.state === 'REVOKED' || row.revoked_at) return true;
+        if (hasEpochCol && (!row.credential_database_epoch || row.credential_database_epoch !== getOrCreateDatabaseEpoch())) {
+            return true;
+        }
+        return false;
+    }
+
     authenticateAgent(credential: string, remoteAddress?: string | null): DeviceAgentIdentity | null {
         const normalized = String(credential || '').trim();
         const [id, secret, ...rest] = normalized.split('.');
         if (!id || !secret || rest.length > 0) return null;
+        const hasEpochCol = this.hasCredentialDatabaseEpochColumn();
         const row = this.db.prepare(`
             SELECT id, installation_id, device_key, name, station_type, branch_id,
                    credential_hash, credential_expires_at, state, revoked_at, is_active
+                   ${hasEpochCol ? ', credential_database_epoch' : ''}
             FROM workstations
             WHERE id = ?
         `).get(id) as any;
@@ -229,6 +358,18 @@ export class LanIdentityService {
         if (!row || !validHash || credentialExpired || row.state !== 'ACTIVE' || row.revoked_at || Number(row.is_active) !== 1) {
             this.audit({ action: 'LAN.AgentAuthenticationRejected', deviceId: row?.device_key || id, branchId: row?.branch_id ?? null, details: { remoteAddress } });
             return null;
+        }
+        if (hasEpochCol) {
+            const currentEpoch = getOrCreateDatabaseEpoch();
+            if (!row.credential_database_epoch || row.credential_database_epoch !== currentEpoch) {
+                this.audit({
+                    action: 'LAN.AgentAuthenticationRejected',
+                    deviceId: row.device_key || id,
+                    branchId: row.branch_id ?? null,
+                    details: { remoteAddress, reason: 'database_epoch_mismatch' }
+                });
+                return null;
+            }
         }
         return {
             id: row.id,
@@ -265,14 +406,27 @@ export class LanIdentityService {
     rotateAgentCredential(agent: DeviceAgentIdentity) {
         const secret = crypto.randomBytes(32).toString('base64url');
         const credential = `${agent.id}.${secret}`;
-        const result = this.db.prepare(`
-            UPDATE workstations
-            SET credential_hash = ?, credential_issued_at = datetime('now'),
-                credential_expires_at = datetime('now', ?),
-                credential_rotation_count = credential_rotation_count + 1,
-                updated_at = datetime('now')
-            WHERE id = ? AND state = 'ACTIVE' AND revoked_at IS NULL AND is_active = 1
-        `).run(hmac(credential), `+${LanIdentityService.credentialLifetimeDays} days`, agent.id);
+        const currentEpoch = getOrCreateDatabaseEpoch();
+        const hasEpochCol = this.hasCredentialDatabaseEpochColumn();
+        const result = hasEpochCol
+            ? this.db.prepare(`
+                UPDATE workstations
+                SET credential_hash = ?, credential_issued_at = datetime('now'),
+                    credential_expires_at = datetime('now', ?),
+                    credential_database_epoch = ?,
+                    credential_rotation_count = credential_rotation_count + 1,
+                    updated_at = datetime('now')
+                WHERE id = ? AND state = 'ACTIVE' AND revoked_at IS NULL AND is_active = 1
+                  AND credential_database_epoch = ?
+            `).run(hmac(credential), `+${LanIdentityService.credentialLifetimeDays} days`, currentEpoch, agent.id, currentEpoch)
+            : this.db.prepare(`
+                UPDATE workstations
+                SET credential_hash = ?, credential_issued_at = datetime('now'),
+                    credential_expires_at = datetime('now', ?),
+                    credential_rotation_count = credential_rotation_count + 1,
+                    updated_at = datetime('now')
+                WHERE id = ? AND state = 'ACTIVE' AND revoked_at IS NULL AND is_active = 1
+            `).run(hmac(credential), `+${LanIdentityService.credentialLifetimeDays} days`, agent.id);
         if (result.changes !== 1) throw new Error('المحطة ملغاة أو غير مسجلة.');
         const row = this.db.prepare('SELECT credential_expires_at FROM workstations WHERE id = ?').get(agent.id) as any;
         this.audit({ action: 'LAN.AgentCredentialRotated', branchId: agent.branchId, deviceId: agent.deviceKey, details: { workstationId: agent.id } });

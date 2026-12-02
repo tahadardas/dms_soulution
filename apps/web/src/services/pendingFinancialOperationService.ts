@@ -38,6 +38,16 @@ export interface FinancialOperationContext {
     intentId?: string;
 }
 
+export const DEFAULT_SUBMISSION_LEASE_TTL_MS = 45_000;
+
+let runtimeSubmissionOwnerId: string | null = null;
+export function getSubmissionRuntimeOwnerId(): string {
+    if (!runtimeSubmissionOwnerId) {
+        runtimeSubmissionOwnerId = generateOperationUuid();
+    }
+    return runtimeSubmissionOwnerId;
+}
+
 export interface PendingFinancialOperation {
     operationId: string;
     operationType: FinancialOperationType;
@@ -57,9 +67,26 @@ export interface PendingFinancialOperation {
     updatedAt: string;
     attemptCount: number;
     hasUncertainAttempt?: boolean;
+    submissionOwnerId?: string;
+    submissionLeaseUntil?: number;
+    submissionAttemptId?: string;
     result?: unknown;
     errorCode?: string;
     requiresApproval?: boolean;
+}
+
+export function hasActiveSubmissionLease(
+    op: Pick<PendingFinancialOperation, 'status' | 'submissionOwnerId' | 'submissionLeaseUntil'>,
+    nowMs = Date.now()
+): boolean {
+    return (
+        op.status === 'SUBMITTING'
+        && typeof op.submissionOwnerId === 'string'
+        && op.submissionOwnerId.trim().length > 0
+        && typeof op.submissionLeaseUntil === 'number'
+        && Number.isFinite(op.submissionLeaseUntil)
+        && op.submissionLeaseUntil > nowMs
+    );
 }
 
 const ALLOWED_TRANSITIONS: Record<FinancialOperationStatus, FinancialOperationStatus[]> = {
@@ -303,7 +330,7 @@ async function runAtomicStateTransition(
     operationId: string,
     targetStatus: FinancialOperationStatus,
     buildNext: (current: PendingFinancialOperation, now: string) => PendingFinancialOperation,
-    options: { serverConfirmedRejection?: boolean } = {}
+    options: { serverConfirmedRejection?: boolean; ownerId?: string; attemptId?: string } = {}
 ): Promise<PendingFinancialOperation | null> {
     const db = await openOpsDatabaseOrThrow();
     const now = new Date().toISOString();
@@ -319,6 +346,17 @@ async function runAtomicStateTransition(
         }
         if (current.status === targetStatus && targetStatus === 'REJECTED') {
             return current;
+        }
+        if (targetStatus === 'SUBMITTING' && current.status === 'SUBMITTING' && hasActiveSubmissionLease(current)) {
+            throw new Error('OPERATION_ALREADY_SUBMITTING');
+        }
+        if (current.status === 'SUBMITTING' && targetStatus !== 'SUBMITTING' && hasActiveSubmissionLease(current)) {
+            if (options.ownerId && current.submissionOwnerId && current.submissionOwnerId !== options.ownerId) {
+                throw new Error('SUBMISSION_LEASE_MISMATCH');
+            }
+            if (options.attemptId && current.submissionAttemptId && current.submissionAttemptId !== options.attemptId) {
+                throw new Error('SUBMISSION_LEASE_MISMATCH');
+            }
         }
         if (
             targetStatus === 'REJECTED'
@@ -596,29 +634,93 @@ export const pendingFinancialOperationService = {
         });
     },
 
-    async markSubmitting(operationId: string): Promise<PendingFinancialOperation | null> {
+    async markSubmitting(
+        operationId: string,
+        options: { ownerId?: string; leaseTtlMs?: number; attemptId?: string } = {}
+    ): Promise<PendingFinancialOperation | null> {
+        const ownerId = options.ownerId?.trim() || getSubmissionRuntimeOwnerId();
+        const attemptId = options.attemptId?.trim() || generateOperationUuid();
+        const leaseTtlMs = options.leaseTtlMs ?? DEFAULT_SUBMISSION_LEASE_TTL_MS;
         return runAtomicStateTransition(operationId, 'SUBMITTING', (current, now) => ({
             ...current,
             status: 'SUBMITTING',
             attemptCount: current.attemptCount + 1,
+            submissionOwnerId: ownerId,
+            submissionAttemptId: attemptId,
+            submissionLeaseUntil: Date.now() + leaseTtlMs,
             updatedAt: now
-        }));
+        }), { ownerId, attemptId });
     },
 
-    async markCommitted(operationId: string, result: unknown): Promise<PendingFinancialOperation | null> {
+    async renewSubmissionLease(
+        operationId: string,
+        options: { ownerId: string; attemptId: string; leaseTtlMs?: number }
+    ): Promise<PendingFinancialOperation | null> {
+        const db = await openOpsDatabaseOrThrow();
+        const now = new Date().toISOString();
+        const nextLeaseUntil = Date.now() + (options.leaseTtlMs ?? DEFAULT_SUBMISSION_LEASE_TTL_MS);
+
+        const applyRenew = (current: PendingFinancialOperation | undefined): PendingFinancialOperation | null => {
+            if (!current || current.status !== 'SUBMITTING') return null;
+            if (current.submissionOwnerId !== options.ownerId || current.submissionAttemptId !== options.attemptId) {
+                return null;
+            }
+            return {
+                ...current,
+                submissionLeaseUntil: nextLeaseUntil,
+                updatedAt: now
+            };
+        };
+
+        if (!db) {
+            const current = memoryTestStore.get(operationId);
+            const next = applyRenew(current);
+            if (!next) return null;
+            memoryTestStore.set(operationId, { ...next });
+            return { ...next };
+        }
+
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(PENDING_OPS_STORE_NAME, 'readwrite');
+            const store = tx.objectStore(PENDING_OPS_STORE_NAME);
+            let renewed: PendingFinancialOperation | null = null;
+            const req = store.get(operationId);
+            req.onsuccess = () => {
+                const next = applyRenew(req.result as PendingFinancialOperation | undefined);
+                if (next) {
+                    renewed = next;
+                    store.put(next);
+                }
+            };
+            req.onerror = () => reject(req.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+            tx.oncomplete = () => resolve(renewed);
+            tx.onerror = () => reject(tx.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+            tx.onabort = () => reject(tx.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+        });
+    },
+
+    async markCommitted(
+        operationId: string,
+        result: unknown,
+        lease?: { ownerId?: string; attemptId?: string }
+    ): Promise<PendingFinancialOperation | null> {
         return runAtomicStateTransition(operationId, 'COMMITTED', (current, now) => ({
             ...current,
             status: 'COMMITTED',
             result,
             errorCode: undefined,
+            submissionOwnerId: undefined,
+            submissionLeaseUntil: undefined,
+            submissionAttemptId: undefined,
             updatedAt: now
-        }));
+        }), lease);
     },
 
     async markUncertain(
         operationId: string,
         errorCode = 'OPERATION_UNCERTAIN',
-        requiresApproval?: boolean
+        requiresApproval?: boolean,
+        lease?: { ownerId?: string; attemptId?: string }
     ): Promise<PendingFinancialOperation | null> {
         return runAtomicStateTransition(operationId, 'UNCERTAIN', (current, now) => ({
             ...current,
@@ -626,44 +728,65 @@ export const pendingFinancialOperationService = {
             hasUncertainAttempt: true,
             errorCode,
             requiresApproval: requiresApproval !== undefined ? requiresApproval : current.requiresApproval,
+            submissionOwnerId: undefined,
+            submissionLeaseUntil: undefined,
+            submissionAttemptId: undefined,
             updatedAt: now
-        }));
+        }), lease);
     },
 
     async markRejected(
         operationId: string,
         errorCode?: string,
-        options: { serverConfirmedRejection?: boolean } = {}
+        options: { serverConfirmedRejection?: boolean; ownerId?: string; attemptId?: string } = {}
     ): Promise<PendingFinancialOperation | null> {
         return runAtomicStateTransition(operationId, 'REJECTED', (current, now) => ({
             ...current,
             status: 'REJECTED',
             errorCode,
+            submissionOwnerId: undefined,
+            submissionLeaseUntil: undefined,
+            submissionAttemptId: undefined,
             updatedAt: now
         }), options);
     },
 
-    async markNeedsAttention(operationId: string, errorCode: string): Promise<PendingFinancialOperation | null> {
+    async markNeedsAttention(
+        operationId: string,
+        errorCode: string,
+        lease?: { ownerId?: string; attemptId?: string }
+    ): Promise<PendingFinancialOperation | null> {
         return runAtomicStateTransition(operationId, 'NEEDS_ATTENTION', (current, now) => ({
             ...current,
             status: 'NEEDS_ATTENTION',
             errorCode,
+            submissionOwnerId: undefined,
+            submissionLeaseUntil: undefined,
+            submissionAttemptId: undefined,
             updatedAt: now
-        }));
+        }), lease);
     },
 
-    async recoverInterruptedOnStartup(): Promise<PendingFinancialOperation[]> {
+    async recoverInterruptedOnStartup(options: { nowMs?: number } = {}): Promise<PendingFinancialOperation[]> {
         const db = await openOpsDatabaseOrThrow();
-        const now = new Date().toISOString();
+        const nowMs = options.nowMs ?? Date.now();
+        const now = new Date(nowMs).toISOString();
 
         if (!db) {
             const recovered: PendingFinancialOperation[] = [];
             for (const op of memoryTestStore.values()) {
                 if (op.status === 'SUBMITTING') {
+                    if (hasActiveSubmissionLease(op, nowMs)) {
+                        continue;
+                    }
                     const updated: PendingFinancialOperation = {
                         ...op,
                         status: 'UNCERTAIN',
+                        hasUncertainAttempt: true,
                         errorCode: op.errorCode || 'OPERATION_UNCERTAIN',
+                        submissionOwnerId: undefined,
+                        submissionLeaseUntil: undefined,
+                        submissionAttemptId: undefined,
                         updatedAt: now
                     };
                     memoryTestStore.set(op.operationId, updated);
@@ -684,10 +807,17 @@ export const pendingFinancialOperationService = {
                 const all = (req.result || []) as PendingFinancialOperation[];
                 for (const op of all) {
                     if (op.status === 'SUBMITTING') {
+                        if (hasActiveSubmissionLease(op, nowMs)) {
+                            continue;
+                        }
                         const updated: PendingFinancialOperation = {
                             ...op,
                             status: 'UNCERTAIN',
+                            hasUncertainAttempt: true,
                             errorCode: op.errorCode || 'OPERATION_UNCERTAIN',
+                            submissionOwnerId: undefined,
+                            submissionLeaseUntil: undefined,
+                            submissionAttemptId: undefined,
                             updatedAt: now
                         };
                         store.put(updated);

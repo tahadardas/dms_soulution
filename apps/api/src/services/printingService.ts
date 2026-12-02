@@ -1286,7 +1286,36 @@ export class PrintingService {
         };
     }
 
-    enqueueDirectJob(input: { printerId: number; type: JobType; payload: Record<string, any>; content?: string; templateId?: number | null }) {
+    enqueueDirectJob(input: {
+        printerId: number;
+        type: JobType;
+        payload: Record<string, any>;
+        content?: string;
+        templateId?: number | null;
+        dedupKey?: string;
+    }) {
+        const hasDedup = Boolean(input.dedupKey) && this.hasPrintColumn('dedup_key');
+        const findExistingDedup = (dedupKey: string) => {
+            const existing = this.db.prepare(`
+                SELECT id, printer_id, device_id, paper_width
+                FROM print_jobs
+                WHERE dedup_key = ? AND status IN ('PENDING', 'LOCKED', 'PRINTING', 'UNKNOWN_OUTCOME', 'SUCCESS')
+                LIMIT 1
+            `).get(dedupKey) as any;
+            if (!existing) return null;
+            return {
+                id: existing.id,
+                printerId: Number(existing.printer_id),
+                deviceId: existing.device_id ?? null,
+                paperWidth: existing.paper_width ?? null,
+                deduplicated: true
+            };
+        };
+        if (hasDedup && input.dedupKey) {
+            const existing = findExistingDedup(input.dedupKey);
+            if (existing) return existing;
+        }
+
         const printer = this.db.prepare(
             'SELECT id, paper_width, device_id, branch_id FROM printers WHERE id = ? AND is_active = 1'
         ).get(input.printerId) as any;
@@ -1308,24 +1337,64 @@ export class PrintingService {
             ? this.renderTemplateForJob(template.content, effectivePayload, input.type)
             : this.renderTemplate('{{payload}}', { payload: JSON.stringify(effectivePayload, null, 2) }));
         const id = crypto.randomUUID();
+        const jobDeviceId = this.applyCentralPrintDevice(Number(input.printerId), printer.device_id ?? null);
+        const hasOutcome = this.hasPrintColumn('outcome_status');
 
-        this.db.prepare(`
-            INSERT INTO print_jobs (
-                id, printer_id, status, type, content, payload, template_id,
-                device_id, paper_width, route_id, branch_id,
-                attempts, retries, retry_count, created_at, updated_at
-            )
-            VALUES (?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, datetime('now'), datetime('now'))
-        `).run(
-            id, input.printerId, input.type, content, JSON.stringify(effectivePayload), templateId ?? null,
-            this.applyCentralPrintDevice(Number(input.printerId), printer.device_id ?? null),
-            paperWidth, null, printer.branch_id ?? null
-        );
+        try {
+            if (hasDedup && hasOutcome) {
+                this.db.prepare(`
+                    INSERT INTO print_jobs (
+                        id, printer_id, status, type, content, payload, template_id,
+                        device_id, paper_width, route_id, branch_id,
+                        dedup_key, outcome_status,
+                        attempts, retries, retry_count, created_at, updated_at
+                    )
+                    VALUES (?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, 0, 0, datetime('now'), datetime('now'))
+                `).run(
+                    id, input.printerId, input.type, content, JSON.stringify(effectivePayload), templateId ?? null,
+                    jobDeviceId, paperWidth, null, printer.branch_id ?? null, input.dedupKey ?? null
+                );
+            } else if (hasDedup) {
+                this.db.prepare(`
+                    INSERT INTO print_jobs (
+                        id, printer_id, status, type, content, payload, template_id,
+                        device_id, paper_width, route_id, branch_id,
+                        dedup_key,
+                        attempts, retries, retry_count, created_at, updated_at
+                    )
+                    VALUES (?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, datetime('now'), datetime('now'))
+                `).run(
+                    id, input.printerId, input.type, content, JSON.stringify(effectivePayload), templateId ?? null,
+                    jobDeviceId, paperWidth, null, printer.branch_id ?? null, input.dedupKey ?? null
+                );
+            } else {
+                this.db.prepare(`
+                    INSERT INTO print_jobs (
+                        id, printer_id, status, type, content, payload, template_id,
+                        device_id, paper_width, route_id, branch_id,
+                        attempts, retries, retry_count, created_at, updated_at
+                    )
+                    VALUES (?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, datetime('now'), datetime('now'))
+                `).run(
+                    id, input.printerId, input.type, content, JSON.stringify(effectivePayload), templateId ?? null,
+                    jobDeviceId, paperWidth, null, printer.branch_id ?? null
+                );
+                if (hasOutcome) {
+                    this.syncOutcomeStatus(id, 'PENDING');
+                }
+            }
+        } catch (err: any) {
+            if (hasDedup && input.dedupKey && String(err?.code || err?.message || '').includes('UNIQUE')) {
+                const existing = findExistingDedup(input.dedupKey);
+                if (existing) return existing;
+            }
+            throw err;
+        }
 
         return {
             id,
             printerId: Number(input.printerId),
-            deviceId: this.applyCentralPrintDevice(Number(input.printerId), printer.device_id ?? null),
+            deviceId: jobDeviceId,
             paperWidth
         };
     }

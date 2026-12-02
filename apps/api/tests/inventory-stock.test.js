@@ -422,3 +422,81 @@ test('1.4.23 LOG-07: records inventory_recognition_kind & is_restorable across D
 
     db.close();
 });
+
+test('1.4.24 RC-04: void computes recognized consumption from order_line_inventory_allocations and fails closed on GL-vs-allocation mismatch', async () => {
+    const { db, admin } = createDb();
+    const { AuthService } = require('../src/services/auth');
+    const inventoryService = new InventoryService(db);
+    const posService = new POSService(db);
+
+    db.prepare(`
+        INSERT INTO users (username, password_hash, role_id, branch_id, is_active, must_change_password)
+        VALUES ('rc04-void-mgr', ?, 'admin', 1, 1, 0)
+    `).run(AuthService.hashPassword('StrongPass123!'));
+
+    const directId = createProduct(db, 'RC04 Drink', 'RC04-DRK', 'FINISHED_GOOD', 0, 15);
+    const rawId = createProduct(db, 'RC04 Steak', 'RC04-RAW', 'RAW_MATERIAL', 0, 0);
+    const dishId = createProduct(db, 'RC04 Dish', 'RC04-DISH', 'FINISHED_GOOD', 0, 50);
+    db.prepare('INSERT INTO recipes (product_id, ingredient_id, quantity, waste_percent) VALUES (?, ?, 2, 0)').run(dishId, rawId);
+
+    inventoryService.stockIn({ branchId: 1, productId: directId, quantity: 10, unitCost: 5, referenceId: 'PO-RC04-1' });
+    inventoryService.stockIn({ branchId: 1, productId: rawId, quantity: 10, unitCost: 7, referenceId: 'PO-RC04-2' });
+
+    const session = posService.openSession({ userId: admin.id, branchId: 1, openingCash: 0, stationId: 'RC04-ST' });
+
+    // Mixed restorable (5) + non-restorable (2 * 7 = 14) = total 19
+    const ord = posService.createOrder({
+        sessionId: session.id,
+        items: [
+            { productId: directId, quantity: 1 },
+            { productId: dishId, quantity: 1 }
+        ],
+        paymentMethod: 'CASH'
+    }, admin.id);
+
+    const consumed = inventoryService.getRecognizedConsumptionForOrder(ord.orderId);
+    assert.equal(consumed.totalCost, 19);
+    assert.equal(consumed.restorableCost, 5);
+    assert.equal(consumed.nonRestorableCost, 14);
+    assert.equal(consumed.hasLegacyFallback, false);
+
+    // Corrupt allocation unit cost on a separate order so GL inventory credit (19) != allocation total (5 + 2*1 = 7) -> must reject with HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED
+    const ordCorrupt = posService.createOrder({
+        sessionId: session.id,
+        items: [
+            { productId: directId, quantity: 1 },
+            { productId: dishId, quantity: 1 }
+        ],
+        paymentMethod: 'CASH'
+    }, admin.id);
+    const dishLine = db.prepare('SELECT id FROM order_lines WHERE order_id = ? AND product_id = ?').get(ordCorrupt.orderId, dishId);
+    db.prepare('UPDATE order_line_inventory_allocations SET unit_cost = 1 WHERE order_line_id = ?').run(dishLine.id);
+
+    await assert.rejects(
+        () => posService.voidOrder({
+            orderId: ordCorrupt.orderId,
+            reason: 'Corrupted lineage void',
+            managerUsername: 'rc04-void-mgr',
+            managerPassword: 'StrongPass123!'
+        }, admin.id),
+        (err) => err && err.code === 'HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED'
+    );
+
+    // Clean mixed void succeeds and posts 14 non-restorable COGS alignment (19 consumed - 5 restored)
+    await posService.voidOrder({
+        orderId: ord.orderId,
+        reason: 'Clean mixed void',
+        managerUsername: 'rc04-void-mgr',
+        managerPassword: 'StrongPass123!'
+    }, admin.id);
+    const adj = db.prepare(`
+        SELECT SUM(jl.debit) AS debit, SUM(jl.credit) AS credit
+        FROM journal_lines jl
+        JOIN journal_entries je ON je.id = jl.entry_id
+        WHERE je.source_type = 'POS_VOID_COGS_ADJUSTMENT' AND je.source_id = ?
+    `).get(ord.orderId);
+    assert.equal(adj.debit, 14);
+    assert.equal(adj.credit, 14);
+
+    db.close();
+});

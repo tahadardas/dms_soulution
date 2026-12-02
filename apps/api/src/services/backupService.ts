@@ -19,11 +19,29 @@ import {
 import {
     enterRestoreLock,
     exitRestoreLock,
+    isRestartRequired,
+    isRestoreInProgress,
     markRecoveryRequired,
     markRestartRequired,
     tryEnterRestoreLock,
     waitForRestoreDrain
 } from '../runtime/runtimeLifecycle';
+
+let backupOpQueue: Promise<void> = Promise.resolve();
+
+async function withBackupMutationLock<T>(fn: () => Promise<T>): Promise<T> {
+    const previous = backupOpQueue;
+    let release!: () => void;
+    backupOpQueue = new Promise<void>(resolve => {
+        release = resolve;
+    });
+    await previous.catch(() => undefined);
+    try {
+        return await fn();
+    } finally {
+        release();
+    }
+}
 
 export interface BackupInfo {
     filename: string;
@@ -324,92 +342,117 @@ export class BackupService {
     }
 
     async createBackup(createdBy: number | null = null): Promise<string> {
-        const dbPath = resolveDbPath();
-        if (dbPath === ':memory:') {
-            throw new Error('Cannot backup an in-memory database');
-        }
-        if (!this.db.open) {
-            throw new AppError('RESTORE_RESTART_REQUIRED', 503);
-        }
+        return withBackupMutationLock(async () => {
+            if (isRestoreInProgress() || isRestartRequired()) {
+                throw new AppError('MAINTENANCE_MODE', 503);
+            }
+            const dbPath = resolveDbPath();
+            if (dbPath === ':memory:') {
+                throw new Error('Cannot backup an in-memory database');
+            }
+            if (!this.db.open) {
+                throw new AppError('RESTORE_RESTART_REQUIRED', 503);
+            }
 
-        const backupDir = this.getBackupDir();
-        const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-        const backupFileName = `dms-backup-${timestamp}.sqlite`;
-        const backupPath = path.join(backupDir, backupFileName);
-        const tempPath = path.join(backupDir, `.${backupFileName}.${crypto.randomUUID()}.tmp`);
+            const backupDir = this.getBackupDir();
+            const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+            const backupFileName = `dms-backup-${timestamp}-${crypto.randomUUID().slice(0, 8)}.sqlite`;
+            const backupPath = path.join(backupDir, backupFileName);
+            const tempPath = path.join(backupDir, `.${backupFileName}.${crypto.randomUUID()}.tmp`);
+            let createdFinalBackup = false;
 
-        try {
-            await this.db.backup(tempPath);
-            this.assertIntegrity(tempPath);
-            fs.renameSync(tempPath, backupPath);
-            const canonicalPath = fs.realpathSync(backupPath);
-            const sha256 = await computeFileSha256Stream(canonicalPath);
-            const sizeBytes = fs.statSync(canonicalPath).size;
+            try {
+                await this.db.backup(tempPath);
+                this.assertIntegrity(tempPath);
+                fs.renameSync(tempPath, backupPath);
+                createdFinalBackup = true;
+                const canonicalPath = fs.realpathSync(backupPath);
+                const sha256 = await computeFileSha256Stream(canonicalPath);
+                const sizeBytes = fs.statSync(canonicalPath).size;
+                this.registerArtifactRecord({
+                    filename: backupFileName,
+                    canonicalPath,
+                    sha256,
+                    sizeBytes,
+                    createdBy
+                });
+                return backupFileName;
+            } catch (error) {
+                fs.rmSync(tempPath, { force: true });
+                if (createdFinalBackup) {
+                    fs.rmSync(backupPath, { force: true });
+                }
+                throw error;
+            }
+        });
+    }
+
+    async importBackupArtifact(filename: string, createdBy: number | null = null) {
+        return withBackupMutationLock(async () => {
+            if (isRestoreInProgress() || isRestartRequired()) {
+                throw new AppError('MAINTENANCE_MODE', 503);
+            }
+            const candidatePath = this.resolveBackupFile(filename);
+            if (!fs.existsSync(candidatePath)) {
+                throw new AppError('NOT_FOUND', 404, { reason: 'backup_file_not_found' });
+            }
+            verifyValidDmsDatabase(candidatePath);
+            const sha256 = await computeFileSha256Stream(candidatePath);
+            const sizeBytes = fs.statSync(candidatePath).size;
             this.registerArtifactRecord({
-                filename: backupFileName,
-                canonicalPath,
+                filename: path.basename(candidatePath),
+                canonicalPath: candidatePath,
                 sha256,
                 sizeBytes,
                 createdBy
             });
-            return backupFileName;
-        } catch (error) {
-            fs.rmSync(tempPath, { force: true });
-            fs.rmSync(backupPath, { force: true });
-            throw error;
-        }
-    }
-
-    async importBackupArtifact(filename: string, createdBy: number | null = null) {
-        const candidatePath = this.resolveBackupFile(filename);
-        if (!fs.existsSync(candidatePath)) {
-            throw new AppError('NOT_FOUND', 404, { reason: 'backup_file_not_found' });
-        }
-        verifyValidDmsDatabase(candidatePath);
-        const sha256 = await computeFileSha256Stream(candidatePath);
-        const sizeBytes = fs.statSync(candidatePath).size;
-        this.registerArtifactRecord({
-            filename: path.basename(candidatePath),
-            canonicalPath: candidatePath,
-            sha256,
-            sizeBytes,
-            createdBy
+            if (createdBy) {
+                AuditService.log({
+                    userId: createdBy,
+                    action: 'Admin.BackupImport',
+                    details: { filename: path.basename(candidatePath), sha256, sizeBytes }
+                });
+            }
+            return {
+                filename: path.basename(candidatePath),
+                sha256,
+                size: sizeBytes
+            };
         });
-        if (createdBy) {
-            AuditService.log({
-                userId: createdBy,
-                action: 'Admin.BackupImport',
-                details: { filename: path.basename(candidatePath), sha256, sizeBytes }
-            });
-        }
-        return {
-            filename: path.basename(candidatePath),
-            sha256,
-            size: sizeBytes
-        };
     }
 
     listBackups(): BackupInfo[] {
         const backupDir = this.getBackupDir();
         const files = fs.readdirSync(backupDir);
-        const artifactsByPath = new Map<string, { sha256: string; status: string }>();
-        const activeTrackedRows: Array<{ filename: string; canonical_path: string; sha256: string; size_bytes: number; created_at: string }> = [];
+        const artifactsByPath = new Map<string, { id: string; sha256: string; status: string }>();
+        const activeTrackedRows: Array<{ id: string; filename: string; canonical_path: string; sha256: string; size_bytes: number; created_at: string }> = [];
 
         if (this.hasBackupArtifactsTable()) {
             const rows = this.db.prepare(`
-                SELECT filename, canonical_path, sha256, size_bytes, created_at, status
+                SELECT id, filename, canonical_path, sha256, size_bytes, created_at, status
                 FROM backup_artifacts
                 WHERE status = 'AVAILABLE'
                 ORDER BY created_at DESC
-            `).all() as Array<{ filename: string; canonical_path: string; sha256: string; size_bytes: number; created_at: string; status: string }>;
+            `).all() as Array<{ id: string; filename: string; canonical_path: string; sha256: string; size_bytes: number; created_at: string; status: string }>;
             for (const row of rows) {
+                if (!fs.existsSync(row.canonical_path)) {
+                    try {
+                        this.db.prepare(`
+                            UPDATE backup_artifacts
+                            SET status = 'MISSING'
+                            WHERE id = ? AND status = 'AVAILABLE'
+                        `).run(row.id);
+                    } catch {
+                        // Best-effort registry reconciliation during read
+                    }
+                    continue;
+                }
                 artifactsByPath.set(path.resolve(row.canonical_path).toLowerCase(), {
+                    id: row.id,
                     sha256: row.sha256,
                     status: row.status
                 });
-                if (row.status === 'AVAILABLE') {
-                    activeTrackedRows.push(row);
-                }
+                activeTrackedRows.push(row);
             }
         }
 
@@ -557,7 +600,7 @@ export class BackupService {
             fs.copyFileSync(backupPath, stagedRestorePath);
             verifyValidDmsDatabase(stagedRestorePath);
 
-            // Revoke restored auth sessions and pairing codes on the staged snapshot before swapping.
+            // Revoke restored auth sessions, pairing codes, and workstation credentials on staged snapshot before swapping.
             const stagedDb = new Database(stagedRestorePath);
             try {
                 if (stagedDb.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'auth_sessions'").get()) {
@@ -574,6 +617,34 @@ export class BackupService {
                         SET used_at = COALESCE(used_at, datetime('now'))
                         WHERE used_at IS NULL
                     `).run();
+                }
+                if (stagedDb.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'workstations'").get()) {
+                    const wsCols = stagedDb.prepare('PRAGMA table_info(workstations)').all() as Array<{ name: string }>;
+                    const hasEpochCol = wsCols.some(col => col.name === 'credential_database_epoch');
+                    if (hasEpochCol) {
+                        stagedDb.prepare(`
+                            UPDATE workstations
+                            SET state = 'REVOKED',
+                                revoked_at = COALESCE(revoked_at, datetime('now')),
+                                is_active = 0,
+                                credential_hash = NULL,
+                                credential_database_epoch = NULL,
+                                updated_at = datetime('now')
+                            WHERE state != 'REVOKED'
+                               OR credential_hash IS NOT NULL
+                               OR credential_database_epoch IS NOT NULL
+                        `).run();
+                    } else {
+                        stagedDb.prepare(`
+                            UPDATE workstations
+                            SET state = 'REVOKED',
+                                revoked_at = COALESCE(revoked_at, datetime('now')),
+                                is_active = 0,
+                                credential_hash = NULL,
+                                updated_at = datetime('now')
+                            WHERE state != 'REVOKED' OR credential_hash IS NOT NULL
+                        `).run();
+                    }
                 }
                 stagedDb.pragma('wal_checkpoint(TRUNCATE)');
             } finally {
@@ -618,27 +689,53 @@ export class BackupService {
                     // Best-effort manifest transition during emergency rollback
                 }
 
-                const rescueSource = fs.existsSync(displacedOriginalPath)
-                    ? displacedOriginalPath
-                    : (safetyBackupVerified && fs.existsSync(safetyBackupPath) ? safetyBackupPath : null);
+                const rescueCandidates: Array<{ path: string; kind: 'DISPLACED' | 'SAFETY' }> = [];
+                if (fs.existsSync(displacedOriginalPath)) {
+                    rescueCandidates.push({ path: displacedOriginalPath, kind: 'DISPLACED' });
+                }
+                if (safetyBackupVerified && fs.existsSync(safetyBackupPath)) {
+                    rescueCandidates.push({ path: safetyBackupPath, kind: 'SAFETY' });
+                }
 
-                if (rescueSource) {
-                    try {
-                        verifyValidDmsDatabase(rescueSource);
-                        fs.copyFileSync(rescueSource, dbPath);
-                        verifyValidDmsDatabase(dbPath);
-                        setDatabaseEpoch(dbPath, previousEpoch);
+                if (rescueCandidates.length > 0) {
+                    let lastRollbackErr: unknown = null;
+                    let restoredCandidateKind: 'DISPLACED' | 'SAFETY' | null = null;
+                    for (const candidate of rescueCandidates) {
+                        const rollbackStagePath = `${dbPath}.rollback-${restoreId}.tmp`;
+                        try {
+                            verifyValidDmsDatabase(candidate.path);
+                            fs.copyFileSync(candidate.path, rollbackStagePath);
+                            verifyValidDmsDatabase(rollbackStagePath);
+                            fs.copyFileSync(rollbackStagePath, dbPath);
+                            fs.rmSync(rollbackStagePath, { force: true });
+                            verifyValidDmsDatabase(dbPath);
+                            restoredCandidateKind = candidate.kind;
+                            break;
+                        } catch (candidateErr) {
+                            lastRollbackErr = candidateErr;
+                            fs.rmSync(rollbackStagePath, { force: true });
+                        }
+                    }
+
+                    if (restoredCandidateKind) {
+                        const rollbackEpoch = restoredCandidateKind === 'DISPLACED'
+                            ? previousEpoch
+                            : crypto.randomUUID();
+                        setDatabaseEpoch(dbPath, rollbackEpoch);
                         rollbackSucceeded = true;
                         restartRequired = true;
                         markRestartRequired();
-                        fs.rmSync(displacedOriginalPath, { force: true });
-                        fs.rmSync(safetyBackupPath, { force: true });
-                        removeRestoreManifest(dbPath);
-                    } catch (rollbackErr) {
+                        // Keep rescue artifacts & ROLLED_BACK_AWAITING_STARTUP manifest until startup succeeds cleanly.
+                        writeRestoreManifest({
+                            ...baseManifest(),
+                            nextEpoch: rollbackEpoch,
+                            stage: 'ROLLED_BACK_AWAITING_STARTUP'
+                        });
+                    } else {
                         // Preserve all rescue artifacts (safetyBackupPath + displacedOriginalPath + manifest)
                         console.error(
                             `[RESTORE_ROLLBACK_FAILED] Rescue safety backup preserved at: ${safetyBackupPath}`,
-                            rollbackErr
+                            lastRollbackErr
                         );
                         enterRestoreLock();
                         markRecoveryRequired();
@@ -661,9 +758,7 @@ export class BackupService {
                 removeRestoreManifest(dbPath);
                 exitRestoreLock();
             } else if (!restoreSucceeded && rollbackSucceeded) {
-                fs.rmSync(displacedOriginalPath, { force: true });
-                fs.rmSync(safetyBackupPath, { force: true });
-                removeRestoreManifest(dbPath);
+                // Preserve rescue backups and ROLLED_BACK_AWAITING_STARTUP manifest until API startup succeeds cleanly.
                 markRestartRequired();
             } else {
                 // Preserve rescue backups and manifest on both RESTORED (awaiting startup finalization) and unrecovered failure.
@@ -676,25 +771,97 @@ export class BackupService {
         }
     }
 
-    deleteBackup(filename: string, actorUserId: number | null = null): void {
-        const backupPath = this.resolveBackupFile(filename);
-        if (fs.existsSync(backupPath)) {
-            fs.unlinkSync(backupPath);
-        }
-        if (this.hasBackupArtifactsTable()) {
+    async deleteBackup(filename: string, actorUserId: number | null = null): Promise<void> {
+        return withBackupMutationLock(async () => {
+            if (isRestoreInProgress() || isRestartRequired()) {
+                throw new AppError('MAINTENANCE_MODE', 503);
+            }
+            const backupPath = this.resolveBackupFile(filename);
+            if (!this.hasBackupArtifactsTable()) {
+                throw new AppError('BACKUP_ARTIFACT_UNVERIFIED', 409);
+            }
+            const artifact = this.db.prepare(`
+                SELECT id, canonical_path, sha256, status
+                FROM backup_artifacts
+                WHERE canonical_path = ? AND status = 'AVAILABLE'
+                ORDER BY created_at DESC
+                LIMIT 1
+            `).get(backupPath) as {
+                id: string;
+                canonical_path: string;
+                sha256: string;
+                status: string;
+            } | undefined;
+            if (!artifact) {
+                throw new AppError('BACKUP_ARTIFACT_UNVERIFIED', 409);
+            }
+            if (!fs.existsSync(backupPath)) {
+                throw new AppError('NOT_FOUND', 404);
+            }
+
+            const initialStat = fs.lstatSync(backupPath);
+            if (initialStat.isSymbolicLink() || !initialStat.isFile()) {
+                throw new AppError('BACKUP_PATH_NOT_ALLOWED', 403, { reason: 'symlink_or_non_file_forbidden' });
+            }
+            const initialCanonical = fs.realpathSync(backupPath);
+            if (initialCanonical.toLowerCase() !== backupPath.toLowerCase()) {
+                throw new AppError('BACKUP_PATH_NOT_ALLOWED', 403, { reason: 'canonical_path_mismatch' });
+            }
+
+            const currentHash = await computeFileSha256Stream(backupPath);
+            if (currentHash !== artifact.sha256) {
+                throw new AppError('BACKUP_ARTIFACT_UNVERIFIED', 409, { reason: 'sha256_mismatch' });
+            }
+
+            // Revalidate restore state, canonical identity, stat metadata, and artifact status immediately before unlink.
+            if (isRestoreInProgress() || isRestartRequired()) {
+                throw new AppError('MAINTENANCE_MODE', 503);
+            }
+            const recheckPath = this.resolveBackupFile(filename);
+            if (recheckPath.toLowerCase() !== initialCanonical.toLowerCase()) {
+                throw new AppError('BACKUP_PATH_NOT_ALLOWED', 403, { reason: 'canonical_path_changed' });
+            }
+            if (!fs.existsSync(recheckPath)) {
+                throw new AppError('NOT_FOUND', 404);
+            }
+            const recheckStat = fs.lstatSync(recheckPath);
+            if (
+                recheckStat.isSymbolicLink()
+                || !recheckStat.isFile()
+                || recheckStat.size !== initialStat.size
+                || recheckStat.mtimeMs !== initialStat.mtimeMs
+                || recheckStat.ino !== initialStat.ino
+            ) {
+                throw new AppError('BACKUP_ARTIFACT_UNVERIFIED', 409, { reason: 'artifact_modified_during_verification' });
+            }
+            const recheckArtifact = this.db.prepare(`
+                SELECT id, sha256, status
+                FROM backup_artifacts
+                WHERE id = ? AND status = 'AVAILABLE'
+            `).get(artifact.id) as { id: string; sha256: string; status: string } | undefined;
+            if (!recheckArtifact || recheckArtifact.sha256 !== artifact.sha256) {
+                throw new AppError('BACKUP_ARTIFACT_UNVERIFIED', 409);
+            }
+
+            fs.unlinkSync(recheckPath);
             this.db.prepare(`
                 UPDATE backup_artifacts
                 SET status = 'DELETED'
-                WHERE canonical_path = ? AND status != 'DELETED'
-            `).run(backupPath);
-        }
-        if (actorUserId) {
-            AuditService.log({
-                userId: actorUserId,
-                action: 'Admin.BackupDelete',
-                details: { filename: path.basename(backupPath) }
-            });
-        }
+                WHERE id = ? AND status = 'AVAILABLE'
+            `).run(artifact.id);
+
+            if (actorUserId) {
+                AuditService.log({
+                    userId: actorUserId,
+                    action: 'Admin.BackupDelete',
+                    details: {
+                        filename: path.basename(recheckPath),
+                        artifactId: artifact.id,
+                        sha256: artifact.sha256
+                    }
+                });
+            }
+        });
     }
 
     updateBackupConfig(backupPath: string, actorUserId: number | null = null): void {

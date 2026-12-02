@@ -798,3 +798,126 @@ test('1.4.23 LOG-05/LOG-06/LOG-08: CoA snapshot keeps void/return immune to sett
     assert.equal(adjLines.debit, 25);
     assert.equal(adjLines.credit, 25);
 });
+
+test('1.4.24 RC-05: aborted submitOrder and editOrder emit zero SSE events or print jobs and guard against in-transaction post-commit effects', async () => {
+    const { getDB, resetDB } = require('../src/database');
+    const { POSService } = require('../src/services/pos.service');
+    const { RealtimeService } = require('../src/services/realtime.service');
+    const { InventoryService } = require('../src/services/inventoryService');
+    const { PrintingService } = require('../src/services/printingService');
+
+    resetDB();
+    const db = getDB();
+    try {
+        const admin = db.prepare('SELECT id FROM users WHERE role_id = ?').get('admin');
+        const pos = new POSService(db);
+        const inv = new InventoryService(db);
+        const printing = new PrintingService(db);
+
+        printing.upsertDeviceBinding({
+            deviceKey: 'RC05-ST',
+            workstationName: 'RC05 Station',
+            branchId: 1,
+            receiptPrinterName: 'RC05 Receipt',
+            receiptPaperWidth: 80
+        });
+
+        const catId = Number(db.prepare("INSERT INTO categories (name) VALUES ('RC05 Cat')").run().lastInsertRowid);
+        const mealId = Number(db.prepare(`
+            INSERT INTO products (name, sku, price, cost, type, category_id, is_active)
+            VALUES ('RC05 Meal', 'RC05-M', 100, 30, 'FINISHED_GOOD', ?, 1)
+        `).run(catId).lastInsertRowid);
+        inv.stockIn({ branchId: 1, productId: mealId, quantity: 10, unitCost: 30, referenceId: 'PO-RC05' });
+
+        // Enable coupon that fails during redeemCoupon (simulated throw after createOrderInternal)
+        db.prepare(`
+            INSERT INTO discount_rules (name, type, value, is_active)
+            VALUES ('RC05 Rule', 'FIXED', 10, 1)
+        `).run();
+        db.prepare(`
+            INSERT INTO coupons (code, discount_rule_id, usage_limit, used_count, is_active)
+            VALUES ('RC05FAIL', last_insert_rowid(), 5, 0, 1)
+        `).run();
+
+        const session = pos.openSession({ userId: admin.id, branchId: 1, openingCash: 0, stationId: 'RC05-ST' });
+
+        const emittedEvents = [];
+        const origEmit = RealtimeService.emit;
+        RealtimeService.emit = (ev, payload) => {
+            emittedEvents.push({ ev, payload });
+        };
+
+        // 1) Simulate failure inside submitOrder after createOrderInternal runs -> zero print_jobs, zero orders, zero SSE
+        const origRedeem = pos.discountService.redeemCoupon.bind(pos.discountService);
+        pos.discountService.redeemCoupon = () => {
+            throw new Error('Simulated coupon post-order txn failure');
+        };
+        try {
+            await assert.rejects(
+                () => pos.submitOrder({
+                    sessionId: session.id,
+                    orderType: 'TAKEAWAY',
+                    paymentMethod: 'CASH',
+                    couponCode: 'RC05FAIL',
+                    printNow: true,
+                    printTypes: ['RECEIPT'],
+                    items: [{ productId: mealId, quantity: 1 }]
+                }, admin.id),
+                /Simulated coupon/
+            );
+            assert.equal(emittedEvents.length, 0);
+            assert.equal(db.prepare('SELECT COUNT(*) AS c FROM orders').get().c, 0);
+            assert.equal(db.prepare('SELECT COUNT(*) AS c FROM print_jobs').get().c, 0);
+            assert.equal(db.prepare('SELECT COUNT(*) AS c FROM order_print_intents').get().c, 0);
+        } finally {
+            pos.discountService.redeemCoupon = origRedeem;
+        }
+
+        // 2) Create clean order, then fail editOrder inside outer transaction -> zero extra SSE or replacement orders
+        const baseOrder = await pos.submitOrder({
+            sessionId: session.id,
+            orderType: 'TAKEAWAY',
+            paymentMethod: 'CASH',
+            printNow: false,
+            items: [{ productId: mealId, quantity: 1 }]
+        }, admin.id);
+        emittedEvents.length = 0;
+
+        assert.throws(
+            () => pos.editOrder(baseOrder.orderId, {
+                items: [{ productId: 999999, quantity: 1 }],
+                printNow: true,
+                printTypes: ['RECEIPT']
+            }, admin.id)
+        );
+        assert.equal(emittedEvents.length, 0);
+        assert.equal(db.prepare('SELECT status FROM orders WHERE id = ?').get(baseOrder.orderId).status, 'COMPLETED');
+        assert.equal(db.prepare('SELECT COUNT(*) AS c FROM print_jobs').get().c, 0);
+
+        // 3) Direct in-transaction guard on finalizeCommittedOrderEffects
+        assert.throws(() => {
+            db.transaction(() => {
+                pos.finalizeCommittedOrderEffects({
+                    orderId: baseOrder.orderId,
+                    orderNumber: baseOrder.orderNumber,
+                    branchId: 1,
+                    totalAmount: 100,
+                    subtotalAmount: 100,
+                    discountAmount: 0,
+                    discountClamped: false,
+                    warnings: [],
+                    orderType: 'TAKEAWAY',
+                    paymentStatus: 'PAID',
+                    deliveryStatus: '',
+                    requestedPrintTypes: [],
+                    idempotent: false,
+                    shouldEmitCreatedEvent: true
+                }, admin.id);
+            })();
+        }, /POST_COMMIT_EFFECT_INSIDE_TRANSACTION/);
+
+        RealtimeService.emit = origEmit;
+    } finally {
+        resetDB();
+    }
+});

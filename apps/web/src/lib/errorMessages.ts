@@ -140,7 +140,10 @@ const CODE_KEYS: Record<string, string> = {
     RESTORE_RECOVERY_REQUIRED: 'errors.api.codes.restoreRecoveryRequired',
     JOURNAL_CANCELLED: 'errors.api.codes.journalCancelled',
     SECURE_RANDOM_UNAVAILABLE: 'errors.api.codes.secureRandomUnavailable',
-    DATABASE_UPGRADE_REQUIRED: 'errors.api.codes.databaseUpgradeRequired'
+    DATABASE_UPGRADE_REQUIRED: 'errors.api.codes.databaseUpgradeRequired',
+    HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED: 'errors.api.codes.historicalAccountReconciliationRequired',
+    OUTBOX_SCOPE_UNVERIFIED: 'errors.api.codes.outboxScopeUnverified',
+    WORKSTATION_REPAIRING_REQUIRED: 'errors.api.codes.workstationRepairingRequired'
 };
 
 const FIELD_KEYS: Record<string, string> = {

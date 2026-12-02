@@ -192,8 +192,8 @@ describe('Offline outbox security & scope isolation', () => {
         expect('managerUsername' in first.operation.payload).toBe(false);
         expect('accessToken' in first.operation.payload).toBe(false);
 
-        await pendingFinancialOperationService.markSubmitting(first.operation.operationId);
-        // Simulate restart recovering an in-flight SUBMITTING operation -> UNCERTAIN without minting new UUID
+        await pendingFinancialOperationService.markSubmitting(first.operation.operationId, { leaseTtlMs: -1 });
+        // Simulate restart recovering an expired interrupted SUBMITTING operation -> UNCERTAIN without minting new UUID
         const recovered = await pendingFinancialOperationService.recoverInterruptedOnStartup();
         expect(recovered).toHaveLength(1);
         expect(recovered[0].operationId).toBe(first.operation.operationId);
@@ -413,5 +413,108 @@ describe('Offline outbox security & scope isolation', () => {
         await pendingFinancialOperationService.markSubmitting(op2.operation.operationId);
         const recResult = await recoverPendingFinancialOperations(null);
         expect(recResult).toEqual({ enqueued: 0, committed: 0, flaggedAttention: 0 });
+    });
+
+    it('1.4.24 RC-07/08/09: enforces active submission lease protection, rejects scope fallback with OUTBOX_SCOPE_UNVERIFIED, and separates cached vs live server identity', async () => {
+        pendingFinancialOperationService.enableMemoryStoreForTest(true);
+        pendingFinancialOperationService.clearMemoryStoreForTest();
+        const { hasActiveSubmissionLease } = await import('./pendingFinancialOperationService');
+        const {
+            recoverPendingFinancialOperations,
+            getPreviouslyVerifiedIdentity,
+            requireVerifiedServerIdentity
+        } = await import('./outboxSyncService');
+
+        // RC-07: Active lease blocks concurrent markSubmitting AND prevents startup recovery from hijacking live submission
+        const opRes = await pendingFinancialOperationService.prepareOperation({
+            operationType: 'POS_CASH_IN',
+            installationId: 'inst-lease',
+            databaseEpoch: 'epoch-lease-1',
+            userId: 7,
+            branchId: 1,
+            stationId: 'ST-LEASE',
+            sessionId: 'SESS-LEASE',
+            payload: { sessionId: 'SESS-LEASE', amount: 25, reason: 'Float', method: 'CASH' }
+        });
+        const leaseOpts = { ownerId: 'owner-1', attemptId: 'att-1', leaseTtlMs: 30_000 };
+        const submitting = await pendingFinancialOperationService.markSubmitting(opRes.operation.operationId, leaseOpts);
+        expect(submitting && hasActiveSubmissionLease(submitting)).toBe(true);
+
+        await expect(
+            pendingFinancialOperationService.markSubmitting(opRes.operation.operationId, { ownerId: 'owner-2', attemptId: 'att-2' })
+        ).rejects.toThrow(/OPERATION_ALREADY_SUBMITTING/);
+
+        // Wrong lease holder cannot overwrite status while lease is valid
+        await expect(
+            pendingFinancialOperationService.markUncertain(opRes.operation.operationId, 'TIMEOUT', false, { ownerId: 'owner-2', attemptId: 'att-2' })
+        ).rejects.toThrow(/SUBMISSION_LEASE_MISMATCH/);
+
+        // recoverInterruptedOnStartup leaves active lease SUBMITTING untouched
+        const whileActiveRecovered = await pendingFinancialOperationService.recoverInterruptedOnStartup();
+        expect(whileActiveRecovered).toHaveLength(0);
+        expect((await pendingFinancialOperationService.getById(opRes.operation.operationId))?.status).toBe('SUBMITTING');
+
+        // Renewing lease extends lifetime
+        const renewed = await pendingFinancialOperationService.renewSubmissionLease(opRes.operation.operationId, {
+            ownerId: 'owner-1',
+            attemptId: 'att-1',
+            leaseTtlMs: 40_000
+        });
+        expect(renewed && renewed.submissionLeaseUntil! > Date.now() + 20_000).toBe(true);
+
+        // Once clock advances past lease expiry, recoverInterruptedOnStartup moves it cleanly to UNCERTAIN
+        const afterExpiry = await pendingFinancialOperationService.recoverInterruptedOnStartup({ nowMs: Date.now() + 120_000 });
+        expect(afterExpiry).toHaveLength(1);
+        expect(afterExpiry[0].status).toBe('UNCERTAIN');
+
+        // RC-08: Missing stationId/sessionId never borrows currentScope; flagged OUTBOX_SCOPE_UNVERIFIED -> NEEDS_ATTENTION
+        const missingScopeOp = await pendingFinancialOperationService.prepareOperation({
+            operationType: 'POS_CASH_OUT',
+            installationId: 'inst-lease',
+            databaseEpoch: 'epoch-lease-1',
+            userId: 7,
+            branchId: 1,
+            payload: { sessionId: 'SESS-X', amount: 10, reason: 'No scope', method: 'CASH' }
+        });
+        await pendingFinancialOperationService.markSubmitting(missingScopeOp.operation.operationId, { leaseTtlMs: -1 });
+        await pendingFinancialOperationService.markCommitted(opRes.operation.operationId, { ok: true }).catch(() => undefined);
+        // Transition afterExpiry op out so only missingScopeOp or handle both cleanly
+        const recScope = await recoverPendingFinancialOperations({
+            installationId: 'inst-lease',
+            databaseEpoch: 'epoch-lease-1',
+            userId: 7,
+            branchId: 1,
+            stationId: 'ST-CURRENT',
+            sessionId: 'SESS-CURRENT'
+        });
+        expect(recScope.flaggedAttention).toBe(1);
+        const flagged = await pendingFinancialOperationService.getById(missingScopeOp.operation.operationId);
+        expect(flagged?.status).toBe('NEEDS_ATTENTION');
+        expect(flagged?.errorCode).toBe('OUTBOX_SCOPE_UNVERIFIED');
+
+        // RC-09: Cached previously verified identity returns synchronously without waiting on /server-info when preferCached is set
+        const baseUrl = 'http://localhost:4780';
+        const storage = new Map<string, string>();
+        storage.set('dms-outbox-installation-map', JSON.stringify({ [baseUrl]: 'inst-cached-1' }));
+        storage.set('dms-outbox-epoch-map', JSON.stringify({ [baseUrl]: 'epoch-cached-1' }));
+        vi.stubGlobal('localStorage', {
+            getItem: (k: string) => storage.get(k) ?? null,
+            setItem: (k: string, v: string) => storage.set(k, v),
+            removeItem: (k: string) => storage.delete(k)
+        });
+        const fetchMock = vi.fn().mockRejectedValue(new Error('offline'));
+        vi.stubGlobal('fetch', fetchMock);
+        expect(getPreviouslyVerifiedIdentity(baseUrl)).toEqual({
+            installationId: 'inst-cached-1',
+            databaseEpoch: 'epoch-cached-1'
+        });
+        const cachedIdentity = await requireVerifiedServerIdentity(baseUrl, { preferCached: true });
+        expect(cachedIdentity).toEqual({
+            installationId: 'inst-cached-1',
+            databaseEpoch: 'epoch-cached-1'
+        });
+        expect(fetchMock).not.toHaveBeenCalled();
+        await expect(requireVerifiedServerIdentity(baseUrl, { requireLiveIdentity: true })).rejects.toThrow(/DATABASE_EPOCH_UNVERIFIED/);
+        vi.unstubAllGlobals();
     });
 });

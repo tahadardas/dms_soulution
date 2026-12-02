@@ -675,10 +675,46 @@ test('1.4.23 SEC-02: backups require granular BACKUP.* perms, verify SHA-256 art
             (err) => err && err.code === 'BACKUP_PATH_NOT_ALLOWED'
         );
         assert.equal(backupService.getBackupConfig().backupPath, backupDir);
-        assert.throws(
+        await assert.rejects(
             () => backupService.deleteBackup('../dms.sqlite', admin.id),
             (err) => err && err.code === 'BACKUP_PATH_NOT_ALLOWED'
         );
+
+        // 4b) RC-01: deleteBackup verifies BACKUP.Delete route, backup_artifacts integrity, symlink protection, restore guard & AuditService
+        const unverifiedCopy = path.join(backupDir, `unregistered-${Date.now()}.db`);
+        fs.copyFileSync(fullPath, unverifiedCopy);
+        await assert.rejects(
+            () => backupService.deleteBackup(path.basename(unverifiedCopy), admin.id),
+            (err) => err && err.code === 'BACKUP_ARTIFACT_UNVERIFIED'
+        );
+
+        const tamperedDeleteFile = `tamper-del-${Date.now()}.db`;
+        fs.copyFileSync(fullPath, path.join(backupDir, tamperedDeleteFile));
+        await backupService.importBackupArtifact(tamperedDeleteFile, admin.id);
+        fs.appendFileSync(path.join(backupDir, tamperedDeleteFile), Buffer.from('corrupt-del'));
+        await assert.rejects(
+            () => backupService.deleteBackup(tamperedDeleteFile, admin.id),
+            (err) => err && err.code === 'BACKUP_ARTIFACT_UNVERIFIED'
+        );
+
+        const validDeleteFile = await backupService.createBackup(admin.id);
+        const delRouteRes = await app.inject({
+            method: 'DELETE',
+            url: `/admin/backups/${encodeURIComponent(validDeleteFile)}`,
+            headers: { authorization: `Bearer ${settingsOnlyToken}` }
+        });
+        assert.equal(delRouteRes.statusCode, 403);
+        const delOk = await app.inject({
+            method: 'DELETE',
+            url: `/admin/backups/${encodeURIComponent(validDeleteFile)}`,
+            headers: { authorization: `Bearer ${adminToken}` }
+        });
+        assert.equal(delOk.statusCode, 200);
+        assert.equal(fs.existsSync(path.join(backupDir, validDeleteFile)), false);
+        const deletedArtifactRow = db.prepare('SELECT status FROM backup_artifacts WHERE filename = ?').get(validDeleteFile);
+        assert.equal(deletedArtifactRow.status, 'DELETED');
+        const deleteAuditCount = db.prepare("SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'Admin.BackupDelete' AND json_extract(details, '$.filename') = ?").get(validDeleteFile).cnt;
+        assert.equal(deleteAuditCount, 1);
 
         // 5) Restore rotates databaseEpoch and revokes active auth_sessions & pairing codes
         const preEpoch = getOrCreateDatabaseEpoch(dbPath);
@@ -700,6 +736,53 @@ test('1.4.23 SEC-02: backups require granular BACKUP.* perms, verify SHA-256 art
         if (prevDbPath === undefined) delete process.env.DMS_DB_PATH; else process.env.DMS_DB_PATH = prevDbPath;
         if (prevAllowedRoots === undefined) delete process.env.DMS_ALLOWED_BACKUP_ROOTS; else process.env.DMS_ALLOWED_BACKUP_ROOTS = prevAllowedRoots;
         if (prevTestRoot === undefined) delete process.env.DMS_TEST_BACKUP_ROOT; else process.env.DMS_TEST_BACKUP_ROOT = prevTestRoot;
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test('1.4.24 RC-11: ROLLED_BACK_AWAITING_STARTUP preserves rescue files until next clean startup finalizes', () => {
+    const Database = require('better-sqlite3');
+    const { randomUUID } = require('node:crypto');
+    const { resetLifecycleState } = require('../src/runtime/runtimeLifecycle');
+    const {
+        writeRestoreManifest,
+        readRestoreManifest,
+        recoverInterruptedRestore,
+        finalizeSuccessfulRestore
+    } = require('../src/db/restoreRecovery');
+    const { tmpDir, db, dbPath } = createTempDiskDb('dms-rc11-');
+    try {
+        db.close();
+        const stagedPath = path.join(tmpDir, '.staged-rc11.sqlite');
+        const displacedPath = path.join(tmpDir, '.displaced-rc11.sqlite');
+        const safetyPath = path.join(tmpDir, '.safety-rc11.sqlite');
+        fs.copyFileSync(dbPath, displacedPath);
+        fs.copyFileSync(dbPath, safetyPath);
+        fs.writeFileSync(stagedPath, 'corrupt-staged');
+
+        writeRestoreManifest({
+            restoreId: `rc11-${randomUUID()}`,
+            dbPath,
+            safetyBackupPath: safetyPath,
+            stagedRestorePath: stagedPath,
+            displacedOriginalPath: displacedPath,
+            previousEpoch: 'prev-epoch-rc11',
+            nextEpoch: 'next-epoch-rc11',
+            stage: 'ROLLED_BACK_AWAITING_STARTUP',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+        });
+
+        const rec = recoverInterruptedRestore(dbPath);
+        assert.equal(rec.recovered, true);
+        assert.equal(readRestoreManifest(dbPath).stage, 'ROLLED_BACK_AWAITING_STARTUP');
+        assert.equal(fs.existsSync(safetyPath), true, 'Rescue safety backup must remain until startup finalization');
+
+        const fin = finalizeSuccessfulRestore(dbPath);
+        assert.equal(fin.finalized, true);
+        assert.equal(readRestoreManifest(dbPath), null);
+    } finally {
+        resetLifecycleState();
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
 });

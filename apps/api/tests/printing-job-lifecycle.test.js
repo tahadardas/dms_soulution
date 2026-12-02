@@ -268,3 +268,93 @@ test('lock requires the owning device: mismatched deviceKey never claims', () =>
         db.close();
     }
 });
+
+test('1.4.24 RC-06: recovers FAILED/partial order_print_intents once, skips already-dispatched & UNKNOWN_OUTCOME targets, and cancels voided intents', () => {
+    const { POSService } = require('../src/services/pos.service');
+    const { db, service } = createService();
+    try {
+        const pos = new POSService(db);
+        const admin = db.prepare("SELECT id FROM users WHERE username = 'admin'").get();
+        const catId = Number(db.prepare("INSERT INTO categories (name) VALUES ('RC06 Cat')").run().lastInsertRowid);
+        const itemId = Number(db.prepare(`
+            INSERT INTO products (name, sku, price, cost, type, category_id, is_active)
+            VALUES ('RC06 Tea', 'RC06-T', 10, 0, 'SERVICE', ?, 1)
+        `).run(catId).lastInsertRowid);
+
+        // Configure only RECEIPT printer first so KOT fails at commit time
+        service.upsertDeviceBinding({
+            deviceKey: 'RC06-ST',
+            workstationName: 'Station RC06',
+            branchId: 1,
+            receiptPrinterName: 'RC06 Receipt',
+            receiptPaperWidth: 80
+        });
+
+        const session = pos.openSession({ userId: admin.id, branchId: 1, openingCash: 0, stationId: 'RC06-ST' });
+        const order1 = pos.createOrder({
+            sessionId: session.id,
+            items: [{ productId: itemId, quantity: 1 }],
+            receiptIntent: 'PRINT',
+            kitchenIntent: 'PRINT'
+        }, admin.id);
+
+        const intentAfterCreate = db.prepare('SELECT id, status, dispatched_targets_json, attempts FROM order_print_intents WHERE order_id = ?').get(order1.orderId);
+        assert.equal(intentAfterCreate.status, 'FAILED');
+        assert.deepEqual(JSON.parse(intentAfterCreate.dispatched_targets_json), ['RECEIPT']);
+        assert.equal(intentAfterCreate.attempts, 1);
+        assert.equal(db.prepare("SELECT COUNT(*) AS c FROM print_jobs WHERE type = 'RECEIPT'").get().c, 1);
+
+        // Make KOT printer available and allow immediate retry (clear backoff timestamp)
+        service.upsertDeviceBinding({
+            deviceKey: 'RC06-ST',
+            workstationName: 'Station RC06',
+            branchId: 1,
+            receiptPrinterName: 'RC06 Receipt',
+            receiptPaperWidth: 80,
+            kitchenPrinterName: 'RC06 Kitchen',
+            kitchenPaperWidth: 80
+        });
+        db.prepare('UPDATE order_print_intents SET next_attempt_at = NULL WHERE id = ?').run(intentAfterCreate.id);
+
+        const rec = pos.processPendingOrderPrintIntents(20);
+        assert.equal(rec.dispatched, 1);
+        assert.equal(db.prepare("SELECT COUNT(*) AS c FROM print_jobs WHERE type = 'RECEIPT'").get().c, 1, 'Already dispatched RECEIPT must not duplicate');
+        assert.equal(db.prepare("SELECT COUNT(*) AS c FROM print_jobs WHERE type = 'KOT'").get().c, 1);
+        const intentAfterRecover = db.prepare('SELECT status, dispatched_targets_json FROM order_print_intents WHERE id = ?').get(intentAfterCreate.id);
+        assert.equal(intentAfterRecover.status, 'DISPATCHED');
+        assert.deepEqual(JSON.parse(intentAfterRecover.dispatched_targets_json).sort(), ['KOT', 'RECEIPT']);
+
+        // Second pass skips DISPATCHED and preserves UNKNOWN_OUTCOME jobs without duplicating
+        const existingKot = db.prepare("SELECT id, dedup_key FROM print_jobs WHERE type = 'KOT'").get();
+        db.prepare("UPDATE print_jobs SET status = 'UNKNOWN_OUTCOME' WHERE id = ?").run(existingKot.id);
+        const dedupedRes = service.enqueueDirectJob({
+            printerId: db.prepare("SELECT printer_id FROM print_jobs WHERE id = ?").get(existingKot.id).printer_id,
+            type: 'KOT',
+            payload: { order_number: order1.orderNumber },
+            dedupKey: existingKot.dedup_key
+        });
+        assert.equal(dedupedRes.id, existingKot.id);
+        assert.equal(dedupedRes.deduplicated, true);
+
+        // Voided order pending intent is marked CANCELLED without enqueuing new print jobs
+        const order2 = pos.createOrder({
+            sessionId: session.id,
+            items: [{ productId: itemId, quantity: 1 }],
+            receiptIntent: 'PRINT',
+            kitchenIntent: 'NONE'
+        }, admin.id);
+        const countBeforeVoidIntent = db.prepare('SELECT COUNT(*) AS c FROM print_jobs').get().c;
+        db.prepare("UPDATE orders SET status = 'VOID' WHERE id = ?").run(order2.orderId);
+        db.prepare(`
+            UPDATE order_print_intents
+            SET status = 'PENDING', dispatched_targets_json = NULL, next_attempt_at = NULL
+            WHERE order_id = ?
+        `).run(order2.orderId);
+        const voidRec = pos.processPendingOrderPrintIntents(20);
+        assert.equal(voidRec.skipped, 1);
+        assert.equal(db.prepare('SELECT COUNT(*) AS c FROM print_jobs').get().c, countBeforeVoidIntent);
+        assert.equal(db.prepare('SELECT status FROM order_print_intents WHERE order_id = ?').get(order2.orderId).status, 'CANCELLED');
+    } finally {
+        db.close();
+    }
+});

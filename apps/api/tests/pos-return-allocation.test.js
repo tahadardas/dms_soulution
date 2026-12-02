@@ -697,3 +697,104 @@ test('1.4.23 LOG-04: throws RETURN_PAYMENT_RECONCILIATION_REQUIRED on missing/am
 
     db.close();
 });
+
+test('1.4.24 RC-03: historical reversal resolves from original journals when snapshot is NULL, fails closed on missing journals, and blocks ambiguous unlinked multi-tender refunds', async () => {
+    const { db, admin } = createDb();
+    const posService = new POSService(db);
+    const prod = makeProduct(db, 'Snapshot Burger', 'RC03-B', 30000);
+    seedProductStock(db, prod, 10, 1);
+    const session = openSession(posService, admin);
+
+    const oldSalesId = db.prepare("SELECT id FROM accounts WHERE code = '4100'").get().id;
+    const altSalesId = Number(db.prepare("INSERT INTO accounts (code, name, type, is_active) VALUES ('4199', 'Alt Revenue', 'REVENUE', 1)").run().lastInsertRowid);
+    const oldInvId = db.prepare("SELECT id FROM accounts WHERE code = '1200'").get().id;
+    const oldCogsId = db.prepare("SELECT id FROM accounts WHERE code = '5100'").get().id;
+    const cashId = db.prepare("SELECT id FROM accounts WHERE code = '1010'").get().id;
+
+    // 1) Order missing account_snapshot_json -> resolves historical accounts from original POS_SALES journal even if CoA settings later change
+    const ord1 = posService.createOrder({
+        sessionId: session.id,
+        items: [{ productId: prod, quantity: 2 }],
+        paymentMethod: 'CASH'
+    }, admin.id);
+    db.prepare('UPDATE orders SET account_snapshot_json = NULL WHERE id = ?').run(ord1.orderId);
+
+    const accSettingsRow = db.prepare("SELECT value FROM settings WHERE key = 'accounting'").get();
+    const accCfg = accSettingsRow ? JSON.parse(accSettingsRow.value) : {};
+    accCfg.chartOfAccountsMapping = {
+        ...(accCfg.chartOfAccountsMapping || {}),
+        revenue: '4199'
+    };
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('accounting', ?)").run(JSON.stringify(accCfg));
+
+    const [line1] = orderLinesOf(db, ord1.orderId);
+    const ret1 = await posService.createReturn({
+        orderId: ord1.orderId,
+        reason: 'Historical journal reversal',
+        sessionId: session.id,
+        items: [{ orderLineId: line1.id, quantity: 1 }]
+    }, admin.id);
+    const retJournalSalesLine = db.prepare(`
+        SELECT jl.account_id
+        FROM journal_lines jl
+        JOIN journal_entries je ON je.id = jl.entry_id
+        WHERE je.source_id = ? AND je.source_type = 'POS_RETURNS' AND jl.debit > 0
+          AND jl.account_id IN (?, ?)
+    `).get(ret1.returnId, oldSalesId, altSalesId);
+    assert.equal(retJournalSalesLine.account_id, oldSalesId, 'Return must debit original 4100 sales account, not mutated 4199');
+
+    // 2) Order missing BOTH account_snapshot_json AND original journal entry -> fails closed with HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('accounting', ?)").run(JSON.stringify({
+        ...accCfg,
+        postingPolicy: 'MANUAL'
+    }));
+    const ordNoJournal = posService.createOrder({
+        sessionId: session.id,
+        items: [{ productId: prod, quantity: 1 }],
+        paymentMethod: 'CASH'
+    }, admin.id);
+    db.prepare('UPDATE orders SET account_snapshot_json = NULL, journal_entry_id = NULL WHERE id = ?').run(ordNoJournal.orderId);
+    db.prepare('UPDATE documents SET journal_entry_id = NULL WHERE source_id = ?').run(ordNoJournal.orderId);
+    db.prepare("DELETE FROM journal_lines WHERE entry_id IN (SELECT id FROM journal_entries WHERE source_id = ?)").run(ordNoJournal.orderId);
+    db.prepare("DELETE FROM journal_entries WHERE source_id = ?").run(ordNoJournal.orderId);
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('accounting', ?)").run(JSON.stringify(accCfg));
+    const [lineNoJ] = orderLinesOf(db, ordNoJournal.orderId);
+    await assert.rejects(
+        () => posService.createReturn({
+            orderId: ordNoJournal.orderId,
+            reason: 'Missing historical journal',
+            sessionId: session.id,
+            items: [{ orderLineId: lineNoJ.id, quantity: 1 }]
+        }, admin.id),
+        (err) => err && err.code === 'HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED'
+    );
+
+    // 3) Multiple completed CASH payments + unlinked legacy REFUND (ledger_account_id = NULL) -> throws RETURN_PAYMENT_RECONCILIATION_REQUIRED
+    const ordMulti = posService.createOrder({
+        sessionId: session.id,
+        items: [{ productId: prod, quantity: 2 }],
+        paymentMethod: 'CASH'
+    }, admin.id);
+    const { randomUUID } = require('node:crypto');
+    db.prepare("UPDATE payments SET amount = 30000 WHERE order_id = ? AND type = 'PAYMENT'").run(ordMulti.orderId);
+    db.prepare(`
+        INSERT INTO payments (id, order_id, session_id, type, method, amount, status, created_by, ledger_account_id)
+        VALUES (?, ?, ?, 'PAYMENT', 'CASH', 30000, 'COMPLETED', ?, ?)
+    `).run(randomUUID(), ordMulti.orderId, session.id, admin.id, cashId);
+    db.prepare(`
+        INSERT INTO payments (id, order_id, session_id, type, method, amount, status, created_by, ledger_account_id)
+        VALUES (?, ?, ?, 'REFUND', 'CASH', 10000, 'REFUNDED', ?, NULL)
+    `).run(randomUUID(), ordMulti.orderId, session.id, admin.id);
+    const [lineMulti] = orderLinesOf(db, ordMulti.orderId);
+    await assert.rejects(
+        () => posService.createReturn({
+            orderId: ordMulti.orderId,
+            reason: 'Ambiguous legacy refund',
+            sessionId: session.id,
+            items: [{ orderLineId: lineMulti.id, quantity: 1 }]
+        }, admin.id),
+        (err) => err && err.code === 'RETURN_PAYMENT_RECONCILIATION_REQUIRED'
+    );
+
+    db.close();
+});

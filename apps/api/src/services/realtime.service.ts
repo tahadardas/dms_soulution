@@ -161,6 +161,37 @@ export class RealtimeService {
         return disconnected;
     }
 
+    private static pendingByDb = new WeakMap<object, Array<{ type: string; payload: Record<string, unknown> }>>();
+
+    static emitAfterCommit(db: { inTransaction?: boolean } | null | undefined, type: string, payload: Record<string, unknown> = {}): void {
+        if (db && db.inTransaction) {
+            const queue = this.pendingByDb.get(db) || [];
+            queue.push({ type, payload });
+            this.pendingByDb.set(db, queue);
+            return;
+        }
+        this.emit(type, payload);
+    }
+
+    static flushPendingForDb(db: { inTransaction?: boolean } | null | undefined): void {
+        if (!db || db.inTransaction) return;
+        const queue = this.pendingByDb.get(db);
+        if (!queue || queue.length === 0) return;
+        this.pendingByDb.delete(db);
+        for (const item of queue) {
+            try {
+                this.emit(item.type, item.payload);
+            } catch (err) {
+                console.error(`[RealtimeService] Post-commit emit failed (${item.type}):`, err);
+            }
+        }
+    }
+
+    static discardPendingForDb(db: object | null | undefined): void {
+        if (!db) return;
+        this.pendingByDb.delete(db);
+    }
+
     static emit(type: string, payload: Record<string, unknown> = {}): RealtimeEvent {
         const event: RealtimeEvent = {
             id: String(++this.sequence),

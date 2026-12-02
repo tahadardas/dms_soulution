@@ -84,11 +84,101 @@ export const requestRuntimeModeSelection = (store: Store): RuntimeConfig => {
     return pending;
 };
 
-export const resolveRuntimeApiUrl = (config: RuntimeConfig, isDev: boolean, port: number): string => {
-    if (config.installationMode === 'WORKSTATION' && config.serverUrl) return config.serverUrl;
-    if (isDev) return process.env.DMS_API_URL || 'http://localhost:3000';
-    return `http://127.0.0.1:${port}`;
+export interface RuntimeTransportOptions {
+    tlsEnabled?: boolean;
+    tlsHost?: string | null;
+    tlsKeyPath?: string | null;
+    tlsCertPath?: string | null;
+    tlsCaPath?: string | null;
+}
+
+export interface ResolvedRuntimeTransport {
+    protocol: 'http' | 'https';
+    host: string;
+    port: number;
+    baseUrl: string;
+    tlsEnabled: boolean;
+    keyPath: string | null;
+    certPath: string | null;
+    caPath: string | null;
+    transportSecurity: 'TLS' | 'LAN_HTTP';
+}
+
+export const resolveRuntimeTransport = (
+    config: RuntimeConfig,
+    isDev: boolean,
+    port: number,
+    options: RuntimeTransportOptions = {},
+    env: NodeJS.ProcessEnv = process.env
+): ResolvedRuntimeTransport => {
+    const caOverride = (options.tlsCaPath ?? env.DMS_TLS_CA_PATH)?.trim() || null;
+    if (config.installationMode === 'WORKSTATION' && config.serverUrl) {
+        const parsed = new URL(config.serverUrl);
+        const protocol: 'http' | 'https' = parsed.protocol === 'https:' ? 'https' : 'http';
+        const tlsEnabled = protocol === 'https';
+        const resolvedPort = parsed.port ? Number(parsed.port) : (tlsEnabled ? 443 : 80);
+        return {
+            protocol,
+            host: parsed.hostname,
+            port: resolvedPort,
+            baseUrl: config.serverUrl,
+            tlsEnabled,
+            keyPath: null,
+            certPath: null,
+            caPath: caOverride,
+            transportSecurity: tlsEnabled ? 'TLS' : 'LAN_HTTP'
+        };
+    }
+
+    if (isDev && !options.tlsEnabled && env.DMS_TLS_ENABLED !== 'true') {
+        const rawUrl = env.DMS_API_URL || 'http://localhost:3000';
+        const parsed = new URL(rawUrl);
+        const protocol: 'http' | 'https' = parsed.protocol === 'https:' ? 'https' : 'http';
+        const tlsEnabled = protocol === 'https';
+        const resolvedPort = parsed.port ? Number(parsed.port) : (tlsEnabled ? 443 : 80);
+        return {
+            protocol,
+            host: parsed.hostname,
+            port: resolvedPort,
+            baseUrl: rawUrl.replace(/\/+$/, ''),
+            tlsEnabled,
+            keyPath: null,
+            certPath: null,
+            caPath: caOverride,
+            transportSecurity: tlsEnabled ? 'TLS' : 'LAN_HTTP'
+        };
+    }
+
+    const tlsEnabled = options.tlsEnabled ?? (env.DMS_TLS_ENABLED === 'true');
+    const keyPath = (options.tlsKeyPath ?? env.DMS_TLS_KEY_PATH)?.trim() || null;
+    const certPath = (options.tlsCertPath ?? env.DMS_TLS_CERT_PATH)?.trim() || null;
+    const caPath = caOverride || (tlsEnabled ? certPath : null);
+    if (tlsEnabled && (!keyPath || !certPath)) {
+        throw new Error('DMS_TLS_ENABLED=true requires valid TLS key and certificate paths.');
+    }
+    const protocol: 'http' | 'https' = tlsEnabled ? 'https' : 'http';
+    const host = (options.tlsHost ?? env.DMS_TLS_HOST)?.trim() || (isDev ? 'localhost' : '127.0.0.1');
+    const resolvedPort = isDev ? (Number(env.DMS_PORT || port) || 3000) : port;
+    return {
+        protocol,
+        host,
+        port: resolvedPort,
+        baseUrl: `${protocol}://${host}:${resolvedPort}`,
+        tlsEnabled,
+        keyPath,
+        certPath,
+        caPath,
+        transportSecurity: tlsEnabled ? 'TLS' : 'LAN_HTTP'
+    };
 };
+
+export const resolveRuntimeApiUrl = (
+    config: RuntimeConfig,
+    isDev: boolean,
+    port: number,
+    options: RuntimeTransportOptions = {},
+    env: NodeJS.ProcessEnv = process.env
+): string => resolveRuntimeTransport(config, isDev, port, options, env).baseUrl;
 
 export type RuntimeStartupAction =
     | 'SETUP_ONLY'
@@ -120,7 +210,7 @@ export const validateRuntimeServer = (
     info: RuntimeServerHandshake,
     expectedInstallationId?: string | null
 ): void => {
-    if (healthStatus !== 'ok' || info.product !== 'DMS Restaurant POS' || !info.installationId) {
+    if ((healthStatus !== 'ok' && healthStatus !== 'READY') || info.product !== 'DMS Restaurant POS' || !info.installationId) {
         throw new RuntimeServerValidationError('INVALID_SERVER', 'العنوان لا يشير إلى خادم DMS صالح.');
     }
     if (info.apiCompatibility !== DMS_API_COMPATIBILITY) {

@@ -317,3 +317,96 @@ test('1.4.23 SEC-06/SEC-07: pairing enforces atomic single-use, branch scope, 42
         resetDB();
     }
 });
+
+test('1.4.24 RC-02: revokes stale workstation credentials across epoch change with 401 WORKSTATION_REPAIRING_REQUIRED and preserves device row for re-pairing', async () => {
+    const db = freshDb();
+    LanIdentityService.resetPairingRateLimiter();
+    try {
+        const { rotateDatabaseEpoch } = require('../src/db/databaseEpoch');
+        const { registerErrorHandling } = require('../src/errors/errorContract');
+        const admin = db.prepare("SELECT * FROM users WHERE username = 'admin'").get();
+        const lan = new LanIdentityService(db);
+        const code = lan.createPairingCode({ branchId: 1, stationType: 'POS', createdBy: admin.id });
+        const clientInstId = crypto.randomUUID();
+        const paired = lan.pair({
+            code: code.code,
+            clientInstallationId: clientInstId,
+            deviceKey: 'RC02-DEV-1',
+            displayName: 'RC02 Terminal'
+        }, '10.0.0.55');
+        assert.ok(paired.workstation.id);
+
+        // Rotate DB epoch (simulating backup restore to an earlier or different database epoch)
+        rotateDatabaseEpoch();
+
+        const app = Fastify({ logger: false });
+        registerErrorHandling(app);
+        await app.register(printingRoutes, { prefix: '/printing' });
+        const agentRes = await app.inject({
+            method: 'GET',
+            url: '/printing/jobs/pending-local?deviceKey=RC02-DEV-1',
+            headers: { authorization: `DMS-Agent ${paired.credential}` },
+            remoteAddress: '10.0.0.55'
+        });
+        assert.equal(agentRes.statusCode, 401);
+        assert.equal(agentRes.json().code, 'WORKSTATION_REPAIRING_REQUIRED');
+        await app.close();
+
+        // Simulate restore revocation clearing credential while preserving workstation row
+        db.prepare(`
+            UPDATE workstations
+            SET state = 'REVOKED', is_active = 0, credential_hash = NULL, credential_database_epoch = NULL
+            WHERE id = ?
+        `).run(paired.workstation.id);
+        const wsAfterRevoke = db.prepare('SELECT id, state FROM workstations WHERE id = ?').get(paired.workstation.id);
+        assert.equal(wsAfterRevoke.state, 'REVOKED');
+
+        // Stale/revoked credential cannot rotate
+        assert.throws(() => lan.rotateAgentCredential({
+            id: paired.workstation.id,
+            installationId: clientInstId,
+            deviceKey: 'RC02-DEV-1',
+            displayName: 'RC02 Terminal',
+            stationType: 'POS',
+            branchId: 1
+        }), /ملغاة أو غير مسجلة/);
+
+        // Re-pairing mints fresh credential bound to current epoch
+        const repairCode = lan.createPairingCode({ branchId: 1, stationType: 'POS', createdBy: admin.id });
+        const repaired = lan.pair({
+            code: repairCode.code,
+            clientInstallationId: clientInstId,
+            deviceKey: 'RC02-DEV-1',
+            displayName: 'RC02 Terminal Repaired'
+        }, '10.0.0.55');
+        assert.equal(repaired.workstation.id, paired.workstation.id);
+        assert.ok(lan.authenticateAgent(repaired.credential, '10.0.0.55'));
+    } finally {
+        LanIdentityService.resetPairingRateLimiter();
+        db.close();
+        resetDB();
+    }
+});
+
+test('1.4.24 RC-10: LAN server info accurately reports TLS vs LAN_HTTP transport mode', () => {
+    const db = freshDb();
+    const prevTls = process.env.DMS_TLS_ENABLED;
+    const prevKey = process.env.DMS_TLS_KEY_PATH;
+    const prevCert = process.env.DMS_TLS_CERT_PATH;
+    try {
+        const lan = new LanIdentityService(db);
+        delete process.env.DMS_TLS_ENABLED;
+        assert.equal(lan.getServerInfo().transportSecurity, 'LAN_HTTP');
+
+        process.env.DMS_TLS_ENABLED = 'true';
+        process.env.DMS_TLS_KEY_PATH = '/tmp/server.key';
+        process.env.DMS_TLS_CERT_PATH = '/tmp/server.crt';
+        assert.equal(lan.getServerInfo().transportSecurity, 'TLS');
+    } finally {
+        if (prevTls === undefined) delete process.env.DMS_TLS_ENABLED; else process.env.DMS_TLS_ENABLED = prevTls;
+        if (prevKey === undefined) delete process.env.DMS_TLS_KEY_PATH; else process.env.DMS_TLS_KEY_PATH = prevKey;
+        if (prevCert === undefined) delete process.env.DMS_TLS_CERT_PATH; else process.env.DMS_TLS_CERT_PATH = prevCert;
+        db.close();
+        resetDB();
+    }
+});

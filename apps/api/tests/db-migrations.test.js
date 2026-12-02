@@ -783,6 +783,22 @@ test('migration 0077 upgrades cleanly from 0076 preserving legacy orders, return
         assert.equal(adminBackupGrants.length, 5);
         const nonAdminBackupGrants = db.prepare("SELECT permission_code FROM role_permissions WHERE role_id != 'admin' AND permission_code LIKE 'BACKUP.%'").all();
         assert.equal(nonAdminBackupGrants.length, 0);
+
+        // Verify 0079 release candidate migration artifacts and idempotency
+        assert.ok(upgradeResult.applied.includes('0079'));
+        assert.equal(columnExists(db, 'workstations', 'credential_database_epoch'), true);
+        for (const col of ['attempts', 'next_attempt_at', 'updated_at', 'dispatched_targets_json']) {
+            assert.equal(columnExists(db, 'order_print_intents', col), true, `Missing order_print_intents.${col}`);
+        }
+        const indexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all().map(r => r.name);
+        assert.ok(indexes.includes('idx_order_print_intents_recovery'));
+        assert.ok(indexes.includes('idx_print_jobs_dedup_key_lookup'));
+        assert.ok(indexes.includes('idx_olia_order_line_lookup'));
+
+        // Re-running migrateDatabase is an idempotent no-op
+        const rerunResult = migrateDatabase(db, { dbPath });
+        assert.equal(rerunResult.applied.length, 0);
+        assert.equal(db.pragma('integrity_check', { simple: true }), 'ok');
     } finally {
         db.close();
         fs.rmSync(dir, { recursive: true, force: true });

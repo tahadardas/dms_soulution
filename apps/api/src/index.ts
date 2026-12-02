@@ -77,6 +77,7 @@ let activeServer: {
     fastify: FastifyInstance;
     printingTimer: NodeJS.Timeout;
     zReportTimer: NodeJS.Timeout;
+    orderPrintIntentTimer: NodeJS.Timeout;
     hostHeartbeatTimer: NodeJS.Timeout | null;
     lanIdentityService: LanIdentityService;
     posService: POSService;
@@ -193,7 +194,7 @@ const createServerInstance = () => {
         }
         return {
             statusCode: 200,
-            body: { status: 'READY', timestamp: new Date().toISOString() }
+            body: { status: 'ok', lifecycleStatus: 'READY', timestamp: new Date().toISOString() }
         };
     };
 
@@ -342,6 +343,22 @@ const createServerInstance = () => {
     }, 15_000);
     zReportTimer.unref();
 
+    let orderPrintIntentTickRunning = false;
+    const orderPrintIntentTimer = setInterval(() => {
+        if (orderPrintIntentTickRunning || isPrintingPaused() || isRestoreInProgress() || isRestartRequired() || isRecoveryRequired() || !db.open) {
+            return;
+        }
+        orderPrintIntentTickRunning = true;
+        try {
+            posService.processPendingOrderPrintIntents();
+        } catch (err) {
+            fastify.log.error({ err }, 'Background order print intent recovery error');
+        } finally {
+            orderPrintIntentTickRunning = false;
+        }
+    }, 10_000);
+    orderPrintIntentTimer.unref();
+
     const hostHeartbeatTimer = isHostRuntime
         ? setInterval(() => {
             if (!db.open || isRestartRequired() || isRestoreInProgress()) return;
@@ -357,7 +374,7 @@ const createServerInstance = () => {
         : null;
     hostHeartbeatTimer?.unref();
 
-    return { fastify, printingTimer, zReportTimer, hostHeartbeatTimer, lanIdentityService, posService };
+    return { fastify, printingTimer, zReportTimer, orderPrintIntentTimer, hostHeartbeatTimer, lanIdentityService, posService };
 };
 
 const stopActiveServer = async () => {
@@ -366,6 +383,7 @@ const stopActiveServer = async () => {
     activeServer = null;
     clearInterval(current.printingTimer);
     clearInterval(current.zReportTimer);
+    clearInterval(current.orderPrintIntentTimer);
     if (current.hostHeartbeatTimer) clearInterval(current.hostHeartbeatTimer);
     await current.fastify.close();
 };
@@ -414,9 +432,44 @@ export const start = async (rollbackAttempted = false): Promise<void> => {
                     WHERE used_at IS NULL
                 `).run();
             }
+            if (restoredDb.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'workstations'").get()) {
+                const wsCols = restoredDb.prepare('PRAGMA table_info(workstations)').all() as Array<{ name: string }>;
+                const hasEpochCol = wsCols.some(col => col.name === 'credential_database_epoch');
+                if (hasEpochCol) {
+                    restoredDb.prepare(`
+                        UPDATE workstations
+                        SET state = 'REVOKED',
+                            revoked_at = COALESCE(revoked_at, datetime('now')),
+                            is_active = 0,
+                            credential_hash = NULL,
+                            credential_database_epoch = NULL,
+                            updated_at = datetime('now')
+                        WHERE state != 'REVOKED'
+                           OR credential_hash IS NOT NULL
+                           OR credential_database_epoch IS NOT NULL
+                    `).run();
+                } else {
+                    restoredDb.prepare(`
+                        UPDATE workstations
+                        SET state = 'REVOKED',
+                            revoked_at = COALESCE(revoked_at, datetime('now')),
+                            is_active = 0,
+                            credential_hash = NULL,
+                            updated_at = datetime('now')
+                        WHERE state != 'REVOKED' OR credential_hash IS NOT NULL
+                    `).run();
+                }
+            }
         }
         finalizeSuccessfulRestore(dbPath);
         clearRestoreAwaitingFinalization();
+        if (!isPrintingPaused() && !isRestoreInProgress() && !isRestartRequired() && !isRecoveryRequired() && getDB().open) {
+            try {
+                server.posService.processPendingOrderPrintIntents();
+            } catch (err) {
+                server.fastify.log.error({ err }, 'Pending order print intent recovery error');
+            }
+        }
         if (isHostRuntime) server.lanIdentityService.setHostLifecycle('READY', process.pid);
         const listenProto = process.env.DMS_TLS_ENABLED === 'true' ? 'https' : 'http';
         server.fastify.log.info(`API listening on ${listenProto}://${host}:${port}`);

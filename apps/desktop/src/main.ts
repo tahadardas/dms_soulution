@@ -1,7 +1,9 @@
-import { app, BrowserWindow, ipcMain, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, safeStorage, session, shell } from 'electron';
 import path from 'path';
 import Store from 'electron-store';
 import crypto from 'crypto';
+import http from 'http';
+import https from 'https';
 import os from 'os';
 import { spawn, ChildProcess } from 'child_process';
 import fs from 'fs';
@@ -14,8 +16,10 @@ import {
     loadRuntimeConfig,
     requestRuntimeModeSelection,
     resolveRuntimeApiUrl,
+    resolveRuntimeTransport,
     saveRuntimeConfig,
-    validateRuntimeServer
+    validateRuntimeServer,
+    type RuntimeTransportOptions
 } from './runtimeConfig';
 import {
     configurePrivateLanFirewall,
@@ -61,11 +65,45 @@ const resolveRendererPath = () => {
     return { type: 'file', target: indexPath } as const;
 };
 
+const readPersistedTlsOptions = (): RuntimeTransportOptions => {
+    const storeTls = store.get('tlsConfig', {}) as Record<string, unknown> | undefined;
+    let fileRuntime: Record<string, unknown> | undefined;
+    try {
+        const runtimeFile = path.join('C:\\DMS', 'config', 'host-runtime.json');
+        if (fs.existsSync(runtimeFile)) {
+            fileRuntime = JSON.parse(fs.readFileSync(runtimeFile, 'utf8')) as Record<string, unknown>;
+        }
+    } catch {
+        fileRuntime = undefined;
+    }
+    const tlsEnabled = typeof fileRuntime?.tlsEnabled === 'boolean'
+        ? fileRuntime.tlsEnabled
+        : (typeof storeTls?.tlsEnabled === 'boolean' ? storeTls.tlsEnabled : undefined);
+    const tlsHost = String(fileRuntime?.tlsHost || storeTls?.tlsHost || '').trim() || undefined;
+    const tlsKeyPath = String(fileRuntime?.tlsKeyPath || storeTls?.tlsKeyPath || '').trim() || undefined;
+    const tlsCertPath = String(fileRuntime?.tlsCertPath || storeTls?.tlsCertPath || '').trim() || undefined;
+    const tlsCaPath = String(fileRuntime?.tlsCaPath || storeTls?.tlsCaPath || '').trim() || undefined;
+    return {
+        ...(tlsEnabled !== undefined ? { tlsEnabled } : {}),
+        ...(tlsHost ? { tlsHost } : {}),
+        ...(tlsKeyPath ? { tlsKeyPath } : {}),
+        ...(tlsCertPath ? { tlsCertPath } : {}),
+        ...(tlsCaPath ? { tlsCaPath } : {})
+    };
+};
+
+const getLocalTransport = (port = apiPort) => resolveRuntimeTransport(
+    runtimeConfig,
+    isDev,
+    port,
+    readPersistedTlsOptions()
+);
+
 const getApiUrl = () => {
     const configuredPort = runtimeConfig?.installationMode === 'HOST'
         ? Number(store.get('hostPort', apiPort) || apiPort)
         : apiPort;
-    return resolveRuntimeApiUrl(runtimeConfig, isDev, configuredPort);
+    return resolveRuntimeApiUrl(runtimeConfig, isDev, configuredPort, readPersistedTlsOptions());
 };
 
 if (!isDev) {
@@ -160,7 +198,16 @@ const startApiProcess = (options: { hostMode?: boolean } = {}): Promise<void> =>
         const logFile = path.join(paths.logs, 'api.log');
         const logStream = fs.createWriteStream(logFile, { flags: 'a' });
 
-        console.log(`Starting API from: ${apiPath}`);
+        const localTransport = getLocalTransport(selectedPort);
+        const corsOrigins = Array.from(new Set([
+            'dms-app://bundle',
+            `${localTransport.protocol}://127.0.0.1:${selectedPort}`,
+            `${localTransport.protocol}://localhost:${selectedPort}`,
+            `${localTransport.protocol}://${localTransport.host}:${selectedPort}`,
+            `http://127.0.0.1:${selectedPort}`
+        ])).join(',');
+
+        console.log(`Starting API from: ${apiPath} (${localTransport.baseUrl})`);
         
         apiProcess = spawn(process.execPath, [apiPath], {
             env: {
@@ -179,14 +226,18 @@ const startApiProcess = (options: { hostMode?: boolean } = {}): Promise<void> =>
                 JWT_SECRET: secrets.jwtSecret,
                 REFRESH_SECRET: secrets.refreshSecret,
                 DMS_CORS_ORIGINS: options.hostMode
-                    ? `dms-app://bundle,http://127.0.0.1:${selectedPort},http://localhost:${selectedPort}`
-                    : `http://127.0.0.1:${selectedPort}`,
+                    ? corsOrigins
+                    : `${localTransport.protocol}://${localTransport.host}:${selectedPort}`,
                 DMS_DESKTOP: 'true',
                 DMS_APP_VERSION: app.getVersion(),
                 DMS_INSTALLATION_MODE: options.hostMode ? 'HOST' : 'SINGLE_PC',
                 DMS_SERVE_WEB: options.hostMode ? 'true' : 'false',
                 DMS_ENABLE_LEGACY_ROOT_ROUTES: 'false',
-                DMS_WEB_DIST: path.join(process.resourcesPath, 'web-dist')
+                DMS_WEB_DIST: path.join(process.resourcesPath, 'web-dist'),
+                DMS_TLS_ENABLED: localTransport.tlsEnabled ? 'true' : 'false',
+                ...(localTransport.keyPath ? { DMS_TLS_KEY_PATH: localTransport.keyPath } : {}),
+                ...(localTransport.certPath ? { DMS_TLS_CERT_PATH: localTransport.certPath } : {}),
+                ...(localTransport.caPath ? { DMS_TLS_CA_PATH: localTransport.caPath } : {})
             },
             stdio: ['ignore', 'pipe', 'pipe']
         });
@@ -207,13 +258,13 @@ const startApiProcess = (options: { hostMode?: boolean } = {}): Promise<void> =>
         const checkHealth = async () => {
             if (resolved) return;
             try {
-                const res = await fetch(`http://127.0.0.1:${selectedPort}/api/health`);
-                if (res.ok) {
+                const res = await transportRequest(`${localTransport.baseUrl}/api/health`);
+                if (res.statusCode >= 200 && res.statusCode < 300) {
                     resolved = true;
                     console.log('API Health Check: Success');
                     resolve();
                 } else {
-                    console.log(`API Health Check: Status ${res.status}, retrying...`);
+                    console.log(`API Health Check: Status ${res.statusCode}, retrying...`);
                     setTimeout(checkHealth, 1000);
                 }
             } catch (err: any) {
@@ -310,6 +361,52 @@ const buildApiUrl = (apiUrl: string, pathName: string): string => {
     return `${baseHasApiPrefix ? base : `${base}${API_PATH_PREFIX}`}${pathWithoutApiPrefix}`;
 };
 
+const resolveTrustedCaPem = (): string | undefined => {
+    const tlsOpts = readPersistedTlsOptions();
+    const candidatePath = (tlsOpts.tlsCaPath || tlsOpts.tlsCertPath || process.env.DMS_TLS_CA_PATH || '').trim();
+    if (!candidatePath || !fs.existsSync(candidatePath)) return undefined;
+    try {
+        return fs.readFileSync(candidatePath, 'utf8');
+    } catch {
+        return undefined;
+    }
+};
+
+const transportRequest = (
+    rawUrl: string,
+    options: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number } = {}
+): Promise<{ statusCode: number; text: string }> => {
+    return new Promise((resolve, reject) => {
+        const parsed = new URL(rawUrl);
+        const isHttps = parsed.protocol === 'https:';
+        const client = isHttps ? https : http;
+        const ca = isHttps ? resolveTrustedCaPem() : undefined;
+        const req = client.request(parsed, {
+            method: options.method || 'GET',
+            headers: options.headers,
+            timeout: options.timeoutMs ?? 8_000,
+            ...(isHttps ? { rejectUnauthorized: true, ...(ca ? { ca } : {}) } : {})
+        }, (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+            res.on('end', () => {
+                resolve({
+                    statusCode: res.statusCode || 0,
+                    text: Buffer.concat(chunks).toString('utf8')
+                });
+            });
+        });
+        req.on('timeout', () => {
+            req.destroy(new Error('انتهت مهلة الاتصال بالخادم. تحقق من العنوان والشبكة.'));
+        });
+        req.on('error', reject);
+        if (options.body !== undefined) {
+            req.write(options.body);
+        }
+        req.end();
+    });
+};
+
 const apiFetch = async <T>(
     apiUrl: string,
     pathName: string,
@@ -317,19 +414,19 @@ const apiFetch = async <T>(
 ): Promise<T> => {
     const method = options.method || 'GET';
     const isPostOrPut = ['POST', 'PUT', 'PATCH'].includes(method);
-    
+
     // Ensure body is an object if it's a POST/PUT to avoid Fastify "empty body" error
     const body = options.body !== undefined ? options.body : (isPostOrPut ? {} : undefined);
 
-    const response = await fetch(buildApiUrl(apiUrl, pathName), {
+    const response = await transportRequest(buildApiUrl(apiUrl, pathName), {
         method,
         headers: buildHeaders(options.accessToken, 'application/json', options.agentCredential),
         body: body !== undefined ? JSON.stringify(body) : undefined
     });
-    const text = await response.text();
+    const text = response.text;
     const data = text ? JSON.parse(text) : {};
-    if (!response.ok) {
-        throw new Error(data?.error || data?.message || `Request failed: ${response.status}`);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw new Error(data?.error || data?.message || `Request failed: ${response.statusCode}`);
     }
     return data as T;
 };
@@ -453,11 +550,17 @@ const writeHostRuntimeConfig = (port: number) => {
     const paths = getProductionPaths();
     fs.mkdirSync(paths.config, { recursive: true });
     const target = path.join(paths.config, 'host-runtime.json');
+    const tlsOptions = readPersistedTlsOptions();
     const temporary = `${target}.${process.pid}.${crypto.randomUUID()}.tmp`;
     fs.writeFileSync(temporary, JSON.stringify({
         installationMode: 'HOST',
         port,
         version: app.getVersion(),
+        ...(tlsOptions.tlsEnabled !== undefined ? { tlsEnabled: tlsOptions.tlsEnabled } : {}),
+        ...(tlsOptions.tlsHost ? { tlsHost: tlsOptions.tlsHost } : {}),
+        ...(tlsOptions.tlsKeyPath ? { tlsKeyPath: tlsOptions.tlsKeyPath } : {}),
+        ...(tlsOptions.tlsCertPath ? { tlsCertPath: tlsOptions.tlsCertPath } : {}),
+        ...(tlsOptions.tlsCaPath ? { tlsCaPath: tlsOptions.tlsCaPath } : {}),
         updatedAt: new Date().toISOString()
     }, null, 2), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     fs.renameSync(temporary, target);
@@ -469,10 +572,11 @@ const runtimeScriptPath = (fileName: string) => app.isPackaged
 
 const waitForLocalHost = async (attempts = 20, expectedVersion?: string): Promise<void> => {
     const selectedPort = Number(store.get('hostPort', apiPort) || apiPort);
+    const transport = getLocalTransport(selectedPort);
     let lastError: unknown;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
         try {
-            const server = await testRuntimeServer(`http://127.0.0.1:${selectedPort}`);
+            const server = await testRuntimeServer(transport.baseUrl);
             if (expectedVersion && server.version !== expectedVersion) {
                 throw new Error(`إصدار خدمة HOST (${server.version}) لا يطابق إصدار البرنامج (${expectedVersion}).`);
             }
@@ -487,9 +591,10 @@ const waitForLocalHost = async (attempts = 20, expectedVersion?: string): Promis
 
 const ensureHostRuntime = async (): Promise<void> => {
     const selectedPort = Number(store.get('hostPort', apiPort) || apiPort);
+    const transport = getLocalTransport(selectedPort);
     let requiresUpgradeRestart = false;
     try {
-        const server = await testRuntimeServer(`http://127.0.0.1:${selectedPort}`);
+        const server = await testRuntimeServer(transport.baseUrl);
         if (server.version === app.getVersion()) return;
         requiresUpgradeRestart = true;
     } catch {
@@ -1207,6 +1312,36 @@ ipcMain.handle('printers:escpos:updateProfile', async (event, params: any = {}) 
 });
 
 app.whenReady().then(async () => {
+    const trustedCaPem = resolveTrustedCaPem();
+    if (trustedCaPem) {
+        try {
+            const trustedCa = new crypto.X509Certificate(trustedCaPem);
+            session.defaultSession.setCertificateVerifyProc((request, callback) => {
+                try {
+                    const presented = new crypto.X509Certificate(request.certificate.data);
+                    const nowMs = Date.now();
+                    const validFrom = Date.parse(presented.validFrom);
+                    const validTo = Date.parse(presented.validTo);
+                    if (!Number.isFinite(validFrom) || !Number.isFinite(validTo) || nowMs < validFrom || nowMs > validTo) {
+                        callback(-3);
+                        return;
+                    }
+                    const matchesHost = Boolean(presented.checkHost(request.hostname) || presented.checkIP(request.hostname));
+                    const trustedIssuer = presented.fingerprint256 === trustedCa.fingerprint256
+                        || presented.verify(trustedCa.publicKey);
+                    if (matchesHost && trustedIssuer) {
+                        callback(0);
+                        return;
+                    }
+                } catch {
+                    // Fall through to Chromium's default verification result
+                }
+                callback(-3);
+            });
+        } catch {
+            // Invalid custom CA PEM ignored; fall back to default OS certificate trust store
+        }
+    }
     const startupAction = decideRuntimeStartup(runtimeConfig, isHostServiceProcess);
     try {
         if (startupAction === 'START_SINGLE_PC_API') {

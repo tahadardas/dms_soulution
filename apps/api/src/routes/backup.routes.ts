@@ -97,7 +97,7 @@ export async function backupRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.BACKUP_DELETE), auditAction('Admin.BackupDelete')]
     }, async (request) => {
         const { filename } = request.params as { filename: string };
-        backupService.deleteBackup(filename, request.user?.userId ?? null);
+        await backupService.deleteBackup(filename, request.user?.userId ?? null);
         return { success: true };
     });
 

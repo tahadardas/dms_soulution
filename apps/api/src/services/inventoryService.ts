@@ -1872,6 +1872,158 @@ export class InventoryService {
         }
     }
 
+    getRecognizedConsumptionForOrder(orderId: string): {
+        totalCost: number;
+        restorableCost: number;
+        nonRestorableCost: number;
+        hasLegacyFallback: boolean;
+    } {
+        const orderRow = this.db.prepare(`
+            SELECT id, branch_id, split_from_order_id, merged_into_order_id
+            FROM orders
+            WHERE id = ?
+        `).get(orderId) as {
+            id: string;
+            branch_id: number | null;
+            split_from_order_id?: string | null;
+            merged_into_order_id?: string | null;
+        } | undefined;
+        if (!orderRow) {
+            throw new AppError('ORDER_NOT_FOUND', 404, { orderId });
+        }
+
+        const isSplitOrMerged = Boolean(
+            orderRow.split_from_order_id
+            || orderRow.merged_into_order_id
+            || this.db.prepare('SELECT 1 FROM orders WHERE split_from_order_id = ? OR merged_into_order_id = ? LIMIT 1').get(orderId, orderId)
+        );
+
+        const cols = this.getAllocationColumns();
+        const hasLineageMeta = cols.has('is_restorable') && cols.has('movement_type');
+        const hasRecognitionKind = this.db.prepare('PRAGMA table_info(order_lines)').all()
+            .some((c: any) => c.name === 'inventory_recognition_kind');
+
+        const lineRows = this.db.prepare(`
+            SELECT ol.id AS order_line_id,
+                   ol.product_id,
+                   ol.quantity AS line_quantity,
+                   p.type AS product_type,
+                   ${hasRecognitionKind ? 'ol.inventory_recognition_kind' : 'NULL'} AS inventory_recognition_kind,
+                   ${cols.size > 0 ? 'a.id' : 'NULL'} AS allocation_id,
+                   ${cols.size > 0 ? 'a.inventory_movement_id' : 'NULL'} AS inventory_movement_id,
+                   ${cols.size > 0 ? 'a.allocated_quantity' : '0'} AS allocated_quantity,
+                   ${cols.size > 0 ? 'a.returned_quantity' : '0'} AS returned_quantity,
+                   ${cols.size > 0 ? 'a.unit_cost' : '0'} AS unit_cost,
+                   ${hasLineageMeta ? 'COALESCE(a.is_restorable, 1)' : '1'} AS is_restorable,
+                   ${hasLineageMeta ? "COALESCE(a.movement_type, 'SALE')" : "'SALE'"} AS movement_type,
+                   ${cols.size > 0 ? 'im.branch_id' : 'NULL'} AS movement_branch_id,
+                   ${cols.size > 0 ? 'im.type' : 'NULL'} AS actual_movement_type
+            FROM order_lines ol
+            JOIN products p ON p.id = ol.product_id
+            ${cols.size > 0 ? 'LEFT JOIN order_line_inventory_allocations a ON a.order_line_id = ol.id' : ''}
+            ${cols.size > 0 ? 'LEFT JOIN inventory_movements im ON im.id = a.inventory_movement_id' : ''}
+            WHERE ol.order_id = ?
+              AND COALESCE(ol.cost_recognition_status, 'POSTED') = 'POSTED'
+        `).all(orderId) as Array<{
+            order_line_id: number;
+            product_id: number;
+            line_quantity: number;
+            product_type: string | null;
+            inventory_recognition_kind: string | null;
+            allocation_id: number | null;
+            inventory_movement_id: string | null;
+            allocated_quantity: number;
+            returned_quantity: number;
+            unit_cost: number;
+            is_restorable: number;
+            movement_type: string;
+            movement_branch_id: number | null;
+            actual_movement_type: string | null;
+        }>;
+
+        const linesWithAlloc = new Set<number>();
+        const unallocatedLines: typeof lineRows = [];
+        let totalCost = 0;
+        let restorableCost = 0;
+        let nonRestorableCost = 0;
+
+        for (const row of lineRows) {
+            if (row.allocation_id !== null && row.allocation_id !== undefined) {
+                linesWithAlloc.add(Number(row.order_line_id));
+                if (
+                    orderRow.branch_id !== null
+                    && orderRow.branch_id !== undefined
+                    && row.movement_branch_id !== null
+                    && row.movement_branch_id !== undefined
+                    && Number(row.movement_branch_id) !== Number(orderRow.branch_id)
+                ) {
+                    throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                        orderId,
+                        orderLineId: row.order_line_id,
+                        reason: 'allocation_branch_mismatch'
+                    });
+                }
+                if (row.actual_movement_type && !['SALE', 'RECIPE_CONSUMPTION', 'OUT'].includes(row.actual_movement_type)) {
+                    throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                        orderId,
+                        orderLineId: row.order_line_id,
+                        reason: 'unexpected_allocation_movement_type'
+                    });
+                }
+                const unreturnedQty = Math.max(0, Number(row.allocated_quantity || 0) - Number(row.returned_quantity || 0));
+                const cost = Number((unreturnedQty * Number(row.unit_cost || 0)).toFixed(6));
+                totalCost += cost;
+                if (Number(row.is_restorable ?? 1) === 1) {
+                    restorableCost += cost;
+                } else {
+                    nonRestorableCost += cost;
+                }
+            }
+        }
+
+        for (const row of lineRows) {
+            if (!linesWithAlloc.has(Number(row.order_line_id))) {
+                const kind = String(row.inventory_recognition_kind || '').toUpperCase();
+                if (kind === 'NON_STOCK' || (!kind && String(row.product_type || '').toUpperCase() === 'SERVICE')) {
+                    continue;
+                }
+                if (!unallocatedLines.some(u => u.order_line_id === row.order_line_id)) {
+                    unallocatedLines.push(row);
+                }
+            }
+        }
+
+        let hasLegacyFallback = false;
+        if (unallocatedLines.length > 0) {
+            if (isSplitOrMerged || unallocatedLines.some(u => u.inventory_recognition_kind === 'DIRECT' || u.inventory_recognition_kind === 'RECIPE')) {
+                throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                    orderId,
+                    reason: 'missing_order_line_allocations_on_posted_order'
+                });
+            }
+            const legacyRow = this.db.prepare(`
+                SELECT COALESCE(SUM(ABS(COALESCE(base_quantity, quantity)) * COALESCE(unit_cost, 0)), 0) AS total_consumed
+                FROM inventory_movements
+                WHERE reference_id = ?
+                  AND quantity < 0
+                  AND type IN ('SALE', 'RECIPE_CONSUMPTION', 'OUT')
+            `).get(orderId) as { total_consumed?: number } | undefined;
+            const legacyCost = Number((legacyRow?.total_consumed || 0).toFixed(6));
+            if (legacyCost > 0) {
+                hasLegacyFallback = true;
+                totalCost += legacyCost;
+                nonRestorableCost += legacyCost;
+            }
+        }
+
+        return {
+            totalCost: Number(totalCost.toFixed(6)),
+            restorableCost: Number(restorableCost.toFixed(6)),
+            nonRestorableCost: Number(nonRestorableCost.toFixed(6)),
+            hasLegacyFallback
+        };
+    }
+
     processReturn(
         productId: number,
         quantity: number,

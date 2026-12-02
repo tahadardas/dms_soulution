@@ -20,6 +20,27 @@ import { normalizePagination, paginationMeta } from '../utils/pagination';
 import { AccessScopeService } from './accessScopeService';
 import { OperationIdempotencyService, hashOperationPayload } from './operationIdempotencyService';
 import { assertOperationDatabaseEpoch, getOrCreateDatabaseEpoch } from '../db/databaseEpoch';
+import { quantize, resolveCurrencyPolicy } from '@dms/shared';
+
+type AccountResolutionMode = 'FIRST_RECOGNITION' | 'HISTORICAL_REVERSAL';
+
+interface CommittedOrderResult {
+    orderId: string;
+    orderNumber: string;
+    branchId: number;
+    stationId?: string;
+    totalAmount: number;
+    subtotalAmount: number;
+    discountAmount: number;
+    discountClamped: boolean;
+    warnings: string[];
+    orderType: string;
+    paymentStatus: string;
+    deliveryStatus: string | null;
+    requestedPrintTypes: Array<'RECEIPT' | 'KOT'>;
+    idempotent: boolean;
+    shouldEmitCreatedEvent: boolean;
+}
 
 // The database stores UTC ("YYYY-MM-DD HH:MM:SS"). Printed papers show the clock of the
 // computer the program runs on, so convert with the machine's own time zone.
@@ -1452,7 +1473,7 @@ export class POSService {
 
     private safeEmitRealtime(type: string, payload: Record<string, unknown>): void {
         try {
-            RealtimeService.emit(type, payload);
+            RealtimeService.emitAfterCommit(this.db, type, payload);
         } catch (err) {
             console.error(`[RealtimeService] Failed to emit ${type}:`, err);
         }
@@ -1466,7 +1487,112 @@ export class POSService {
         return hasRecipe ? 'RECIPE' : 'DIRECT';
     }
 
-    private resolveOrderAccountSnapshot(orderRow?: { account_snapshot_json?: string | null } | null) {
+    private resolveAccountsFromOriginalJournals(
+        orderRow?: { id?: string | null } | null,
+        requirements?: { requireSalesAccount?: boolean; requireInventoryAccounts?: boolean }
+    ) {
+        const orderId = orderRow?.id ? String(orderRow.id) : '';
+        if (!orderId) {
+            throw new AppError('HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED', 409, {
+                reason: 'missing_order_id_for_historical_account_lookup'
+            });
+        }
+
+        const cancelledClause = this.hasColumn('journal_entries', 'cancelled_at')
+            ? 'AND je.cancelled_at IS NULL'
+            : '';
+        const entries = this.db.prepare(`
+            SELECT je.id
+            FROM journal_entries je
+            WHERE je.source_id = ?
+              AND je.source_type IN ('POS_SALES', 'POS_DELIVERY_COLLECTION')
+              ${cancelledClause}
+        `).all(orderId) as Array<{ id: string }>;
+
+        if (entries.length === 0) {
+            throw new AppError('HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED', 409, {
+                orderId,
+                reason: 'missing_original_journal_entries'
+            });
+        }
+
+        const lines = this.db.prepare(`
+            SELECT jl.account_id, jl.debit, jl.credit, jl.description, a.type AS account_type
+            FROM journal_lines jl
+            JOIN journal_entries je ON je.id = jl.entry_id
+            JOIN accounts a ON a.id = jl.account_id
+            WHERE je.source_id = ?
+              AND je.source_type IN ('POS_SALES', 'POS_DELIVERY_COLLECTION')
+              ${cancelledClause}
+        `).all(orderId) as Array<{
+            account_id: number;
+            debit: number;
+            credit: number;
+            description: string | null;
+            account_type: string;
+        }>;
+
+        const uniqueIds = (rows: typeof lines) => Array.from(new Set(rows.map(r => Number(r.account_id)).filter(Boolean)));
+        const revenueCreditLines = lines.filter(l => Number(l.credit || 0) > 0 && String(l.account_type).toUpperCase() === 'REVENUE');
+        const primarySalesLines = revenueCreditLines.filter(l => !String(l.description || '').toLowerCase().includes('service charge'));
+        const salesCandidates = uniqueIds(primarySalesLines.length > 0 ? primarySalesLines : revenueCreditLines);
+        if (requirements?.requireSalesAccount !== false && salesCandidates.length !== 1) {
+            throw new AppError('HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED', 409, {
+                orderId,
+                reason: salesCandidates.length > 1
+                    ? 'ambiguous_historical_sales_account'
+                    : 'missing_historical_sales_account'
+            });
+        }
+        const salesId = salesCandidates.length === 1 ? salesCandidates[0] : null;
+
+        const inventoryCandidates = uniqueIds(
+            lines.filter(l => Number(l.credit || 0) > 0 && String(l.account_type).toUpperCase() === 'ASSET')
+        );
+        if (inventoryCandidates.length > 1 || (requirements?.requireInventoryAccounts && inventoryCandidates.length !== 1)) {
+            throw new AppError('HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED', 409, {
+                orderId,
+                reason: inventoryCandidates.length > 1
+                    ? 'ambiguous_historical_inventory_account'
+                    : 'missing_historical_inventory_account'
+            });
+        }
+        const inventoryId = inventoryCandidates.length === 1 ? inventoryCandidates[0] : null;
+
+        const cogsCandidates = uniqueIds(
+            lines.filter(l => Number(l.debit || 0) > 0 && String(l.account_type).toUpperCase() === 'EXPENSE')
+        );
+        if (cogsCandidates.length > 1 || (requirements?.requireInventoryAccounts && cogsCandidates.length !== 1)) {
+            throw new AppError('HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED', 409, {
+                orderId,
+                reason: cogsCandidates.length > 1
+                    ? 'ambiguous_historical_cogs_account'
+                    : 'missing_historical_cogs_account'
+            });
+        }
+        const cogsId = cogsCandidates.length === 1 ? cogsCandidates[0] : null;
+
+        const accountingSettings = this.settingsService.getSettings('accounting') || {};
+        return {
+            cashId: null,
+            bankId: null,
+            inventoryId,
+            salesId,
+            cogsId,
+            discountsId: null,
+            taxPayableId: null,
+            serviceChargeId: null,
+            tipsPayableId: null,
+            deliveryReceivableId: null,
+            postingPolicy: accountingSettings.postingPolicy || 'IMMEDIATE'
+        } as unknown as ReturnType<POSService['getAccountIds']>;
+    }
+
+    private resolveOrderAccountSnapshot(
+        orderRow?: { id?: string | null; account_snapshot_json?: string | null } | null,
+        mode: AccountResolutionMode = 'FIRST_RECOGNITION',
+        requirements?: { requireSalesAccount?: boolean; requireInventoryAccounts?: boolean }
+    ) {
         if (orderRow?.account_snapshot_json) {
             try {
                 const parsed = JSON.parse(orderRow.account_snapshot_json);
@@ -1474,8 +1600,11 @@ export class POSService {
                     return parsed as ReturnType<POSService['getAccountIds']>;
                 }
             } catch {
-                // Fall back to live account lookup only for malformed legacy rows
+                // Fall through to mode-specific historical or initial lookup
             }
+        }
+        if (mode === 'HISTORICAL_REVERSAL') {
+            return this.resolveAccountsFromOriginalJournals(orderRow, requirements);
         }
         return this.getAccountIds();
     }
@@ -2076,14 +2205,34 @@ export class POSService {
     }
 
     createOrder(data: CreateOrderDTO, userId: number) {
-        return this.createOrderInternal(data, userId, data);
+        const committed = this.createOrderInternal(data, userId, data);
+        return this.finalizeCommittedOrderEffects(committed, userId);
+    }
+
+    private toReplayedCommittedOrderResult(replayed: any, branchId = 0): CommittedOrderResult {
+        return {
+            orderId: String(replayed.orderId),
+            orderNumber: String(replayed.orderNumber || ''),
+            branchId,
+            totalAmount: Number(replayed.totalAmount || 0),
+            subtotalAmount: Number(replayed.subtotalAmount || 0),
+            discountAmount: Number(replayed.discountAmount || 0),
+            discountClamped: Boolean(replayed.discountClamped),
+            warnings: Array.isArray(replayed.warnings) ? replayed.warnings : [],
+            orderType: String(replayed.orderType || 'DINE_IN'),
+            paymentStatus: String(replayed.paymentStatus || 'PAID'),
+            deliveryStatus: String(replayed.deliveryStatus || ''),
+            requestedPrintTypes: [],
+            idempotent: true,
+            shouldEmitCreatedEvent: false
+        };
     }
 
     private createOrderInternal(
         data: CreateOrderDTO,
         userId: number,
         canonicalRequestForHash: CreateOrderDTO = data
-    ) {
+    ): CommittedOrderResult {
         if (!data.items || data.items.length === 0) {
             throw new AppError('VALIDATION_ERROR', 422, { reason: 'empty_order_items' });
         }
@@ -2107,7 +2256,7 @@ export class POSService {
                 hasOrderCreatedBy,
                 data.sessionId
             );
-            if (replayed) return replayed;
+            if (replayed) return this.toReplayedCommittedOrderResult(replayed);
         }
 
         const { session } = this.accessScope.assertSessionAccess(userId, data.sessionId, {
@@ -2666,9 +2815,11 @@ export class POSService {
                 );
             }
 
-            return {
+            const committedSummary = {
                 orderId,
                 orderNumber,
+                branchId,
+                stationId: session.station_id ?? undefined,
                 totalAmount: finalAmount,
                 subtotalAmount: totalAmount,
                 discountAmount: actualDiscount,
@@ -2677,14 +2828,39 @@ export class POSService {
                 orderType,
                 paymentStatus,
                 deliveryStatus,
-                requestedPrintTypes
+                requestedPrintTypes,
+                idempotent: false,
+                shouldEmitCreatedEvent: true
             };
+            this.policyService.writeAuditLog({
+                userId,
+                action: 'POS.ORDER_CREATE',
+                entityType: 'ORDER',
+                entityId: orderId,
+                newValue: {
+                    orderId,
+                    orderNumber,
+                    totalAmount: finalAmount,
+                    subtotalAmount: totalAmount,
+                    discountAmount: actualDiscount,
+                    discountClamped: warnings.length > 0,
+                    warnings,
+                    orderType,
+                    paymentStatus,
+                    deliveryStatus,
+                    requestedPrintTypes
+                }
+            });
+
+            return committedSummary;
         });
 
-        let result: ReturnType<typeof txn>;
         try {
-            result = txn();
+            return txn();
         } catch (error: any) {
+            if (!this.db.inTransaction) {
+                RealtimeService.discardPendingForDb(this.db);
+            }
             if (data.clientOrderUuid) {
                 const replayed = this.resolveExistingOrderByClientUuid(
                     data.clientOrderUuid,
@@ -2694,62 +2870,66 @@ export class POSService {
                     hasOrderPayloadHashVersion,
                     hasOrderCreatedBy
                 );
-                if (replayed) return replayed;
+                if (replayed) return this.toReplayedCommittedOrderResult(replayed, branchId);
             }
             throw error;
         }
+    }
 
-        try {
-            this.policyService.writeAuditLog({
-                userId,
-                action: 'POS.ORDER_CREATE',
-                entityType: 'ORDER',
-                entityId: result.orderId,
-                newValue: result
-            });
-        } catch (auditErr) {
-            console.error('[POSService] Post-commit audit log failed:', auditErr);
+    private finalizeCommittedOrderEffects(
+        committed: CommittedOrderResult,
+        _userId: number,
+        options?: {
+            emitCreatedEvent?: boolean;
+            printTypesOverride?: Array<'RECEIPT' | 'KOT'>;
+            skipPrinting?: boolean;
         }
-        this.safeEmitRealtime('order.created', { orderId: result.orderId, orderNumber: result.orderNumber, branchId });
+    ) {
+        if (this.db.inTransaction) {
+            throw new Error('POST_COMMIT_EFFECT_INSIDE_TRANSACTION');
+        }
+        if (committed.idempotent) {
+            RealtimeService.discardPendingForDb(this.db);
+            return { ...this.mapStoredOrderResult(committed.orderId), idempotent: true };
+        }
 
-        // Independent print decisions per paper type after successful sale commit.
-        // Protected by order_print_intents so replay or post-commit partial failures
-        // never roll back or duplicate an already-dispatched print.
-        const requestedPrintTypes = result.requestedPrintTypes || [];
+        RealtimeService.flushPendingForDb(this.db);
+
+        if (options?.emitCreatedEvent !== false && committed.shouldEmitCreatedEvent) {
+            this.safeEmitRealtime('order.created', {
+                orderId: committed.orderId,
+                orderNumber: committed.orderNumber,
+                branchId: committed.branchId
+            });
+        }
+
+        const requestedPrintTypes = options?.skipPrinting
+            ? []
+            : (options?.printTypesOverride ?? committed.requestedPrintTypes ?? []);
         let printJobs: Array<{ id: string; type: string }> = [];
         let printErrors: Array<{ type: 'RECEIPT' | 'KOT'; message: string }> = [];
         if (requestedPrintTypes.length > 0) {
             const hasIntentsTable = this.hasTable('order_print_intents');
             const existingIntent = hasIntentsTable
-                ? (this.db.prepare('SELECT id, status FROM order_print_intents WHERE order_id = ?').get(result.orderId) as { id: string; status: string } | undefined)
+                ? (this.db.prepare('SELECT id, status FROM order_print_intents WHERE order_id = ?').get(committed.orderId) as { id: string; status: string } | undefined)
                 : undefined;
             if (!existingIntent || existingIntent.status !== 'DISPATCHED') {
                 const detailed = this.queueOrderPrintJobsDetailed(
-                    result.orderId,
-                    session.branch_id ?? null,
+                    committed.orderId,
+                    committed.branchId ?? null,
                     requestedPrintTypes,
-                    session.station_id ?? undefined
+                    committed.stationId
                 );
                 printJobs = detailed.jobs;
                 printErrors = detailed.errors;
                 if (hasIntentsTable && existingIntent) {
-                    const nextStatus = printErrors.length > 0 ? 'FAILED' : 'DISPATCHED';
-                    const lastErr = printErrors.length > 0
-                        ? printErrors.map(e => `${e.type}: ${e.message}`).join('; ').slice(0, 500)
-                        : null;
-                    this.db.prepare(`
-                        UPDATE order_print_intents
-                        SET status = ?,
-                            last_error = ?,
-                            completed_at = CASE WHEN ? = 'DISPATCHED' THEN datetime('now') ELSE completed_at END
-                        WHERE id = ?
-                    `).run(nextStatus, lastErr, nextStatus, existingIntent.id);
+                    this.recordOrderPrintIntentOutcome(existingIntent.id, requestedPrintTypes, printErrors);
                 }
             }
         }
 
         return {
-            ...this.mapStoredOrderResult(result.orderId),
+            ...this.mapStoredOrderResult(committed.orderId),
             printJobs,
             printErrors,
             idempotent: false
@@ -2929,7 +3109,7 @@ export class POSService {
                     hasOrderCreatedBy,
                     originalRequest.sessionId
                 );
-                if (replayed) return replayed;
+                if (replayed) return this.toReplayedCommittedOrderResult(replayed, Number(session.branch_id || 0));
             }
 
             const freshSession = this.accessScope.assertSessionAccess(userId, originalRequest.sessionId, {
@@ -3007,7 +3187,7 @@ export class POSService {
             }
 
             const result = this.createOrderInternal(freshEffectiveData, userId, originalRequest);
-            if ((result as any).idempotent) return result;
+            if (result.idempotent) return result;
             this.db.prepare(`
                 UPDATE orders
                 SET discount_rule_id = ?, discount_approved_by = ?, discount_reason = ?
@@ -3021,7 +3201,16 @@ export class POSService {
             return result;
         });
 
-        return persistOrder();
+        let committed: CommittedOrderResult;
+        try {
+            committed = persistOrder();
+        } catch (error) {
+            if (!this.db.inTransaction) {
+                RealtimeService.discardPendingForDb(this.db);
+            }
+            throw error;
+        }
+        return this.finalizeCommittedOrderEffects(committed, userId);
     }
 
     private calculateOrderSubtotal(items: CreateOrderDTO['items']): number {
@@ -3440,39 +3629,57 @@ export class POSService {
 
         const exactLegacyRefunded = new Map<string, number>();
         const unlinkedLegacyMethodRefunded = new Map<PaymentMethod, number>();
+        const completedCountByMethod = new Map<PaymentMethod, number>();
+        for (const source of paidRows) {
+            completedCountByMethod.set(source.method, (completedCountByMethod.get(source.method) || 0) + 1);
+        }
         for (const row of legacyRefunded) {
-            const amt = Number(row.amount || 0);
+            const amt = this.roundOperationalMoney(Number(row.amount || 0));
             if (row.ledger_account_id !== null && row.ledger_account_id !== undefined) {
                 const key = `${row.method}:${row.ledger_account_id}`;
-                exactLegacyRefunded.set(key, (exactLegacyRefunded.get(key) || 0) + amt);
+                exactLegacyRefunded.set(key, this.roundOperationalMoney((exactLegacyRefunded.get(key) || 0) + amt));
             } else {
-                unlinkedLegacyMethodRefunded.set(row.method, (unlinkedLegacyMethodRefunded.get(row.method) || 0) + amt);
+                if ((completedCountByMethod.get(row.method) || 0) > 1 && amt > 0.000001) {
+                    throw new AppError('RETURN_PAYMENT_RECONCILIATION_REQUIRED', 409, {
+                        orderId,
+                        method: row.method,
+                        reason: 'ambiguous_legacy_unlinked_refund'
+                    });
+                }
+                unlinkedLegacyMethodRefunded.set(
+                    row.method,
+                    this.roundOperationalMoney((unlinkedLegacyMethodRefunded.get(row.method) || 0) + amt)
+                );
             }
         }
 
         const orderRow = this.db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as any;
-        const accounts = this.resolveOrderAccountSnapshot(orderRow);
-        let remaining = totalRefund;
+        const accounts = this.resolveOrderAccountSnapshot(orderRow, 'HISTORICAL_REVERSAL', {
+            requireSalesAccount: true,
+            requireInventoryAccounts: false
+        });
+        const moneyPolicy = resolveCurrencyPolicy(orderRow?.currency_code || undefined, { moneyScale: 6 });
+        let remaining = Number(quantize(totalRefund, moneyPolicy));
         const allocations: RefundAllocation[] = [];
         for (const source of paidRows) {
             const alreadyTracked = usedByPaymentId.get(source.id) || 0;
-            let remainingSource = Math.max(0, Number(source.amount || 0) - alreadyTracked);
+            let remainingSource = this.roundOperationalMoney(Math.max(0, Number(source.amount || 0) - alreadyTracked));
             if (source.ledger_account_id !== null && source.ledger_account_id !== undefined) {
                 const key = `${source.method}:${source.ledger_account_id}`;
                 const legacyExactPool = exactLegacyRefunded.get(key) || 0;
                 const appliedExact = Math.min(remainingSource, legacyExactPool);
                 if (appliedExact > 0) {
-                    exactLegacyRefunded.set(key, legacyExactPool - appliedExact);
-                    remainingSource = Math.max(0, remainingSource - appliedExact);
+                    exactLegacyRefunded.set(key, this.roundOperationalMoney(legacyExactPool - appliedExact));
+                    remainingSource = this.roundOperationalMoney(Math.max(0, remainingSource - appliedExact));
                 }
             }
             const legacyPool = unlinkedLegacyMethodRefunded.get(source.method) || 0;
             const appliedLegacy = Math.min(remainingSource, legacyPool);
             if (appliedLegacy > 0) {
-                unlinkedLegacyMethodRefunded.set(source.method, legacyPool - appliedLegacy);
-                remainingSource = Math.max(0, remainingSource - appliedLegacy);
+                unlinkedLegacyMethodRefunded.set(source.method, this.roundOperationalMoney(legacyPool - appliedLegacy));
+                remainingSource = this.roundOperationalMoney(Math.max(0, remainingSource - appliedLegacy));
             }
-            const amount = Math.min(remaining, remainingSource);
+            const amount = this.roundOperationalMoney(Math.min(remaining, remainingSource));
             if (amount > 0.000001) {
                 const resolvedAccountId = source.ledger_account_id !== null && source.ledger_account_id !== undefined
                     ? Number(source.ledger_account_id)
@@ -3484,7 +3691,7 @@ export class POSService {
                     ledgerAccountId: resolvedAccountId
                 });
             }
-            remaining -= amount;
+            remaining = this.roundOperationalMoney(remaining - amount);
             if (remaining <= 0.000001) break;
         }
         if (remaining > 0.001) {
@@ -3769,7 +3976,10 @@ export class POSService {
                 }
             }
 
-            const accounts = this.resolveOrderAccountSnapshot(freshOrder);
+            const accounts = this.resolveOrderAccountSnapshot(freshOrder, 'HISTORICAL_REVERSAL', {
+                requireSalesAccount: true,
+                requireInventoryAccounts: actualRestoredCost > 0.000001
+            });
             if (this.hasColumn('returns', 'account_snapshot_json')) {
                 this.db.prepare('UPDATE returns SET account_snapshot_json = ? WHERE id = ?')
                     .run(JSON.stringify(accounts), returnId);
@@ -4451,7 +4661,7 @@ export class POSService {
                 throw new Error(`التحصيل يجب أن يغطي كامل الحساب (${freshTotal}). لا يدعم النظام التقسيط الجزئي هنا.`);
             }
 
-            const accounts = this.resolveOrderAccountSnapshot(freshOrder);
+            const accounts = this.resolveOrderAccountSnapshot(freshOrder, 'FIRST_RECOGNITION');
             this.persistOrderAccountSnapshot(orderRow.id, accounts);
             const paymentAccountId = method === 'CREDIT'
                 ? resolvedCustomerAccountId!
@@ -5213,12 +5423,12 @@ export class POSService {
             }
         };
         if (types.includes('RECEIPT')) {
-            runType('RECEIPT', () => this.enqueueReceiptJobInner(data, branchId, workstationKey, jobs));
+            runType('RECEIPT', () => this.enqueueReceiptJobInner(data, branchId, workstationKey, jobs, orderId));
         }
         if (types.includes('KOT')) {
             runType('KOT', () => {
-                this.enqueueKitchenJobsInner(data, branchId, workstationKey, jobs);
-                this.enqueueHandoverCopyInner(data, branchId, workstationKey, jobs);
+                this.enqueueKitchenJobsInner(data, branchId, workstationKey, jobs, orderId);
+                this.enqueueHandoverCopyInner(data, branchId, workstationKey, jobs, orderId);
             });
         }
         return { jobs, errors };
@@ -5228,7 +5438,8 @@ export class POSService {
         data: NonNullable<ReturnType<POSService['buildOrderPrintPayload']>>,
         branchId: number | null,
         workstationKey: string | undefined,
-        jobs: Array<{ id: string; type: string }>
+        jobs: Array<{ id: string; type: string }>,
+        dedupOrderId?: string
     ) {
         const configuredPrinters = this.resolveConfiguredReceiptPrinters(data.branchId ?? branchId, workstationKey);
         if (configuredPrinters.length > 0) {
@@ -5239,7 +5450,8 @@ export class POSService {
                 const jobResult = this.printingService.enqueueDirectJob({
                     printerId,
                     type: 'RECEIPT',
-                    payload: data.payload
+                    payload: data.payload,
+                    dedupKey: dedupOrderId ? `ORDER_PRINT:${dedupOrderId}:RECEIPT:PRINTER:${printerId}` : undefined
                 });
                 jobs.push({ id: jobResult.id, type: 'RECEIPT' });
             }
@@ -5251,7 +5463,10 @@ export class POSService {
             payload: data.payload,
             branchId: data.branchId ?? branchId,
             station: 'CASHIER',
-            workstationKey
+            workstationKey,
+            dedupKey: dedupOrderId
+                ? `ORDER_PRINT:${dedupOrderId}:RECEIPT:ROUTE:${(workstationKey || 'DEFAULT').trim()}`
+                : undefined
         });
         jobs.push({ id: jobResult.id, type: 'RECEIPT' });
     }
@@ -5327,7 +5542,8 @@ export class POSService {
         data: NonNullable<ReturnType<POSService['buildOrderPrintPayload']>>,
         branchId: number | null,
         workstationKey: string | undefined,
-        jobs: Array<{ id: string; type: string }>
+        jobs: Array<{ id: string; type: string }>,
+        dedupOrderId?: string
     ) {
         const printerIds = this.resolveConfiguredHandoverPrinters(data.branchId ?? branchId, workstationKey);
         if (printerIds.length === 0) return;
@@ -5363,7 +5579,8 @@ export class POSService {
             const jobResult = this.printingService.enqueueDirectJob({
                 printerId,
                 type: 'KOT',
-                payload
+                payload,
+                dedupKey: dedupOrderId ? `ORDER_PRINT:${dedupOrderId}:HANDOVER:PRINTER:${printerId}` : undefined
             });
             jobs.push({ id: jobResult.id, type: 'KOT' });
         }
@@ -5373,7 +5590,8 @@ export class POSService {
         data: NonNullable<ReturnType<POSService['buildOrderPrintPayload']>>,
         branchId: number | null,
         workstationKey: string | undefined,
-        jobs: Array<{ id: string; type: string }>
+        jobs: Array<{ id: string; type: string }>,
+        dedupOrderId?: string
     ) {
         const escapePrintHtml = (value: unknown) => String(value ?? '')
             .replace(/&/g, '&amp;')
@@ -5433,6 +5651,9 @@ export class POSService {
                         printerId: routedGroup.printerId,
                         type: 'KOT',
                         templateId: routedGroup.templateId,
+                        dedupKey: dedupOrderId
+                            ? `ORDER_PRINT:${dedupOrderId}:KOT:PRINTER:${routedGroup.printerId}:TPL:${routedGroup.templateId ?? 'DEFAULT'}`
+                            : undefined,
                         payload: {
                             ...data.payload,
                             items: kitchenItems,
@@ -5602,6 +5823,167 @@ export class POSService {
             this.warnOnUnexpectedPrintError('Failed to queue Z report', error);
             return { error: errorMessage };
         }
+    }
+
+    private parseOrderPrintTypesJson(raw: unknown): Array<'RECEIPT' | 'KOT'> {
+        try {
+            const parsed = JSON.parse(String(raw || '[]'));
+            if (!Array.isArray(parsed)) return [];
+            return Array.from(new Set(
+                parsed.filter((item): item is 'RECEIPT' | 'KOT' => item === 'RECEIPT' || item === 'KOT')
+            ));
+        } catch {
+            return [];
+        }
+    }
+
+    private recordOrderPrintIntentOutcome(
+        intentId: string,
+        attemptedTypes: Array<'RECEIPT' | 'KOT'>,
+        printErrors: Array<{ type: 'RECEIPT' | 'KOT'; message: string }>
+    ): void {
+        if (!this.hasTable('order_print_intents')) return;
+        const hasAttempts = this.hasColumn('order_print_intents', 'attempts');
+        const hasNextAttempt = this.hasColumn('order_print_intents', 'next_attempt_at');
+        const hasUpdatedAt = this.hasColumn('order_print_intents', 'updated_at');
+        const hasDispatchedTargets = this.hasColumn('order_print_intents', 'dispatched_targets_json');
+
+        const existing = this.db.prepare(
+            `SELECT requested_types_json${hasAttempts ? ', attempts' : ''}${hasDispatchedTargets ? ', dispatched_targets_json' : ''} FROM order_print_intents WHERE id = ?`
+        ).get(intentId) as { requested_types_json?: string; attempts?: number; dispatched_targets_json?: string | null } | undefined;
+        if (!existing) return;
+
+        const requestedTypes = this.parseOrderPrintTypesJson(existing.requested_types_json);
+        const failedTypeSet = new Set(printErrors.map(e => e.type));
+        const dispatchedSet = new Set<'RECEIPT' | 'KOT'>(this.parseOrderPrintTypesJson(existing.dispatched_targets_json));
+        for (const t of attemptedTypes) {
+            if (!failedTypeSet.has(t)) dispatchedSet.add(t);
+        }
+
+        const allDispatched = requestedTypes.every(t => dispatchedSet.has(t)) && printErrors.length === 0;
+        const nextStatus = allDispatched ? 'DISPATCHED' : 'FAILED';
+        const lastErr = printErrors.length > 0
+            ? printErrors.map(e => `${e.type}: ${e.message}`).join('; ').slice(0, 500)
+            : null;
+        const nextAttempts = Number(existing.attempts || 0) + 1;
+        const backoffSeconds = Math.min(300, 15 * Math.pow(2, Math.max(0, nextAttempts - 1)));
+
+        const setClauses = [
+            'status = ?',
+            'last_error = ?',
+            "completed_at = CASE WHEN ? = 'DISPATCHED' THEN datetime('now') ELSE completed_at END"
+        ];
+        const params: any[] = [nextStatus, lastErr, nextStatus];
+
+        if (hasDispatchedTargets) {
+            setClauses.push('dispatched_targets_json = ?');
+            params.push(JSON.stringify(Array.from(dispatchedSet)));
+        }
+        if (hasAttempts) {
+            setClauses.push('attempts = ?');
+            params.push(nextAttempts);
+        }
+        if (hasNextAttempt) {
+            if (nextStatus === 'DISPATCHED') {
+                setClauses.push('next_attempt_at = NULL');
+            } else {
+                setClauses.push("next_attempt_at = datetime('now', '+' || ? || ' seconds')");
+                params.push(backoffSeconds);
+            }
+        }
+        if (hasUpdatedAt) {
+            setClauses.push("updated_at = datetime('now')");
+        }
+        params.push(intentId);
+
+        this.db.prepare(`
+            UPDATE order_print_intents
+            SET ${setClauses.join(', ')}
+            WHERE id = ?
+        `).run(...params);
+    }
+
+    processPendingOrderPrintIntents(limit = 20): { attempted: number; dispatched: number; failed: number; skipped: number } {
+        if (!this.hasTable('order_print_intents')) {
+            return { attempted: 0, dispatched: 0, failed: 0, skipped: 0 };
+        }
+        const hasAttempts = this.hasColumn('order_print_intents', 'attempts');
+        const hasNextAttempt = this.hasColumn('order_print_intents', 'next_attempt_at');
+        const hasDispatchedTargets = this.hasColumn('order_print_intents', 'dispatched_targets_json');
+        const hasUpdatedAt = this.hasColumn('order_print_intents', 'updated_at');
+
+        const attemptsClause = hasAttempts ? 'AND COALESCE(opi.attempts, 0) < 10' : '';
+        const backoffClause = hasNextAttempt
+            ? "AND (opi.next_attempt_at IS NULL OR datetime(opi.next_attempt_at) <= datetime('now'))"
+            : '';
+
+        const pending = this.db.prepare(`
+            SELECT opi.id, opi.order_id, opi.branch_id, opi.station_id, opi.requested_types_json,
+                   ${hasDispatchedTargets ? 'opi.dispatched_targets_json' : 'NULL AS dispatched_targets_json'},
+                   o.status AS order_status
+            FROM order_print_intents opi
+            LEFT JOIN orders o ON o.id = opi.order_id
+            WHERE opi.status IN ('PENDING', 'FAILED')
+              ${attemptsClause}
+              ${backoffClause}
+            ORDER BY opi.created_at ASC
+            LIMIT ?
+        `).all(limit) as Array<{
+            id: string;
+            order_id: string;
+            branch_id: number | null;
+            station_id: string | null;
+            requested_types_json: string;
+            dispatched_targets_json: string | null;
+            order_status: string | null;
+        }>;
+
+        let dispatched = 0;
+        let failed = 0;
+        let skipped = 0;
+        for (const row of pending) {
+            if (!row.order_status || String(row.order_status).toUpperCase() === 'VOID') {
+                const updatedClause = hasUpdatedAt ? ", updated_at = datetime('now')" : '';
+                this.db.prepare(`
+                    UPDATE order_print_intents
+                    SET status = 'CANCELLED',
+                        last_error = ?
+                        ${updatedClause}
+                    WHERE id = ?
+                `).run(row.order_status ? 'Order was voided' : 'Order not found', row.id);
+                skipped += 1;
+                continue;
+            }
+
+            const requestedTypes = this.parseOrderPrintTypesJson(row.requested_types_json);
+            const dispatchedSet = new Set(this.parseOrderPrintTypesJson(row.dispatched_targets_json));
+            const remainingTypes = requestedTypes.filter(type => !dispatchedSet.has(type));
+            if (remainingTypes.length === 0) {
+                this.recordOrderPrintIntentOutcome(row.id, [], []);
+                dispatched += 1;
+                continue;
+            }
+
+            const detailed = this.queueOrderPrintJobsDetailed(
+                row.order_id,
+                row.branch_id ?? null,
+                remainingTypes,
+                row.station_id ?? undefined
+            );
+            this.recordOrderPrintIntentOutcome(row.id, remainingTypes, detailed.errors);
+            if (detailed.errors.length === 0) {
+                dispatched += 1;
+            } else {
+                failed += 1;
+            }
+        }
+
+        return {
+            attempted: pending.length,
+            dispatched,
+            failed,
+            skipped
+        };
     }
 
     processPendingZReportRequests(limit = 20): { attempted: number; queued: number; failed: number } {
@@ -5950,7 +6332,7 @@ export class POSService {
             }
 
             // 5. Resolve accounting accounts and create payment record with ledger_account_id
-            const accounts = this.resolveOrderAccountSnapshot(freshOrder);
+            const accounts = this.resolveOrderAccountSnapshot(freshOrder, 'FIRST_RECOGNITION');
             this.persistOrderAccountSnapshot(orderId, accounts);
             const paymentAccountId = paymentMethod === 'CASH' ? accounts.cashId! : accounts.bankId!;
             const hasPaymentLedgerAccount = this.hasColumn('payments', 'ledger_account_id');
@@ -6584,69 +6966,95 @@ export class POSService {
             kitchenIntent: 'NONE'
         };
 
-        let replacement: ReturnType<POSService['createOrder']> | undefined;
-        this.db.transaction(() => {
-            assertNoClosedPaymentSessions();
-            this.applyOrderVoidEffects(
-                { ...order, branch_id: session.branch_id ?? order.branch_id },
-                orderId,
-                'تعديل الطلب خلال مهلة التعديل',
-                userId,
-                null,
-                'تحرير الطاولة بعد تعديل الطلب'
-            );
-            replacement = this.createOrder(dto, userId);
-        })();
-        if (!replacement) throw new Error('تعذر إنشاء الطلب المعدَّل.');
-        const newOrderId = String((replacement as any).orderId);
-        const newOrderNumber = String((replacement as any).orderNumber);
+        let txResult: { replacement: CommittedOrderResult; requestedTypes: Array<'RECEIPT' | 'KOT'> };
+        try {
+            txResult = this.db.transaction(() => {
+                assertNoClosedPaymentSessions();
+                this.applyOrderVoidEffects(
+                    { ...order, branch_id: session.branch_id ?? order.branch_id },
+                    orderId,
+                    'تعديل الطلب خلال مهلة التعديل',
+                    userId,
+                    null,
+                    'تحرير الطاولة بعد تعديل الطلب'
+                );
+                const replacement = this.createOrderInternal(dto, userId, dto);
+                const newOrderId = String(replacement.orderId);
+                const newOrderNumber = String(replacement.orderNumber);
 
-        // The old kitchen/receipt papers that were not printed yet must never reach the printer.
-        this.db.prepare(`
-            UPDATE print_jobs
-            SET status = 'FAILED', error_message = 'أُلغيت بسبب تعديل الطلب', updated_at = datetime('now')
-            WHERE status = 'PENDING' AND payload LIKE ?
-        `).run(`%"order_id":"${orderId}"%`);
-        const addNote = this.db.prepare('INSERT INTO order_notes (order_id, content, created_by) VALUES (?, ?, ?)');
-        addNote.run(orderId, `تم تعديل الطلب واستُبدل بالطلب ${newOrderNumber}`, userId);
-        addNote.run(newOrderId, `طلب معدَّل عن الطلب ${order.order_number}`, userId);
+                // The old kitchen/receipt papers that were not printed yet must never reach the printer.
+                this.db.prepare(`
+                    UPDATE print_jobs
+                    SET status = 'FAILED', error_message = 'أُلغيت بسبب تعديل الطلب', updated_at = datetime('now')
+                    WHERE status = 'PENDING' AND payload LIKE ?
+                `).run(`%"order_id":"${orderId}"%`);
+                if (this.hasTable('order_print_intents')) {
+                    this.db.prepare(`
+                        UPDATE order_print_intents
+                        SET status = 'CANCELLED',
+                            last_error = 'أُلغيت بسبب تعديل الطلب',
+                            updated_at = datetime('now')
+                        WHERE order_id = ? AND status IN ('PENDING', 'FAILED')
+                    `).run(orderId);
+                }
+                const addNote = this.db.prepare('INSERT INTO order_notes (order_id, content, created_by) VALUES (?, ?, ?)');
+                addNote.run(orderId, `تم تعديل الطلب واستُبدل بالطلب ${newOrderNumber}`, userId);
+                addNote.run(newOrderId, `طلب معدَّل عن الطلب ${order.order_number}`, userId);
 
-        this.policyService.writeAuditLog({
-            userId,
-            action: 'POS.ORDER_EDIT',
-            entityType: 'ORDER',
-            entityId: orderId,
-            reason: 'تعديل الطلب خلال مهلة التعديل',
-            newValue: { replacedBy: newOrderId, replacedByNumber: newOrderNumber }
-        });
-        this.safeEmitRealtime('order.voided', { orderId, reason: 'تعديل الطلب' });
-        this.safeEmitRealtime('order.created', { orderId: newOrderId, orderNumber: newOrderNumber });
+                this.policyService.writeAuditLog({
+                    userId,
+                    action: 'POS.ORDER_EDIT',
+                    entityType: 'ORDER',
+                    entityId: orderId,
+                    reason: 'تعديل الطلب خلال مهلة التعديل',
+                    newValue: { replacedBy: newOrderId, replacedByNumber: newOrderNumber }
+                });
 
-        let printJobs: Array<{ id: string; type: string }> = [];
-        let printErrors: Array<{ type: 'RECEIPT' | 'KOT'; message: string }> = [];
-        if (input.printNow !== false) {
-            const explicitlyRequested = Array.from(new Set(input.printTypes || []));
-            const types: Array<'RECEIPT' | 'KOT'> = explicitlyRequested.length > 0
-                ? explicitlyRequested
-                : [];
-            if (types.length === 0) {
-                const decisions = this.resolvePrintDecisions({ ...dto, receiptIntent: 'DEFAULT', kitchenIntent: 'DEFAULT' });
-                if (decisions.receipt === 'PRINT') types.push('RECEIPT');
-                if (decisions.kitchen === 'PRINT') types.push('KOT');
+                let requestedTypes: Array<'RECEIPT' | 'KOT'> = [];
+                if (input.printNow !== false) {
+                    const explicitlyRequested = Array.from(new Set(input.printTypes || []));
+                    requestedTypes = explicitlyRequested.length > 0 ? explicitlyRequested : [];
+                    if (requestedTypes.length === 0) {
+                        const decisions = this.resolvePrintDecisions({ ...dto, receiptIntent: 'DEFAULT', kitchenIntent: 'DEFAULT' });
+                        if (decisions.receipt === 'PRINT') requestedTypes.push('RECEIPT');
+                        if (decisions.kitchen === 'PRINT') requestedTypes.push('KOT');
+                    }
+                    if (requestedTypes.length > 0 && this.hasTable('order_print_intents')) {
+                        this.db.prepare(`
+                            INSERT OR IGNORE INTO order_print_intents (
+                                id, order_id, order_number, branch_id, station_id, requested_types_json, status
+                            ) VALUES (?, ?, ?, ?, ?, ?, 'PENDING')
+                        `).run(
+                            randomUUID(),
+                            newOrderId,
+                            newOrderNumber,
+                            session.branch_id ?? null,
+                            session.station_id ?? null,
+                            JSON.stringify(requestedTypes)
+                        );
+                    }
+                }
+
+                return { replacement, requestedTypes };
+            })();
+        } catch (err) {
+            if (!this.db.inTransaction) {
+                RealtimeService.discardPendingForDb(this.db);
             }
-            if (types.length > 0) {
-                const detailed = this.queueOrderPrintJobsDetailed(newOrderId, session.branch_id ?? null, types, session.station_id ?? undefined);
-                printJobs = detailed.jobs;
-                printErrors = detailed.errors;
-            }
+            throw err;
         }
 
+        this.safeEmitRealtime('order.voided', { orderId, reason: 'تعديل الطلب' });
+        const finalized = this.finalizeCommittedOrderEffects(txResult.replacement, userId, {
+            emitCreatedEvent: true,
+            printTypesOverride: txResult.requestedTypes,
+            skipPrinting: input.printNow === false
+        });
+
         return {
-            ...this.mapStoredOrderResult(newOrderId),
+            ...finalized,
             replacedOrderId: orderId,
-            replacedOrderNumber: order.order_number,
-            printJobs,
-            printErrors
+            replacedOrderNumber: order.order_number
         };
     }
 
@@ -6687,14 +7095,7 @@ export class POSService {
 
         this.db.prepare("UPDATE payments SET status = 'VOID' WHERE order_id = ?").run(orderId);
 
-        const consumedRow = this.db.prepare(`
-            SELECT COALESCE(SUM(ABS(COALESCE(base_quantity, quantity)) * COALESCE(unit_cost, 0)), 0) AS total_consumed
-            FROM inventory_movements
-            WHERE reference_id = ?
-              AND quantity < 0
-              AND type IN ('SALE', 'RECIPE_CONSUMPTION', 'OUT')
-        `).get(orderId) as { total_consumed?: number } | undefined;
-        const actualConsumedCost = this.roundOperationalMoney(Number(consumedRow?.total_consumed || 0));
+        const recognizedConsumption = this.inventoryService.getRecognizedConsumptionForOrder(orderId);
 
         let actualRestoredCost = 0;
         for (const line of lines) {
@@ -6711,64 +7112,98 @@ export class POSService {
             actualRestoredCost += Number(restoredInv.totalCost || 0);
         }
 
-        const accounts = this.resolveOrderAccountSnapshot(order);
         const cancelledColExists = this.hasColumn('journal_entries', 'cancelled_at');
         const entries = this.db.prepare(`
             SELECT id, posted${cancelledColExists ? ', cancelled_at' : ''}
             FROM journal_entries
             WHERE source_id = ?
               AND source_type IN ('POS_SALES', 'POS_DELIVERY_COLLECTION')
+              ${cancelledColExists ? 'AND cancelled_at IS NULL' : ''}
         `).all(orderId) as Array<{ id: string; posted: number; cancelled_at?: string | null }>;
-        let reversedInventoryCredit = 0;
-        let cancelledDraftCount = 0;
-        for (const entry of entries) {
-            if (Number(entry.posted) === 1) {
-                const invRow = this.db.prepare(`
-                    SELECT COALESCE(SUM(credit), 0) AS inv_credit
-                    FROM journal_lines
-                    WHERE entry_id = ? AND account_id = ?
-                `).get(entry.id, accounts.inventoryId!) as { inv_credit?: number } | undefined;
-                reversedInventoryCredit += Number(invRow?.inv_credit || 0);
-                this.accountingService.reverseEntry(entry.id, userId);
-            } else if (!cancelledColExists || !entry.cancelled_at) {
-                this.accountingService.cancelDraftEntry(entry.id, userId, reason);
-                cancelledDraftCount += 1;
+
+        if (entries.length > 0) {
+            const accounts = this.resolveOrderAccountSnapshot(order, 'HISTORICAL_REVERSAL', {
+                requireSalesAccount: false,
+                requireInventoryAccounts: recognizedConsumption.totalCost > 0.001
+            });
+            let reversedInventoryCredit = 0;
+            let postedEntryCount = 0;
+            let cancelledDraftCount = 0;
+            for (const entry of entries) {
+                if (Number(entry.posted) === 1) {
+                    const invRow = this.db.prepare(`
+                        SELECT COALESCE(SUM(jl.credit), 0) AS inv_credit
+                        FROM journal_lines jl
+                        JOIN accounts a ON a.id = jl.account_id
+                        WHERE jl.entry_id = ?
+                          AND jl.credit > 0
+                          AND ((? IS NOT NULL AND jl.account_id = ?) OR (? IS NULL AND a.type = 'ASSET'))
+                    `).get(
+                        entry.id,
+                        accounts.inventoryId ?? null,
+                        accounts.inventoryId ?? null,
+                        accounts.inventoryId ?? null
+                    ) as { inv_credit?: number } | undefined;
+                    reversedInventoryCredit += Number(invRow?.inv_credit || 0);
+                    postedEntryCount += 1;
+                    this.accountingService.reverseEntry(entry.id, userId);
+                } else if (!cancelledColExists || !entry.cancelled_at) {
+                    this.accountingService.cancelDraftEntry(entry.id, userId, reason);
+                    cancelledDraftCount += 1;
+                }
             }
-        }
-        const effectiveConsumedCost = reversedInventoryCredit > 0.001
-            ? Math.max(reversedInventoryCredit, actualConsumedCost)
-            : (cancelledDraftCount > 0 ? actualConsumedCost : 0);
-        const nonRestoredCost = this.roundOperationalMoney(effectiveConsumedCost - actualRestoredCost);
-        if (nonRestoredCost > 0.001) {
-            const existingAdj = this.db.prepare(`
-                SELECT id FROM journal_entries
-                WHERE source_type = 'POS_VOID_COGS_ADJUSTMENT' AND source_id = ?
-                LIMIT 1
-            `).get(orderId);
-            if (!existingAdj) {
-                const adjEntry = this.accountingService.createJournalEntry({
-                    date: new Date().toISOString(),
-                    description: `POS Void Non-Restorable Cost Adjustment ${order.order_number || orderId}`,
-                    source_type: 'POS_VOID_COGS_ADJUSTMENT',
-                    source_id: orderId,
-                    branch_id: order.branch_id ?? null,
-                    lines: [
-                        {
-                            account_id: accounts.cogsId!,
-                            debit: nonRestoredCost,
-                            credit: 0,
-                            description: 'Non-restorable cooked/consumed void cost alignment'
-                        },
-                        {
-                            account_id: accounts.inventoryId!,
-                            debit: 0,
-                            credit: nonRestoredCost,
-                            description: 'Non-restorable void inventory alignment'
-                        }
-                    ]
+            if (
+                postedEntryCount > 0 &&
+                Math.abs(this.roundOperationalMoney(reversedInventoryCredit) - this.roundOperationalMoney(recognizedConsumption.totalCost)) > 0.01
+            ) {
+                throw new AppError('HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED', 409, {
+                    orderId,
+                    reason: 'inventory_journal_allocation_mismatch',
+                    glInventoryCredit: reversedInventoryCredit,
+                    recognizedConsumptionCost: recognizedConsumption.totalCost
                 });
-                if (accounts.postingPolicy === 'IMMEDIATE') {
-                    this.accountingService.postEntry(adjEntry.id!, userId);
+            }
+            const effectiveConsumedCost = postedEntryCount > 0
+                ? this.roundOperationalMoney(recognizedConsumption.totalCost)
+                : (cancelledDraftCount > 0 ? this.roundOperationalMoney(recognizedConsumption.totalCost) : 0);
+            const nonRestoredCost = this.roundOperationalMoney(effectiveConsumedCost - actualRestoredCost);
+            if (nonRestoredCost > 0.001) {
+                if (!accounts.cogsId || !accounts.inventoryId) {
+                    throw new AppError('HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED', 409, {
+                        orderId,
+                        reason: 'missing_historical_cogs_or_inventory_account'
+                    });
+                }
+                const existingAdj = this.db.prepare(`
+                    SELECT id FROM journal_entries
+                    WHERE source_type = 'POS_VOID_COGS_ADJUSTMENT' AND source_id = ?
+                    LIMIT 1
+                `).get(orderId);
+                if (!existingAdj) {
+                    const adjEntry = this.accountingService.createJournalEntry({
+                        date: new Date().toISOString(),
+                        description: `POS Void Non-Restorable Cost Adjustment ${order.order_number || orderId}`,
+                        source_type: 'POS_VOID_COGS_ADJUSTMENT',
+                        source_id: orderId,
+                        branch_id: order.branch_id ?? null,
+                        lines: [
+                            {
+                                account_id: accounts.cogsId,
+                                debit: nonRestoredCost,
+                                credit: 0,
+                                description: 'Non-restorable cooked/consumed void cost alignment'
+                            },
+                            {
+                                account_id: accounts.inventoryId,
+                                debit: 0,
+                                credit: nonRestoredCost,
+                                description: 'Non-restorable void inventory alignment'
+                            }
+                        ]
+                    });
+                    if (accounts.postingPolicy === 'IMMEDIATE') {
+                        this.accountingService.postEntry(adjEntry.id!, userId);
+                    }
                 }
             }
         }

@@ -5,6 +5,7 @@ import { readAuthSession } from '../lib/authSessionStorage';
 import { generateOperationUuid } from '../lib/operationUuid';
 import {
     pendingFinancialOperationService,
+    hasActiveSubmissionLease,
     isUncertainSubmissionError,
     type FinancialOperationType
 } from './pendingFinancialOperationService';
@@ -189,10 +190,69 @@ function setCachedDatabaseEpoch(baseUrl: string, databaseEpoch: string): void {
     }
 }
 
+export function getPreviouslyVerifiedIdentity(
+    baseUrl: string = resolveActiveApiBaseUrl()
+): { installationId: string; databaseEpoch: string } | null {
+    const cachedInst = getCachedInstallationId(baseUrl);
+    const cachedEpoch = getCachedDatabaseEpoch(baseUrl);
+    const inst = typeof cachedInst === 'string' ? cachedInst.trim() : '';
+    const epoch = typeof cachedEpoch === 'string' ? cachedEpoch.trim() : '';
+    if (!inst || inst === 'local' || !epoch || epoch === 'unknown') {
+        return null;
+    }
+    return { installationId: inst, databaseEpoch: epoch };
+}
+
+export async function verifyLiveServerIdentity(
+    baseUrl: string = resolveActiveApiBaseUrl(),
+    timeoutMs = 4000
+): Promise<{ installationId: string; databaseEpoch?: string } | null> {
+    try {
+        const info = await apiFetch<{ installationId?: string; databaseEpoch?: string }>(baseUrl, '/server-info', {
+            method: 'GET',
+            timeoutMs,
+            skipAuthRefresh: true
+        });
+        const liveInst = typeof info?.installationId === 'string' ? info.installationId.trim() : '';
+        const liveEpoch = typeof info?.databaseEpoch === 'string' ? info.databaseEpoch.trim() : '';
+        if (!liveInst || liveInst === 'local') {
+            return null;
+        }
+        setCachedInstallationId(baseUrl, liveInst);
+        if (liveEpoch && liveEpoch !== 'unknown') {
+            setCachedDatabaseEpoch(baseUrl, liveEpoch);
+            if (lastReconciledEpochByInstallation.get(liveInst) !== liveEpoch) {
+                lastReconciledEpochByInstallation.set(liveInst, liveEpoch);
+                await pendingFinancialOperationService.reconcileDatabaseEpoch(liveInst, liveEpoch);
+            }
+            return {
+                installationId: liveInst,
+                databaseEpoch: liveEpoch
+            };
+        }
+        return { installationId: liveInst };
+    } catch {
+        return null;
+    }
+}
+
 export async function ensureServerIdentityInfo(
     baseUrl: string = resolveActiveApiBaseUrl(),
-    options: { requireLiveIdentity?: boolean } = {}
+    options: { requireLiveIdentity?: boolean; preferCached?: boolean } = {}
 ): Promise<{ installationId: string; databaseEpoch?: string } | null> {
+    const previouslyVerified = getPreviouslyVerifiedIdentity(baseUrl);
+    if (options.preferCached && !options.requireLiveIdentity && previouslyVerified) {
+        return previouslyVerified;
+    }
+    if (
+        !options.requireLiveIdentity
+        && typeof navigator !== 'undefined'
+        && navigator.onLine === false
+        && previouslyVerified
+    ) {
+        return previouslyVerified;
+    }
+
     const cachedInst = options.requireLiveIdentity ? null : getCachedInstallationId(baseUrl);
     const cachedEpoch = options.requireLiveIdentity ? null : getCachedDatabaseEpoch(baseUrl);
     const hasCachedInst = Boolean(cachedInst && cachedInst.trim() && cachedInst !== 'local');
@@ -204,44 +264,20 @@ export async function ensureServerIdentityInfo(
                 : {})
         }
         : null;
-    try {
-        const info = await apiFetch<{ installationId?: string; databaseEpoch?: string }>(baseUrl, '/server-info', {
-            method: 'GET',
-            timeoutMs: 4000,
-            skipAuthRefresh: true
-        });
-        const liveInst = typeof info?.installationId === 'string' ? info.installationId.trim() : '';
-        const liveEpoch = typeof info?.databaseEpoch === 'string' ? info.databaseEpoch.trim() : '';
-        if (options.requireLiveIdentity && (!liveInst || !liveEpoch || liveEpoch === 'unknown')) {
+
+    const live = await verifyLiveServerIdentity(baseUrl);
+    if (live) {
+        if (options.requireLiveIdentity && (!live.databaseEpoch || live.databaseEpoch === 'unknown')) {
             return null;
         }
-        if (liveInst) {
-            setCachedInstallationId(baseUrl, liveInst);
-            if (liveEpoch && liveEpoch !== 'unknown') {
-                setCachedDatabaseEpoch(baseUrl, liveEpoch);
-                if (lastReconciledEpochByInstallation.get(liveInst) !== liveEpoch) {
-                    lastReconciledEpochByInstallation.set(liveInst, liveEpoch);
-                    await pendingFinancialOperationService.reconcileDatabaseEpoch(liveInst, liveEpoch);
-                }
-                return {
-                    installationId: liveInst,
-                    databaseEpoch: liveEpoch
-                };
-            }
-            return options.requireLiveIdentity ? null : { installationId: liveInst };
-        }
-        if (options.requireLiveIdentity) {
-            return null;
-        }
-    } catch {
-        return cachedIdentity;
+        return live;
     }
-    return cachedIdentity;
+    return options.requireLiveIdentity ? null : cachedIdentity;
 }
 
 export async function requireVerifiedServerIdentity(
     baseUrl: string = resolveActiveApiBaseUrl(),
-    options: { requireLiveIdentity?: boolean } = {}
+    options: { requireLiveIdentity?: boolean; preferCached?: boolean } = {}
 ): Promise<{ installationId: string; databaseEpoch: string }> {
     const identity = await ensureServerIdentityInfo(baseUrl, options);
     if (
@@ -258,7 +294,7 @@ export async function requireVerifiedServerIdentity(
 
 export async function ensureServerInstallationId(
     baseUrl: string = resolveActiveApiBaseUrl(),
-    options: { requireLiveIdentity?: boolean } = {}
+    options: { requireLiveIdentity?: boolean; preferCached?: boolean } = {}
 ): Promise<string | null> {
     const identity = await ensureServerIdentityInfo(baseUrl, options);
     return identity?.installationId ?? null;
@@ -676,24 +712,73 @@ export async function recoverPendingFinancialOperations(
         return { enqueued, committed, flaggedAttention };
     }
 
-    const existingOutbox = await outboxStore.getAll();
+    const existingOutbox = typeof indexedDB !== 'undefined' ? await outboxStore.getAll() : [];
     const outboxByOpId = new Set(existingOutbox.map(entry => entry.clientOrderUuid));
     const baseUrl = resolveActiveApiBaseUrl();
     const token = getAccessToken();
 
     for (const op of candidates) {
+        if (op.status === 'SUBMITTING' && hasActiveSubmissionLease(op)) {
+            continue;
+        }
+
+        const opStationId = typeof op.stationId === 'string' ? op.stationId.trim() : '';
+        const opSessionId = typeof op.sessionId === 'string' && op.sessionId.trim() ? op.sessionId.trim() : null;
+        const opScope: OutboxScope = {
+            installationId: op.installationId,
+            databaseEpoch: op.databaseEpoch,
+            branchId: op.branchId,
+            userId: op.userId,
+            stationId: opStationId,
+            sessionId: opSessionId
+        };
+
         if (op.operationType === 'POS_ORDER' || op.operationType === 'POS_ADD_ITEMS') {
             if (outboxByOpId.has(op.operationId)) {
                 continue;
             }
-            const opScope: OutboxScope = {
-                installationId: op.installationId,
-                databaseEpoch: op.databaseEpoch,
-                branchId: op.branchId,
-                userId: op.userId,
-                stationId: op.stationId || currentScope.stationId,
-                sessionId: op.sessionId ?? currentScope.sessionId ?? null
-            };
+            const hasRequiredPosScope = Boolean(
+                op.installationId?.trim()
+                && op.databaseEpoch?.trim()
+                && op.databaseEpoch !== 'unknown'
+                && Number.isInteger(Number(op.userId))
+                && Number(op.userId) > 0
+                && op.branchId !== null
+                && op.branchId !== undefined
+                && Number.isFinite(Number(op.branchId))
+                && opStationId.length > 0
+                && opSessionId !== null
+            );
+
+            if (!hasRequiredPosScope) {
+                const unverifiedEntry: OutboxEntry = {
+                    id: op.operationId,
+                    clientOrderUuid: op.operationId,
+                    data: op.operationType === 'POS_ADD_ITEMS'
+                        ? sanitizeAddItemsOutboxPayload({ ...op.payload, clientOperationUuid: op.operationId, sessionId: op.sessionId })
+                        : sanitizeOrderOutboxPayload({ ...op.payload, clientOrderUuid: op.operationId, clientSubmittedAt: op.createdAt }),
+                    status: 'needs-attention',
+                    createdAt: op.createdAt,
+                    attemptCount: op.attemptCount || 0,
+                    kind: op.operationType === 'POS_ADD_ITEMS' ? 'add-items' : 'order',
+                    orderId: op.operationType === 'POS_ADD_ITEMS' ? (op.resourceId || undefined) : undefined,
+                    intentId: op.intentId,
+                    scope: opScope,
+                    scopeKey: buildOutboxScopeKey(opScope),
+                    requiresApproval: op.requiresApproval,
+                    errorCode: 'OUTBOX_SCOPE_UNVERIFIED',
+                    error: 'بيانات الجلسة أو المحطة لهذه العملية غير مكتملة ولا يمكن إعادة إرسالها تلقائياً.'
+                };
+                if (typeof indexedDB !== 'undefined') {
+                    await outboxStore.saveEntryAndMarkNeedsAttention(unverifiedEntry, 'OUTBOX_SCOPE_UNVERIFIED');
+                } else {
+                    await pendingFinancialOperationService.markNeedsAttention(op.operationId, 'OUTBOX_SCOPE_UNVERIFIED');
+                }
+                outboxByOpId.add(op.operationId);
+                flaggedAttention += 1;
+                continue;
+            }
+
             const scopeMatches = hasMatchingOutboxScope(opScope, currentScope).matches;
             const initialStatus: OutboxEntry['status'] = (!scopeMatches || op.requiresApproval) ? 'needs-attention' : 'pending';
             const recoveredEntry: OutboxEntry = {
@@ -716,24 +801,24 @@ export async function recoverPendingFinancialOperations(
                     : (op.requiresApproval ? 'MANAGER_APPROVAL_REQUIRED' : (op.errorCode || 'OPERATION_UNCERTAIN')),
                 error: 'تمت استعادة العملية المالية غير المكتملة من السجل المحلي للمتابعة.'
             };
-            await outboxStore.saveEntryWithUncertainOperation(
-                recoveredEntry,
-                recoveredEntry.errorCode || 'OPERATION_UNCERTAIN',
-                op.requiresApproval
-            );
+            if (typeof indexedDB !== 'undefined') {
+                await outboxStore.saveEntryWithUncertainOperation(
+                    recoveredEntry,
+                    recoveredEntry.errorCode || 'OPERATION_UNCERTAIN',
+                    op.requiresApproval
+                );
+            }
             outboxByOpId.add(op.operationId);
             enqueued += 1;
             continue;
         }
 
-        const opScope: OutboxScope = {
-            installationId: op.installationId,
-            databaseEpoch: op.databaseEpoch,
-            branchId: op.branchId,
-            userId: op.userId,
-            stationId: op.stationId || currentScope.stationId,
-            sessionId: op.sessionId ?? currentScope.sessionId ?? null
-        };
+        if ((op.operationType === 'POS_CASH_IN' || op.operationType === 'POS_CASH_OUT') && (!opStationId || !opSessionId)) {
+            await pendingFinancialOperationService.markNeedsAttention(op.operationId, 'OUTBOX_SCOPE_UNVERIFIED');
+            flaggedAttention += 1;
+            continue;
+        }
+
         const lookupPerm = canLookupEntryInCurrentEnvironment(opScope, currentScope);
         if (!lookupPerm.allowed || !token) continue;
         try {
@@ -768,6 +853,10 @@ async function performPendingOrderSync(
     const interrupted = await outboxStore.getAll('syncing');
     for (const entry of interrupted) {
         if (!(await isLeaseStillValid())) return;
+        const linkedOp = await pendingFinancialOperationService.getById(entry.clientOrderUuid).catch(() => null);
+        if (linkedOp && hasActiveSubmissionLease(linkedOp)) {
+            continue;
+        }
         await outboxStore.update(entry.id, { status: 'pending' });
     }
 
@@ -849,6 +938,10 @@ async function performPendingOrderSync(
         if (entry.nextRetryAt && new Date(entry.nextRetryAt).getTime() > Date.now()) {
             continue;
         }
+        const linkedOpBeforeSync = await pendingFinancialOperationService.getById(entry.clientOrderUuid).catch(() => null);
+        if (linkedOpBeforeSync && hasActiveSubmissionLease(linkedOpBeforeSync)) {
+            continue;
+        }
 
         const preLookupVerify = await verifyCycleStillValid(cycleIdentity, isLeaseStillValid);
         if (!preLookupVerify.ok) {
@@ -923,12 +1016,34 @@ async function performPendingOrderSync(
             continue;
         }
 
+        let syncLease: { ownerId: string; attemptId: string } | undefined;
+        if (linkedOpBeforeSync && (linkedOpBeforeSync.status === 'DRAFT' || linkedOpBeforeSync.status === 'UNCERTAIN')) {
+            const ownerId = generateOperationUuid();
+            const attemptId = generateOperationUuid();
+            try {
+                await pendingFinancialOperationService.markSubmitting(entry.clientOrderUuid, { ownerId, attemptId });
+                syncLease = { ownerId, attemptId };
+            } catch (leaseErr) {
+                if (leaseErr instanceof Error && leaseErr.message === 'OPERATION_ALREADY_SUBMITTING') {
+                    continue;
+                }
+            }
+        }
+
         await outboxStore.update(entry.id, { status: 'syncing' });
 
         // Re-verify identity, auth session, and lease right before POST.
         const prePostVerify = await verifyCycleStillValid(cycleIdentity, isLeaseStillValid);
         if (!prePostVerify.ok) {
             await outboxStore.update(entry.id, { status: 'pending' });
+            if (syncLease) {
+                await pendingFinancialOperationService.markUncertain(
+                    entry.clientOrderUuid,
+                    'OPERATION_UNCERTAIN',
+                    undefined,
+                    syncLease
+                ).catch(() => undefined);
+            }
             break;
         }
         token = prePostVerify.token;
@@ -939,6 +1054,24 @@ async function performPendingOrderSync(
         const cleanPayload = entry.kind === 'add-items'
             ? sanitizeAddItemsOutboxPayload(entry.data)
             : sanitizeOrderOutboxPayload(entry.data);
+
+        const releaseOpLeaseAfterError = async (classified: ReturnType<typeof classifyOutboxSyncError>) => {
+            if (!syncLease) return;
+            if (classified.action === 'needs-attention') {
+                await pendingFinancialOperationService.markNeedsAttention(
+                    entry.clientOrderUuid,
+                    classified.code || 'OUTBOX_SYNC_FAILED',
+                    syncLease
+                ).catch(() => undefined);
+            } else {
+                await pendingFinancialOperationService.markUncertain(
+                    entry.clientOrderUuid,
+                    classified.code || 'OPERATION_UNCERTAIN',
+                    undefined,
+                    syncLease
+                ).catch(() => undefined);
+            }
+        };
 
         const attemptSync = async (activeToken: string) => apiFetch<Record<string, unknown>>(baseUrl, path, {
             method: 'POST',
@@ -972,6 +1105,7 @@ async function performPendingOrderSync(
                         } catch (retryErr) {
                             const retryClassified = classifyOutboxSyncError(retryErr);
                             if (retryClassified.action === 'auth-refresh') {
+                                await releaseOpLeaseAfterError(retryClassified);
                                 await outboxStore.update(entry.id, {
                                     status: 'pending',
                                     errorCode: 'UNAUTHORIZED',
@@ -980,11 +1114,13 @@ async function performPendingOrderSync(
                                 });
                                 break;
                             }
+                            await releaseOpLeaseAfterError(retryClassified);
                             await handleFailureClassification(entry, retryClassified);
                             continue;
                         }
                     }
                 }
+                await releaseOpLeaseAfterError(classified);
                 await outboxStore.update(entry.id, {
                     status: 'pending',
                     errorCode: 'UNAUTHORIZED',
@@ -994,6 +1130,7 @@ async function performPendingOrderSync(
                 break;
             }
 
+            await releaseOpLeaseAfterError(classified);
             await handleFailureClassification(entry, classified);
         }
     }

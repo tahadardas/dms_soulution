@@ -11,6 +11,7 @@ export type RestoreStage =
     | 'SWAPPING'
     | 'RESTORED'
     | 'ROLLBACK_REQUIRED'
+    | 'ROLLED_BACK_AWAITING_STARTUP'
     | 'COMPLETED';
 
 export interface RestoreManifest {
@@ -31,6 +32,7 @@ const VALID_STAGES = new Set<RestoreStage>([
     'SWAPPING',
     'RESTORED',
     'ROLLBACK_REQUIRED',
+    'ROLLED_BACK_AWAITING_STARTUP',
     'COMPLETED'
 ]);
 
@@ -44,7 +46,7 @@ const REQUIRED_DMS_TABLES = [
     'products'
 ] as const;
 
-const MAX_SUPPORTED_MIGRATION_VERSION = 78;
+const MAX_SUPPORTED_MIGRATION_VERSION = 79;
 
 export function getRestoreManifestPath(dbPath: string): string {
     return `${dbPath}.restore-manifest.json`;
@@ -268,7 +270,7 @@ export function finalizeSuccessfulRestore(dbPath: string): { finalized: boolean;
         return { finalized: false, cleanedUp: false };
     }
     const manifest = readRestoreManifest(dbPath);
-    if (!manifest || manifest.stage !== 'RESTORED') {
+    if (!manifest || (manifest.stage !== 'RESTORED' && manifest.stage !== 'ROLLED_BACK_AWAITING_STARTUP')) {
         return { finalized: false, cleanedUp: false };
     }
     verifyValidDmsDatabase(dbPath);
@@ -311,6 +313,13 @@ export function recoverInterruptedRestore(dbPath: string): { recovered: boolean;
             // Restored DB turned out bad — fall through to rollback recovery below
         }
 
+        if (manifest.stage === 'ROLLED_BACK_AWAITING_STARTUP') {
+            if (tryVerifySqliteFile(dbPath)) {
+                return { recovered: true, action: 'AWAITING_ROLLBACK_FINALIZATION' };
+            }
+            // Rolled back DB turned out bad — fall through to try rescue candidates
+        }
+
         if (manifest.stage === 'SWAPPING') {
             // Case 1: Swap completed onto dbPath before manifest updated to RESTORED.
             if (
@@ -350,17 +359,27 @@ export function recoverInterruptedRestore(dbPath: string): { recovered: boolean;
         }
 
         // Rollback recovery path (SWAPPING failure, ROLLBACK_REQUIRED, or damaged RESTORED dbPath)
-        if (tryVerifySqliteFile(manifest.displacedOriginalPath)) {
-            replaceTargetWithVerifiedFile(manifest.displacedOriginalPath!, dbPath);
-            if (manifest.previousEpoch) setDatabaseEpoch(dbPath, manifest.previousEpoch);
-            cleanupCompletedRestoreArtifacts(manifest);
-            return { recovered: true, action: 'ROLLED_BACK_FROM_DISPLACED_ORIGINAL' };
-        }
-        if (tryVerifySqliteFile(manifest.safetyBackupPath)) {
-            replaceTargetWithVerifiedFile(manifest.safetyBackupPath, dbPath);
-            if (manifest.previousEpoch) setDatabaseEpoch(dbPath, manifest.previousEpoch);
-            cleanupCompletedRestoreArtifacts(manifest);
-            return { recovered: true, action: 'ROLLED_BACK_FROM_SAFETY_BACKUP' };
+        const rescueCandidates: Array<{ path?: string; action: string }> = [
+            { path: manifest.displacedOriginalPath, action: 'ROLLED_BACK_FROM_DISPLACED_ORIGINAL' },
+            { path: manifest.safetyBackupPath, action: 'ROLLED_BACK_FROM_SAFETY_BACKUP' }
+        ];
+        for (const candidate of rescueCandidates) {
+            if (!candidate.path || !tryVerifySqliteFile(candidate.path)) {
+                continue;
+            }
+            replaceTargetWithVerifiedFile(candidate.path, dbPath);
+            // If we could not prove original file remained isolated and untouched (e.g. had to fall back or post-RESTORED crash),
+            // rotate a fresh epoch so no replay from the replacement DB can leak back.
+            const rollbackEpoch = (candidate.path === manifest.displacedOriginalPath && manifest.stage === 'SWAPPING' && manifest.previousEpoch)
+                ? manifest.previousEpoch
+                : crypto.randomUUID();
+            setDatabaseEpoch(dbPath, rollbackEpoch);
+            writeRestoreManifest({
+                ...manifest,
+                nextEpoch: rollbackEpoch,
+                stage: 'ROLLED_BACK_AWAITING_STARTUP'
+            });
+            return { recovered: true, action: candidate.action };
         }
 
         markRecoveryRequired();

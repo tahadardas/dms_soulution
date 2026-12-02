@@ -413,7 +413,7 @@ export class KDSService {
 
     private safeEmitRealtime(type: string, payload: Record<string, unknown>): void {
         try {
-            RealtimeService.emit(type, payload);
+            RealtimeService.emitAfterCommit(this.db, type, payload);
         } catch (err) {
             console.error(`[RealtimeService] Failed to emit ${type}:`, err);
         }
