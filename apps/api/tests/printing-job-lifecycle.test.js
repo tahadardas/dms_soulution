@@ -358,3 +358,19 @@ test('1.4.24 RC-06: recovers FAILED/partial order_print_intents once, skips alre
         db.close();
     }
 });
+
+test('PrintingService validates network printer targets and safely strips/decodes HTML without double-unescaping', async () => {
+    const { db, service } = createService();
+    try {
+        await assert.rejects(() => service.testConnection({ type: 'NETWORK', ip_address: '169.254.169.254', port: 9100 }), /غير مسموح/);
+        await assert.rejects(() => service.testConnection({ type: 'NETWORK', ip_address: 'http://192.168.1.5', port: 9100 }), /غير صالح/);
+        await assert.rejects(() => service.testConnection({ type: 'NETWORK', ip_address: '192.168.1.50', port: 70000 }), /رقم منفذ الطابعة غير صالح/);
+        await assert.rejects(() => service.testUnsavedPrinter({ type: 'NETWORK', ip_address: '0.0.0.0', port: 9100, testType: 'mechanic' }), /غير مسموح/);
+
+        const stripped = service.stripHtmlForNetwork('<div>Hello &amp;lt;b&amp;gt;World&amp;lt;/b&amp;gt;<scr<script>ipt>alert(1)</script></div>');
+        assert.equal(stripped.includes('<script>'), false);
+        assert.equal(stripped.includes('&lt;b&gt;World&lt;/b&gt;'), true);
+    } finally {
+        db.close();
+    }
+});

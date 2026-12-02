@@ -263,6 +263,38 @@ describe('POS Print Engine - Unit & Integration Test Suite', () => {
             // Clean up
             if (fs.existsSync(testStorePath)) fs.unlinkSync(testStorePath);
         });
+
+        it('should reject prototype-polluting job keys in FilePrintJobStore', async () => {
+            const store = new FilePrintJobStore(testStorePath);
+            await expect(store.saveJob({
+                id: '__proto__',
+                idempotencyKey: 'safe-key',
+                documentId: 'INV-POLLUTE',
+                printerId: 'printer-1',
+                jobType: 'RECEIPT',
+                jobState: 'queued',
+                payload: {},
+                attempts: 0,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+            })).rejects.toThrow(/Invalid job id/);
+
+            await expect(store.saveJob({
+                id: 'job-safe',
+                idempotencyKey: 'constructor',
+                documentId: 'INV-POLLUTE-2',
+                printerId: 'printer-1',
+                jobType: 'RECEIPT',
+                jobState: 'queued',
+                payload: {},
+                attempts: 0,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+            })).rejects.toThrow(/Invalid idempotency key/);
+
+            expect(await store.getJobById('__proto__')).toBeNull();
+            expect(await store.getJobByIdempotencyKey('toString')).toBeNull();
+        });
     });
 
     describe('6. Windows Helper & Diagnostic Scripts', () => {

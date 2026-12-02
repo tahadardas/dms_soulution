@@ -378,6 +378,10 @@ const transportRequest = (
 ): Promise<{ statusCode: number; text: string }> => {
     return new Promise((resolve, reject) => {
         const parsed = new URL(rawUrl);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            reject(new Error(`Unsupported transport protocol: ${parsed.protocol}`));
+            return;
+        }
         const isHttps = parsed.protocol === 'https:';
         const client = isHttps ? https : http;
         const ca = isHttps ? resolveTrustedCaPem() : undefined;

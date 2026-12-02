@@ -2028,11 +2028,26 @@ export class PrintingService {
         return { success: true, job, processResult };
     }
 
+    private validateNetworkTarget(rawHost?: string, rawPort?: number, emptyMessage = 'يرجى إدخال عنوان IP الخاص بالطابعة'): { host: string; port: number } {
+        const host = String(rawHost || '').trim();
+        if (!host) throw new Error(emptyMessage);
+        if (/[\s\r\n/\\?#]/.test(host) || host.includes('://')) {
+            throw new Error('عنوان الطابعة الشبكية غير صالح');
+        }
+        const normalizedHost = host.toLowerCase();
+        if (normalizedHost === '0.0.0.0' || normalizedHost === '::' || normalizedHost === '169.254.169.254') {
+            throw new Error('عنوان الطابعة الشبكية غير مسموح به');
+        }
+        const port = rawPort === undefined || rawPort === null ? 9100 : Number(rawPort);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+            throw new Error('رقم منفذ الطابعة غير صالح (1-65535)');
+        }
+        return { host, port };
+    }
+
     async testConnection(input: { type: string; ip_address?: string; port?: number; windows_printer_name?: string }) {
         if (input.type === 'NETWORK') {
-            const host = String(input.ip_address || '').trim();
-            const port = Number(input.port) || 9100;
-            if (!host) throw new Error('يرجى إدخال عنوان IP الخاص بالطابعة');
+            const { host, port } = this.validateNetworkTarget(input.ip_address, input.port, 'يرجى إدخال عنوان IP الخاص بالطابعة');
 
             const start = Date.now();
             return new Promise((resolve, reject) => {
@@ -2084,9 +2099,7 @@ export class PrintingService {
         cut?: boolean;
     }) {
         if (input.type === 'NETWORK') {
-            const host = String(input.ip_address || '').trim();
-            const port = Number(input.port) || 9100;
-            if (!host) throw new Error('يرجى إدخال عنوان IP الخاص بطابعة الشبكة');
+            const { host, port } = this.validateNetworkTarget(input.ip_address, input.port, 'يرجى إدخال عنوان IP الخاص بطابعة الشبكة');
 
             let contentBuffer: Buffer;
             if (input.testType === 'mechanic') {
@@ -2578,8 +2591,18 @@ export class PrintingService {
         text = text.replace(/<\/table>/gi, '\n');
         text = text.replace(/<div[^>]*>/gi, '\n');
         text = text.replace(/<\/div>/gi, '');
-        text = text.replace(/<[^>]+>/g, '');
-        text = text.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"');
+        let prev: string;
+        do {
+            prev = text;
+            text = text.replace(/<[^>]*>/g, '');
+        } while (text !== prev);
+        const entityMap: Record<string, string> = {
+            '&amp;': '&',
+            '&lt;': '<',
+            '&gt;': '>',
+            '&quot;': '"'
+        };
+        text = text.replace(/&(amp|lt|gt|quot);/g, (entity) => entityMap[entity] ?? entity);
         // Collapse multiple newlines and trim
         text = text.replace(/\n\s*\n/g, '\n').replace(/[ \t]+/g, ' ').trim();
         return text;

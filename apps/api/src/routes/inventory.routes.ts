@@ -362,7 +362,7 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
 
     const ALLOWED_IMAGE_TYPES = ['image/png', 'image/jpg', 'image/jpeg', 'image/webp'];
     const ALLOWED_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp'];
-    const PRODUCT_IMAGES_DIR = path.join(resolveUploadsDirectory(), 'products');
+    const PRODUCT_IMAGES_DIR = path.resolve(resolveUploadsDirectory(), 'products');
 
     const ensureUploadDir = () => {
         if (!fs.existsSync(PRODUCT_IMAGES_DIR)) {
@@ -372,13 +372,22 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
 
     const removeOldImage = (imageUrl: string | null | undefined) => {
         if (!imageUrl) return;
-        const oldPath = path.resolve(PRODUCT_IMAGES_DIR, path.basename(imageUrl));
+        const baseName = path.basename(String(imageUrl).trim());
+        if (!baseName || baseName === '.' || baseName === '..') return;
+        const oldPath = path.resolve(PRODUCT_IMAGES_DIR, baseName);
+        if (!oldPath.startsWith(PRODUCT_IMAGES_DIR + path.sep)) {
+            throw new Error('Invalid product image path');
+        }
         if (fs.existsSync(oldPath)) {
             fs.unlinkSync(oldPath);
         }
     };
 
     const handleImageUpload = async (request: any, reply: any, productId: number, replaceExisting: boolean) => {
+        if (!Number.isInteger(productId) || productId <= 0) {
+            reply.status(400).send({ error: 'Invalid product id' });
+            return;
+        }
         const product = inventoryService.getProductById(productId);
         if (!product) {
             reply.status(404).send({ error: 'Product not found' });
@@ -447,6 +456,10 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
         const productId = Number(id);
+        if (!Number.isInteger(productId) || productId <= 0) {
+            reply.status(400).send({ error: 'Invalid product id' });
+            return;
+        }
         const product = inventoryService.getProductById(productId) as Record<string, unknown> | undefined;
         if (!product) {
             reply.status(404).send({ error: 'Product not found' });
