@@ -1,5 +1,5 @@
 const DB_NAME = 'dms-outbox';
-const DB_VERSION = 6;
+const DB_VERSION = 7;
 const STORE_NAME = 'pending-orders';
 const LOCK_STORE_NAME = 'sync-locks';
 export const PENDING_OPS_STORE_NAME = 'pending-financial-operations';
@@ -82,6 +82,7 @@ export interface OutboxEntry {
     scopeKey?: string;
     kind?: 'order' | 'add-items';
     orderId?: string;
+    intentId?: string;
     requiresApproval?: boolean;
 }
 
@@ -135,6 +136,11 @@ export function openOutboxDB(): Promise<IDBDatabase> {
                     ['installationId', 'databaseEpoch', 'userId', 'branchId', 'operationType', 'contextKey'],
                     { unique: false }
                 );
+                opsStore.createIndex(
+                    'intentContext',
+                    ['installationId', 'databaseEpoch', 'userId', 'branchId', 'operationType', 'intentId'],
+                    { unique: false }
+                );
             } else {
                 const opsStore = tx.objectStore(PENDING_OPS_STORE_NAME);
                 if (!opsStore.indexNames.contains('operationContext')) {
@@ -144,7 +150,14 @@ export function openOutboxDB(): Promise<IDBDatabase> {
                         { unique: false }
                     );
                 }
-                if (oldVersion < 6) {
+                if (!opsStore.indexNames.contains('intentContext')) {
+                    opsStore.createIndex(
+                        'intentContext',
+                        ['installationId', 'databaseEpoch', 'userId', 'branchId', 'operationType', 'intentId'],
+                        { unique: false }
+                    );
+                }
+                if (oldVersion < 7) {
                     const opsCursor = opsStore.openCursor();
                     opsCursor.onsuccess = () => {
                         const cursor = opsCursor.result;
@@ -160,15 +173,19 @@ export function openOutboxDB(): Promise<IDBDatabase> {
                         let nextStatus = op.status;
                         let nextErrorCode = op.errorCode;
                         const isResolved = nextStatus === 'COMMITTED' || nextStatus === 'REJECTED';
-                        if (!isResolved && !hasValidEpoch) {
-                            nextStatus = 'NEEDS_ATTENTION';
-                            nextErrorCode = nextErrorCode || 'DATABASE_EPOCH_UNVERIFIED';
-                        } else if (oldVersion === 5 && nextStatus === 'DRAFT') {
-                            nextStatus = 'NEEDS_ATTENTION';
-                            nextErrorCode = nextErrorCode || 'IDEMPOTENCY_OWNERSHIP_REVIEW_REQUIRED';
+                        if (oldVersion < 6) {
+                            if (!isResolved && !hasValidEpoch) {
+                                nextStatus = 'NEEDS_ATTENTION';
+                                nextErrorCode = nextErrorCode || 'DATABASE_EPOCH_UNVERIFIED';
+                            } else if (oldVersion === 5 && nextStatus === 'DRAFT') {
+                                nextStatus = 'NEEDS_ATTENTION';
+                                nextErrorCode = nextErrorCode || 'IDEMPOTENCY_OWNERSHIP_REVIEW_REQUIRED';
+                            }
                         }
                         cursor.update({
                             ...op,
+                            intentId: op.intentId || op.operationId,
+                            hasUncertainAttempt: Boolean(op.hasUncertainAttempt || op.status === 'UNCERTAIN' || op.status === 'SUBMITTING'),
                             payload: cleanedPayload,
                             contextKey,
                             status: nextStatus,
@@ -184,12 +201,16 @@ export function openOutboxDB(): Promise<IDBDatabase> {
                 store.createIndex('clientOrderUuid', 'clientOrderUuid', { unique: true });
                 store.createIndex('status', 'status', { unique: false });
                 store.createIndex('scopeKey', 'scopeKey', { unique: false });
+                store.createIndex('intentId', 'intentId', { unique: false });
                 return;
             }
 
             const store = tx.objectStore(STORE_NAME);
             if (!store.indexNames.contains('scopeKey')) {
                 store.createIndex('scopeKey', 'scopeKey', { unique: false });
+            }
+            if (!store.indexNames.contains('intentId')) {
+                store.createIndex('intentId', 'intentId', { unique: false });
             }
             if (oldVersion < 6) {
                 const cursorRequest = store.openCursor();
@@ -341,6 +362,42 @@ export const outboxStore = {
         });
     },
 
+    async saveEntryWithUncertainOperation(
+        entry: OutboxEntry,
+        errorCode = 'OPERATION_UNCERTAIN',
+        requiresApproval?: boolean
+    ): Promise<void> {
+        const db = await openOutboxDB();
+        const stores = db.objectStoreNames.contains(PENDING_OPS_STORE_NAME)
+            ? [STORE_NAME, PENDING_OPS_STORE_NAME]
+            : [STORE_NAME];
+        const now = new Date().toISOString();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(stores, 'readwrite');
+            tx.objectStore(STORE_NAME).put(entry);
+            if (stores.includes(PENDING_OPS_STORE_NAME)) {
+                const ops = tx.objectStore(PENDING_OPS_STORE_NAME);
+                const getOpReq = ops.get(entry.clientOrderUuid);
+                getOpReq.onsuccess = () => {
+                    const op = getOpReq.result as Record<string, any> | undefined;
+                    if (op && op.status !== 'COMMITTED' && op.status !== 'REJECTED') {
+                        ops.put({
+                            ...op,
+                            status: 'UNCERTAIN',
+                            hasUncertainAttempt: true,
+                            errorCode,
+                            requiresApproval: requiresApproval !== undefined ? requiresApproval : op.requiresApproval,
+                            updatedAt: now
+                        });
+                    }
+                };
+            }
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error || new Error('IndexedDB save failed'));
+            tx.onabort = () => reject(tx.error || new Error('IndexedDB save aborted'));
+        });
+    },
+
     async remove(id: string): Promise<void> {
         const db = await openOutboxDB();
         return new Promise((resolve, reject) => {
@@ -364,12 +421,26 @@ export const outboxStore = {
     },
 
     async countAllPendingAndAttention(): Promise<{ pending: number; syncing: number; needsAttention: number }> {
-        const entries = await this.getAll();
-        return {
-            pending: entries.filter(e => e.status === 'pending').length,
-            syncing: entries.filter(e => e.status === 'syncing').length,
-            needsAttention: entries.filter(e => e.status === 'needs-attention' || e.status === 'failed').length
-        };
+        const db = await openOutboxDB();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(STORE_NAME, 'readonly');
+            const idx = tx.objectStore(STORE_NAME).index('status');
+            let pending = 0;
+            let syncing = 0;
+            let needsAttention = 0;
+            let failed = 0;
+            const r1 = idx.count('pending');
+            r1.onsuccess = () => { pending = r1.result; };
+            const r2 = idx.count('syncing');
+            r2.onsuccess = () => { syncing = r2.result; };
+            const r3 = idx.count('needs-attention');
+            r3.onsuccess = () => { needsAttention = r3.result; };
+            const r4 = idx.count('failed');
+            r4.onsuccess = () => { failed = r4.result; };
+            tx.oncomplete = () => resolve({ pending, syncing, needsAttention: needsAttention + failed });
+            tx.onerror = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error);
+        });
     },
 
     async acquireSyncLease(holderId: string, ttlMs: number, ownerToken?: string): Promise<boolean> {

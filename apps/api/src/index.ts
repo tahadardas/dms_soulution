@@ -65,7 +65,9 @@ import {
     markRecoveryRequired,
     markRestoreAwaitingFinalization,
     registerRestartHandler,
-    setPrintingTickBusy
+    setHostHeartbeatBusy,
+    setPrintingTickBusy,
+    setZReportTickBusy
 } from './runtime/runtimeLifecycle';
 
 const serverLock = acquireServerLock(resolveDbPath());
@@ -109,8 +111,31 @@ const registerRoutes = async (instance: FastifyInstance) => {
     instance.register(printingRoutes, { prefix: '/printing' });
 };
 
+const resolveTlsServerOptions = () => {
+    if (process.env.DMS_TLS_ENABLED !== 'true') {
+        return undefined;
+    }
+    const keyPath = String(process.env.DMS_TLS_KEY_PATH || '').trim();
+    const certPath = String(process.env.DMS_TLS_CERT_PATH || '').trim();
+    const caPath = String(process.env.DMS_TLS_CA_PATH || '').trim();
+    if (!keyPath || !certPath || !fs.existsSync(keyPath) || !fs.existsSync(certPath)) {
+        throw new Error('DMS_TLS_ENABLED=true requires valid DMS_TLS_KEY_PATH and DMS_TLS_CERT_PATH files.');
+    }
+    return {
+        key: fs.readFileSync(keyPath),
+        cert: fs.readFileSync(certPath),
+        ...(caPath && fs.existsSync(caPath) ? { ca: fs.readFileSync(caPath) } : {})
+    };
+};
+
 const createServerInstance = () => {
-    const fastify = Fastify({ logger: true });
+    const httpsOptions = resolveTlsServerOptions();
+    const fastify: FastifyInstance = httpsOptions
+        ? (Fastify({ logger: true, https: httpsOptions }) as unknown as FastifyInstance)
+        : Fastify({ logger: true });
+    if (isHostRuntime && !httpsOptions) {
+        fastify.log.warn('HOST runtime listening on plain LAN HTTP; enable DMS_TLS_ENABLED=true with key/cert paths for TLS.');
+    }
     registerErrorHandling(fastify);
 
     const db = getDB();
@@ -229,7 +254,7 @@ const createServerInstance = () => {
             });
         }
 
-        if (isProtectedFinancialMutationRoute(request.method, routePath) && !(request as any).__dmsEpochVerified) {
+        if (isProtectedFinancialMutationRoute(request.method, routePath, request.routeOptions?.config as any) && !(request as any).__dmsEpochVerified) {
             try {
                 assertFinancialRequestIdentity(request.headers, db);
                 (request as any).__dmsEpochVerified = true;
@@ -305,23 +330,28 @@ const createServerInstance = () => {
             return;
         }
         zReportTickRunning = true;
+        setZReportTickBusy(true);
         try {
             posService.processPendingZReportRequests();
         } catch (err) {
             fastify.log.error({ err }, 'Background Z-report recovery error');
         } finally {
             zReportTickRunning = false;
+            setZReportTickBusy(false);
         }
     }, 15_000);
     zReportTimer.unref();
 
     const hostHeartbeatTimer = isHostRuntime
         ? setInterval(() => {
-            if (!db.open || isRestartRequired()) return;
+            if (!db.open || isRestartRequired() || isRestoreInProgress()) return;
+            setHostHeartbeatBusy(true);
             try {
                 lanIdentityService.heartbeatHost(process.pid);
             } catch (error) {
                 fastify.log.error({ error }, 'Host heartbeat failed');
+            } finally {
+                setHostHeartbeatBusy(false);
             }
         }, 15_000)
         : null;
@@ -360,10 +390,36 @@ export const start = async (rollbackAttempted = false): Promise<void> => {
         } catch (err) {
             server.fastify.log.error({ err }, 'Pending Z-report recovery error');
         }
+        if (pendingManifest?.stage === 'RESTORED') {
+            const restoredDb = getDB();
+            if (!restoredDb.open) {
+                throw new Error('Restored database failed readiness check.');
+            }
+            const healthCheck = restoredDb.prepare('SELECT 1 AS ok').get() as { ok?: number } | undefined;
+            if (!healthCheck?.ok) {
+                throw new Error('Restored database query verification failed.');
+            }
+            if (restoredDb.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'auth_sessions'").get()) {
+                restoredDb.prepare(`
+                    UPDATE auth_sessions
+                    SET revoked_at = COALESCE(revoked_at, datetime('now')),
+                        revoked_reason = COALESCE(revoked_reason, 'DATABASE_RESTORE')
+                    WHERE revoked_at IS NULL
+                `).run();
+            }
+            if (restoredDb.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'workstation_pairing_codes'").get()) {
+                restoredDb.prepare(`
+                    UPDATE workstation_pairing_codes
+                    SET used_at = COALESCE(used_at, datetime('now'))
+                    WHERE used_at IS NULL
+                `).run();
+            }
+        }
         finalizeSuccessfulRestore(dbPath);
         clearRestoreAwaitingFinalization();
         if (isHostRuntime) server.lanIdentityService.setHostLifecycle('READY', process.pid);
-        server.fastify.log.info(`API listening on http://${host}:${port}`);
+        const listenProto = process.env.DMS_TLS_ENABLED === 'true' ? 'https' : 'http';
+        server.fastify.log.info(`API listening on ${listenProto}://${host}:${port}`);
     } catch (err) {
         await stopActiveServer().catch(() => undefined);
         resetDB();
@@ -454,4 +510,8 @@ process.once('SIGINT', () => { void shutdown('SIGINT'); });
 process.once('SIGTERM', () => { void shutdown('SIGTERM'); });
 process.once('exit', releaseRuntime);
 
-void start();
+export { resolveTlsServerOptions, createServerInstance };
+
+if (require.main === module) {
+    void start();
+}

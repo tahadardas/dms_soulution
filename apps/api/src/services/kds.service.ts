@@ -266,7 +266,7 @@ export class KDSService {
             }
 
             ticketIds.push(ticketId);
-            RealtimeService.emit('kitchen.ticket.created', { ticketId, orderId, ticketNumber, stationId });
+            this.safeEmitRealtime('kitchen.ticket.created', { ticketId, orderId, ticketNumber, stationId });
         }
 
         return { ticketIds, created: ticketIds.length };
@@ -308,7 +308,7 @@ export class KDSService {
         }
 
         const updated = this.getTicket(id, branchId);
-        RealtimeService.emit('kitchen.ticket.updated', { ticketId: id, status });
+        this.safeEmitRealtime('kitchen.ticket.updated', { ticketId: id, status });
         return updated;
     }
 
@@ -320,7 +320,7 @@ export class KDSService {
         this.db.prepare('UPDATE kitchen_ticket_lines SET status = ? WHERE id = ?').run(status, id);
         this.recalculateTicketStatus(line.ticket_id);
         const ticket = this.getTicket(line.ticket_id, branchId);
-        RealtimeService.emit('kitchen.ticket.updated', { ticketId: line.ticket_id, lineId: id, status });
+        this.safeEmitRealtime('kitchen.ticket.updated', { ticketId: line.ticket_id, lineId: id, status });
         return ticket;
     }
 
@@ -362,7 +362,7 @@ export class KDSService {
         ).run(targetOrderId, sourceOrderId);
 
         for (const ticket of tickets) {
-            RealtimeService.emit('kitchen.ticket.updated', {
+            this.safeEmitRealtime('kitchen.ticket.updated', {
                 ticketId: ticket.id,
                 orderId: targetOrderId,
                 operation: 'order-merge'
@@ -408,6 +408,14 @@ export class KDSService {
             this.updateTicketStatus(ticketId, 'READY');
         } else if (summary.preparing_count > 0 || summary.ready_count > 0) {
             this.updateTicketStatus(ticketId, 'PREPARING');
+        }
+    }
+
+    private safeEmitRealtime(type: string, payload: Record<string, unknown>): void {
+        try {
+            RealtimeService.emit(type, payload);
+        } catch (err) {
+            console.error(`[RealtimeService] Failed to emit ${type}:`, err);
         }
     }
 }

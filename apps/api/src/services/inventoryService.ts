@@ -1356,6 +1356,7 @@ export class InventoryService {
                 return {
                     totalCost: 0,
                     unitCost: 0,
+                    recognitionKind: 'NON_STOCK' as const,
                     components: [] as { productId: number; quantity: number; issuedCost: number }[],
                     movements: [] as Array<{
                         movementId: string;
@@ -1385,6 +1386,7 @@ export class InventoryService {
                 return {
                     totalCost: out.issuedCost,
                     unitCost,
+                    recognitionKind: 'DIRECT' as const,
                     components: [{ productId, quantity, issuedCost: out.issuedCost }],
                     movements: [{
                         movementId: out.movementId,
@@ -1436,6 +1438,7 @@ export class InventoryService {
             return {
                 totalCost,
                 unitCost: quantity > 0 ? totalCost / quantity : 0,
+                recognitionKind: 'RECIPE' as const,
                 components: consumed,
                 movements
             };
@@ -1729,6 +1732,11 @@ export class InventoryService {
         });
     }
 
+    private getAllocationColumns(): Set<string> {
+        const rows = this.db.prepare('PRAGMA table_info(order_line_inventory_allocations)').all() as Array<{ name: string }>;
+        return new Set(rows.map(r => r.name));
+    }
+
     recordOrderLineInventoryAllocations(
         orderLineId: number,
         movements: Array<{
@@ -1739,20 +1747,33 @@ export class InventoryService {
         }>
     ): void {
         if (!Number.isInteger(orderLineId) || orderLineId <= 0) return;
-        const directMovements = movements.filter(m => m.type === 'SALE' || m.type === 'OUT');
-        if (directMovements.length === 0) return;
-        const tableExists = this.db.prepare(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'order_line_inventory_allocations'"
-        ).get();
-        if (!tableExists) return;
-        const insertStmt = this.db.prepare(`
-            INSERT OR IGNORE INTO order_line_inventory_allocations (
-                order_line_id, inventory_movement_id, allocated_quantity, returned_quantity, unit_cost
-            )
-            VALUES (?, ?, ?, 0, ?)
-        `);
-        for (const mov of directMovements) {
-            if (mov.quantity > 0) {
+        const validMovements = movements.filter(m => Number(m.quantity || 0) > 0);
+        if (validMovements.length === 0) return;
+        const cols = this.getAllocationColumns();
+        if (cols.size === 0) {
+            throw new AppError('DATABASE_UPGRADE_REQUIRED', 503, { reason: 'order_line_inventory_allocations_missing' });
+        }
+        const hasLineageMeta = cols.has('is_restorable') && cols.has('movement_type');
+        const insertStmt = this.db.prepare(
+            hasLineageMeta
+                ? `
+                    INSERT INTO order_line_inventory_allocations (
+                        order_line_id, inventory_movement_id, allocated_quantity, returned_quantity, unit_cost, is_restorable, movement_type
+                    )
+                    VALUES (?, ?, ?, 0, ?, ?, ?)
+                `
+                : `
+                    INSERT INTO order_line_inventory_allocations (
+                        order_line_id, inventory_movement_id, allocated_quantity, returned_quantity, unit_cost
+                    )
+                    VALUES (?, ?, ?, 0, ?)
+                `
+        );
+        for (const mov of validMovements) {
+            const isDirect = mov.type === 'SALE' || mov.type === 'OUT';
+            if (hasLineageMeta) {
+                insertStmt.run(orderLineId, mov.movementId, mov.quantity, mov.unitCost, isDirect ? 1 : 0, mov.type);
+            } else if (isDirect) {
                 insertStmt.run(orderLineId, mov.movementId, mov.quantity, mov.unitCost);
             }
         }
@@ -1766,22 +1787,35 @@ export class InventoryService {
     ): void {
         if (!Number.isInteger(sourceLineId) || !Number.isInteger(targetLineId) || sourceLineId <= 0 || targetLineId <= 0) return;
         if (movedQuantity <= 0 || totalQuantityBeforeSplit <= 0) return;
-        const tableExists = this.db.prepare(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'order_line_inventory_allocations'"
-        ).get();
-        if (!tableExists) return;
+        const cols = this.getAllocationColumns();
+        if (cols.size === 0) {
+            throw new AppError('DATABASE_UPGRADE_REQUIRED', 503, { reason: 'order_line_inventory_allocations_missing' });
+        }
+        const hasLineageMeta = cols.has('is_restorable') && cols.has('movement_type');
 
-        const rows = this.db.prepare(`
-            SELECT id, inventory_movement_id, allocated_quantity, returned_quantity, unit_cost
-            FROM order_line_inventory_allocations
-            WHERE order_line_id = ?
-            ORDER BY id ASC
-        `).all(sourceLineId) as Array<{
+        const rows = this.db.prepare(
+            hasLineageMeta
+                ? `
+                    SELECT id, inventory_movement_id, allocated_quantity, returned_quantity, unit_cost, is_restorable, movement_type
+                    FROM order_line_inventory_allocations
+                    WHERE order_line_id = ?
+                    ORDER BY id ASC
+                `
+                : `
+                    SELECT id, inventory_movement_id, allocated_quantity, returned_quantity, unit_cost,
+                           1 AS is_restorable, 'SALE' AS movement_type
+                    FROM order_line_inventory_allocations
+                    WHERE order_line_id = ?
+                    ORDER BY id ASC
+                `
+        ).all(sourceLineId) as Array<{
             id: number;
             inventory_movement_id: string;
             allocated_quantity: number;
             returned_quantity: number;
             unit_cost: number;
+            is_restorable: number;
+            movement_type: string;
         }>;
         if (rows.length === 0) return;
 
@@ -1791,12 +1825,21 @@ export class InventoryService {
             SET allocated_quantity = ?
             WHERE id = ?
         `);
-        const insertTarget = this.db.prepare(`
-            INSERT INTO order_line_inventory_allocations (
-                order_line_id, inventory_movement_id, allocated_quantity, returned_quantity, unit_cost
-            )
-            VALUES (?, ?, ?, 0, ?)
-        `);
+        const insertTarget = this.db.prepare(
+            hasLineageMeta
+                ? `
+                    INSERT INTO order_line_inventory_allocations (
+                        order_line_id, inventory_movement_id, allocated_quantity, returned_quantity, unit_cost, is_restorable, movement_type
+                    )
+                    VALUES (?, ?, ?, 0, ?, ?, ?)
+                `
+                : `
+                    INSERT INTO order_line_inventory_allocations (
+                        order_line_id, inventory_movement_id, allocated_quantity, returned_quantity, unit_cost
+                    )
+                    VALUES (?, ?, ?, 0, ?)
+                `
+        );
 
         for (const row of rows) {
             const allocated = Number(row.allocated_quantity || 0);
@@ -1813,7 +1856,18 @@ export class InventoryService {
             }
             if (desiredMoved > 0.000001) {
                 updateSource.run(remainingForSource, row.id);
-                insertTarget.run(targetLineId, row.inventory_movement_id, desiredMoved, Number(row.unit_cost || 0));
+                if (hasLineageMeta) {
+                    insertTarget.run(
+                        targetLineId,
+                        row.inventory_movement_id,
+                        desiredMoved,
+                        Number(row.unit_cost || 0),
+                        Number(row.is_restorable ?? 1),
+                        row.movement_type || 'SALE'
+                    );
+                } else {
+                    insertTarget.run(targetLineId, row.inventory_movement_id, desiredMoved, Number(row.unit_cost || 0));
+                }
             }
         }
     }
@@ -1831,12 +1885,12 @@ export class InventoryService {
         const orderLineId = options?.orderLineId;
 
         if (orderLineId !== undefined && orderLineId !== null) {
-            const allocTableExists = this.db.prepare(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'order_line_inventory_allocations'"
-            ).get();
-            if (allocTableExists) {
+            const cols = this.getAllocationColumns();
+            const hasLineageMeta = cols.has('is_restorable') && cols.has('movement_type');
+            if (cols.size > 0) {
                 const allocRows = this.db.prepare(`
                     SELECT a.id, a.inventory_movement_id, a.allocated_quantity, a.returned_quantity, a.unit_cost,
+                           ${hasLineageMeta ? 'COALESCE(a.is_restorable, 1) AS is_restorable, a.movement_type,' : '1 AS is_restorable, im.type AS movement_type,'}
                            im.product_id, im.branch_id, im.type
                     FROM order_line_inventory_allocations a
                     JOIN inventory_movements im ON im.id = a.inventory_movement_id
@@ -1848,6 +1902,8 @@ export class InventoryService {
                     allocated_quantity: number;
                     returned_quantity: number;
                     unit_cost: number;
+                    is_restorable: number;
+                    movement_type: string;
                     product_id: number;
                     branch_id: number;
                     type: string;
@@ -1856,7 +1912,7 @@ export class InventoryService {
                 if (allocRows.length > 0) {
                     const allDirect = allocRows.filter(row => {
                         const rowType = String(row.type || '').toUpperCase();
-                        return rowType === 'SALE' || rowType === 'OUT';
+                        return Number(row.is_restorable ?? 1) === 1 && (rowType === 'SALE' || rowType === 'OUT');
                     });
                     if (allDirect.length === 0) {
                         return { totalCost: 0, unitCost: 0, movementId: null };
@@ -1917,6 +1973,29 @@ export class InventoryService {
                         unitCost: totalCost / totalRestoredQty,
                         movementId: lastMovementId
                     };
+                }
+
+                const lineCols = this.db.prepare('PRAGMA table_info(order_lines)').all() as Array<{ name: string }>;
+                if (lineCols.some(c => c.name === 'inventory_recognition_kind')) {
+                    const lineRow = this.db.prepare(`
+                        SELECT COALESCE(cost_recognition_status, 'POSTED') AS cost_recognition_status,
+                               inventory_recognition_kind
+                        FROM order_lines
+                        WHERE id = ?
+                    `).get(orderLineId) as { cost_recognition_status: string; inventory_recognition_kind: string | null } | undefined;
+                    if (lineRow?.inventory_recognition_kind) {
+                        if (lineRow.inventory_recognition_kind === 'RECIPE' || lineRow.inventory_recognition_kind === 'NON_STOCK') {
+                            return { totalCost: 0, unitCost: 0, movementId: null };
+                        }
+                        if (lineRow.inventory_recognition_kind === 'DIRECT' && lineRow.cost_recognition_status === 'POSTED') {
+                            throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                                orderId: orderId ?? null,
+                                orderLineId,
+                                productId,
+                                reason: 'missing_direct_sale_allocations'
+                            });
+                        }
+                    }
                 }
             }
         }

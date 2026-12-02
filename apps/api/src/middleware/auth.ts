@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import { TokenPayload } from '../services/auth';
 import { getJwtSecret } from '../config/security';
 import { getDB } from '../database';
+import { getOrCreateDatabaseEpoch } from '../db/databaseEpoch';
 
 const SECRET_KEY = getJwtSecret();
 
@@ -42,6 +43,24 @@ export const authenticate = async (request: FastifyRequest, reply: FastifyReply)
         }
         if (Number(user.token_version || 0) !== Number(decoded.tokenVersion)) {
             return reply.code(401).send({ message: 'Invalid or expired token' });
+        }
+
+        const currentEpoch = getOrCreateDatabaseEpoch();
+        const migratedTo0078 = db.prepare(
+            "SELECT 1 as ok FROM schema_migrations WHERE version = '0078'"
+        ).get() as { ok: number } | undefined;
+        if (decoded.databaseEpoch) {
+            if (decoded.databaseEpoch !== currentEpoch) {
+                return reply.code(401).send({
+                    code: 'AUTH_SESSION_EPOCH_MISMATCH',
+                    message: 'تمت استعادة قاعدة البيانات؛ يرجى إعادة تسجيل الدخول.'
+                });
+            }
+        } else if (migratedTo0078?.ok) {
+            return reply.code(401).send({
+                code: 'AUTH_SESSION_EPOCH_MISMATCH',
+                message: 'يلزم إعادة تسجيل الدخول بعد تحديث قاعدة البيانات.'
+            });
         }
 
         const hasSessionsTable = db.prepare(

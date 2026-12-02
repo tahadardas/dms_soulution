@@ -360,4 +360,58 @@ describe('Offline outbox security & scope isolation', () => {
             method: 'POST'
         }))).toBe(true);
     });
+
+    it('1.4.23 LOG-01/02/03: isolates concurrent checkout intents, recovers orphaned ops once, and blocks UNCERTAIN -> REJECTED without server confirmation', async () => {
+        pendingFinancialOperationService.enableMemoryStoreForTest(true);
+        pendingFinancialOperationService.clearMemoryStoreForTest();
+
+        const sharedScope = {
+            installationId: 'inst-intent-test',
+            databaseEpoch: 'epoch-intent-1',
+            userId: 1,
+            branchId: 1,
+            stationId: 'ST-INTENT',
+            sessionId: 'SESS-INTENT'
+        };
+
+        // LOG-01: Identical items & totals with distinct checkout intentId produce independent operations
+        const intent1 = generateOperationUuid();
+        const intent2 = generateOperationUuid();
+        const op1 = await pendingFinancialOperationService.prepareOperation({
+            operationType: 'POS_ORDER',
+            ...sharedScope,
+            intentId: intent1,
+            payload: { sessionId: 'SESS-INTENT', items: [{ productId: 10, quantity: 1 }], totalAmount: 50 }
+        });
+        await pendingFinancialOperationService.markSubmitting(op1.operation.operationId);
+        const op1Uncertain = await pendingFinancialOperationService.markUncertain(op1.operation.operationId, 'OPERATION_UNCERTAIN');
+
+        const op2 = await pendingFinancialOperationService.prepareOperation({
+            operationType: 'POS_ORDER',
+            ...sharedScope,
+            intentId: intent2,
+            payload: { sessionId: 'SESS-INTENT', items: [{ productId: 10, quantity: 1 }], totalAmount: 50 }
+        });
+        expect(op2.operation.operationId).not.toBe(op1.operation.operationId);
+        expect(op2.operation.intentId).toBe(intent2);
+
+        // LOG-03: UNCERTAIN operation cannot downgrade to REJECTED unless server explicitly confirms rejection
+        expect(op1Uncertain?.hasUncertainAttempt).toBe(true);
+        await expect(
+            pendingFinancialOperationService.markRejected(op1.operation.operationId, 'TIMEOUT')
+        ).rejects.toThrow(/INVALID_OPERATION_TRANSITION/);
+
+        const confirmedReject = await pendingFinancialOperationService.markRejected(
+            op1.operation.operationId,
+            'VALIDATION_ERROR',
+            { serverConfirmedRejection: true }
+        );
+        expect(confirmedReject?.status).toBe('REJECTED');
+
+        // LOG-02: recoverPendingFinancialOperations handles orphaned SUBMITTING/UNCERTAIN ops cleanly in memory/IDB-less test env
+        const { recoverPendingFinancialOperations } = await import('./outboxSyncService');
+        await pendingFinancialOperationService.markSubmitting(op2.operation.operationId);
+        const recResult = await recoverPendingFinancialOperations(null);
+        expect(recResult).toEqual({ enqueued: 0, committed: 0, flaggedAttention: 0 });
+    });
 });

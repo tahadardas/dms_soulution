@@ -35,6 +35,7 @@ export interface FinancialOperationContext {
     stationId?: string;
     sessionId?: string;
     resourceId?: string;
+    intentId?: string;
 }
 
 export interface PendingFinancialOperation {
@@ -47,6 +48,7 @@ export interface PendingFinancialOperation {
     stationId?: string;
     sessionId?: string;
     resourceId?: string;
+    intentId?: string;
     contextKey?: string;
     payload: Record<string, unknown>;
     payloadFingerprint: string;
@@ -54,6 +56,7 @@ export interface PendingFinancialOperation {
     createdAt: string;
     updatedAt: string;
     attemptCount: number;
+    hasUncertainAttempt?: boolean;
     result?: unknown;
     errorCode?: string;
     requiresApproval?: boolean;
@@ -202,6 +205,9 @@ export function matchesFinancialOperationContext(
     operation: PendingFinancialOperation,
     context: FinancialOperationContext
 ): boolean {
+    if (context.intentId && (operation.intentId ?? null) !== context.intentId) {
+        return false;
+    }
     return (
         operation.operationType === context.operationType
         && operation.installationId === context.installationId
@@ -296,7 +302,8 @@ async function idbGet(operationId: string): Promise<PendingFinancialOperation | 
 async function runAtomicStateTransition(
     operationId: string,
     targetStatus: FinancialOperationStatus,
-    buildNext: (current: PendingFinancialOperation, now: string) => PendingFinancialOperation
+    buildNext: (current: PendingFinancialOperation, now: string) => PendingFinancialOperation,
+    options: { serverConfirmedRejection?: boolean } = {}
 ): Promise<PendingFinancialOperation | null> {
     const db = await openOpsDatabaseOrThrow();
     const now = new Date().toISOString();
@@ -312,6 +319,13 @@ async function runAtomicStateTransition(
         }
         if (current.status === targetStatus && targetStatus === 'REJECTED') {
             return current;
+        }
+        if (
+            targetStatus === 'REJECTED'
+            && (current.status === 'UNCERTAIN' || current.hasUncertainAttempt)
+            && !options.serverConfirmedRejection
+        ) {
+            throw new Error('INVALID_OPERATION_TRANSITION:UNCERTAIN->REJECTED_REQUIRES_SERVER_CONFIRMATION');
         }
         const allowed = ALLOWED_TRANSITIONS[current.status] || [];
         if (!allowed.includes(targetStatus)) {
@@ -390,13 +404,50 @@ export const pendingFinancialOperationService = {
         return idbGetAll();
     },
 
+    async listByStatuses(statuses: FinancialOperationStatus[]): Promise<PendingFinancialOperation[]> {
+        const db = await openOpsDatabaseOrThrow();
+        if (!db) {
+            const allowed = new Set(statuses);
+            return Array.from(memoryTestStore.values())
+                .filter(op => allowed.has(op.status))
+                .map(op => ({ ...op }));
+        }
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(PENDING_OPS_STORE_NAME, 'readonly');
+            const store = tx.objectStore(PENDING_OPS_STORE_NAME);
+            const results: PendingFinancialOperation[] = [];
+            if (!store.indexNames.contains('status')) {
+                const req = store.getAll();
+                const allowed = new Set(statuses);
+                req.onsuccess = () => {
+                    for (const op of (req.result || []) as PendingFinancialOperation[]) {
+                        if (allowed.has(op.status)) results.push(op);
+                    }
+                };
+                req.onerror = () => reject(req.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+            } else {
+                const idx = store.index('status');
+                for (const status of statuses) {
+                    const req = idx.getAll(status);
+                    req.onsuccess = () => {
+                        results.push(...((req.result || []) as PendingFinancialOperation[]));
+                    };
+                    req.onerror = () => reject(req.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+                }
+            }
+            tx.oncomplete = () => resolve(results);
+            tx.onerror = () => reject(tx.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+            tx.onabort = () => reject(tx.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+        });
+    },
+
     async getById(operationId: string): Promise<PendingFinancialOperation | null> {
         return idbGet(operationId);
     },
 
     async findActiveForContext(criteria: FinancialOperationContext): Promise<PendingFinancialOperation | null> {
-        const all = await idbGetAll();
-        const matches = all.filter(op =>
+        const unresolved = await this.listByStatuses(['DRAFT', 'SUBMITTING', 'UNCERTAIN', 'NEEDS_ATTENTION']);
+        const matches = unresolved.filter(op =>
             UNRESOLVED_STATUSES.has(op.status)
             && matchesFinancialOperationContext(op, criteria)
         );
@@ -448,6 +499,7 @@ export const pendingFinancialOperationService = {
                     if (existing.status === 'DRAFT') {
                         const updatedDraft: PendingFinancialOperation = {
                             ...existing,
+                            intentId: existing.intentId ?? input.intentId,
                             contextKey,
                             payload: sanitizedPayload,
                             payloadFingerprint: fingerprint,
@@ -468,6 +520,7 @@ export const pendingFinancialOperationService = {
                     stationId: input.stationId,
                     sessionId: input.sessionId,
                     resourceId: input.resourceId,
+                    intentId: input.intentId,
                     contextKey,
                     payload: sanitizedPayload,
                     payloadFingerprint: fingerprint,
@@ -475,6 +528,7 @@ export const pendingFinancialOperationService = {
                     createdAt: now,
                     updatedAt: now,
                     attemptCount: 0,
+                    hasUncertainAttempt: false,
                     requiresApproval: Boolean(input.requiresApproval)
                 };
                 return { operation: created, blockedByUnresolved: false, mutated: true };
@@ -496,9 +550,10 @@ export const pendingFinancialOperationService = {
                 let finalResponse: { operation: PendingFinancialOperation; blockedByUnresolved: boolean } | null = null;
 
                 const finishLookup = (byId: PendingFinancialOperation | null) => {
-                    const contextIndex = store.indexNames.contains('operationContext')
-                        ? store.index('operationContext')
-                        : null;
+                    const useIntentIndex = Boolean(input.intentId && store.indexNames.contains('intentContext'));
+                    const contextIndex = useIntentIndex
+                        ? store.index('intentContext')
+                        : (store.indexNames.contains('operationContext') ? store.index('operationContext') : null);
                     const candidatesReq = contextIndex
                         ? contextIndex.getAll([
                             input.installationId,
@@ -506,7 +561,7 @@ export const pendingFinancialOperationService = {
                             input.userId,
                             input.branchId,
                             input.operationType,
-                            contextKey
+                            useIntentIndex ? input.intentId! : contextKey
                         ])
                         : store.getAll();
                     candidatesReq.onsuccess = () => {
@@ -568,19 +623,24 @@ export const pendingFinancialOperationService = {
         return runAtomicStateTransition(operationId, 'UNCERTAIN', (current, now) => ({
             ...current,
             status: 'UNCERTAIN',
+            hasUncertainAttempt: true,
             errorCode,
             requiresApproval: requiresApproval !== undefined ? requiresApproval : current.requiresApproval,
             updatedAt: now
         }));
     },
 
-    async markRejected(operationId: string, errorCode?: string): Promise<PendingFinancialOperation | null> {
+    async markRejected(
+        operationId: string,
+        errorCode?: string,
+        options: { serverConfirmedRejection?: boolean } = {}
+    ): Promise<PendingFinancialOperation | null> {
         return runAtomicStateTransition(operationId, 'REJECTED', (current, now) => ({
             ...current,
             status: 'REJECTED',
             errorCode,
             updatedAt: now
-        }));
+        }), options);
     },
 
     async markNeedsAttention(operationId: string, errorCode: string): Promise<PendingFinancialOperation | null> {

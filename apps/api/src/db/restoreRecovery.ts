@@ -44,7 +44,7 @@ const REQUIRED_DMS_TABLES = [
     'products'
 ] as const;
 
-const MAX_SUPPORTED_MIGRATION_VERSION = 77;
+const MAX_SUPPORTED_MIGRATION_VERSION = 78;
 
 export function getRestoreManifestPath(dbPath: string): string {
     return `${dbPath}.restore-manifest.json`;
@@ -60,6 +60,23 @@ function getApprovedRestoreDirectories(dbPath: string): string[] {
 
 function isWithinApprovedDirectory(candidatePath: string, approvedDirs: string[]): boolean {
     const resolved = path.resolve(candidatePath);
+    if (fs.existsSync(resolved)) {
+        const lstat = fs.lstatSync(resolved);
+        if (lstat.isSymbolicLink()) return false;
+        const canonical = fs.realpathSync(resolved);
+        return approvedDirs.some((dir) => {
+            const canonicalDir = fs.existsSync(dir) ? fs.realpathSync(dir) : path.resolve(dir);
+            const rel = path.relative(
+                process.platform === 'win32' ? canonicalDir.toLowerCase() : canonicalDir,
+                process.platform === 'win32' ? canonical.toLowerCase() : canonical
+            );
+            return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+        });
+    }
+    const parent = path.dirname(resolved);
+    if (fs.existsSync(parent)) {
+        if (fs.lstatSync(parent).isSymbolicLink()) return false;
+    }
     return approvedDirs.some((dir) => {
         const normalizedDir = dir.endsWith(path.sep) ? dir : `${dir}${path.sep}`;
         return resolved.startsWith(normalizedDir);

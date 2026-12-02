@@ -412,12 +412,7 @@ export function onOutboxCountsChanged(cb: (counts: OutboxCounts) => void): () =>
 }
 
 async function emitPendingCount(): Promise<void> {
-    const entries = await outboxStore.getAll();
-    const counts: OutboxCounts = {
-        pending: entries.filter(e => e.status === 'pending').length,
-        syncing: entries.filter(e => e.status === 'syncing').length,
-        needsAttention: entries.filter(e => e.status === 'needs-attention' || e.status === 'failed').length
-    };
+    const counts: OutboxCounts = await outboxStore.countAllPendingAndAttention();
     for (const cb of onSyncCallbacks) cb(counts.pending);
     for (const cb of onCountsCallbacks) cb(counts);
 }
@@ -430,7 +425,14 @@ export async function saveOrderOffline(
     orderData: Record<string, unknown>,
     clientOrderUuid: string,
     scope?: OutboxScope,
-    options?: { initialStatus?: 'pending' | 'needs-attention'; requiresApproval?: boolean; errorCode?: string; error?: string }
+    options?: {
+        initialStatus?: 'pending' | 'needs-attention';
+        requiresApproval?: boolean;
+        errorCode?: string;
+        error?: string;
+        intentId?: string;
+        atomicWithOperation?: boolean;
+    }
 ): Promise<void> {
     const cleanData = sanitizeOrderOutboxPayload(orderData);
     const resolvedScope = scope || (() => {
@@ -447,13 +449,22 @@ export async function saveOrderOffline(
         createdAt: new Date().toISOString(),
         attemptCount: 0,
         kind: 'order',
+        intentId: options?.intentId,
         scope: resolvedScope,
         scopeKey: resolvedScope ? buildOutboxScopeKey(resolvedScope) : undefined,
         requiresApproval: options?.requiresApproval,
         errorCode: options?.errorCode,
         error: options?.error
     };
-    await outboxStore.add(entry);
+    if (options?.atomicWithOperation && typeof indexedDB !== 'undefined') {
+        await outboxStore.saveEntryWithUncertainOperation(
+            entry,
+            options?.errorCode || (options?.requiresApproval ? 'MANAGER_APPROVAL_REQUIRED' : 'OPERATION_UNCERTAIN'),
+            options?.requiresApproval
+        );
+    } else {
+        await outboxStore.add(entry);
+    }
     await emitPendingCount();
 }
 
@@ -461,7 +472,8 @@ export async function saveAddItemsOffline(
     orderId: string,
     items: Record<string, unknown>,
     clientOperationUuid: string,
-    scope?: OutboxScope
+    scope?: OutboxScope,
+    options?: { atomicWithOperation?: boolean; errorCode?: string }
 ): Promise<void> {
     const cleanData = sanitizeAddItemsOutboxPayload(items);
     const resolvedScope = scope || (() => {
@@ -482,7 +494,11 @@ export async function saveAddItemsOffline(
         scope: resolvedScope,
         scopeKey: resolvedScope ? buildOutboxScopeKey(resolvedScope) : undefined
     };
-    await outboxStore.add(entry);
+    if (options?.atomicWithOperation && typeof indexedDB !== 'undefined') {
+        await outboxStore.saveEntryWithUncertainOperation(entry, options?.errorCode || 'OPERATION_UNCERTAIN');
+    } else {
+        await outboxStore.add(entry);
+    }
     await emitPendingCount();
 }
 
@@ -645,17 +661,120 @@ async function verifyCycleStillValid(
     return { ok: true, token: latestToken };
 }
 
+export async function recoverPendingFinancialOperations(
+    currentScope: OutboxScope | null
+): Promise<{ enqueued: number; committed: number; flaggedAttention: number }> {
+    let enqueued = 0;
+    let committed = 0;
+    let flaggedAttention = 0;
+    if (!currentScope) {
+        return { enqueued, committed, flaggedAttention };
+    }
+
+    const candidates = await pendingFinancialOperationService.listByStatuses(['SUBMITTING', 'UNCERTAIN']);
+    if (candidates.length === 0) {
+        return { enqueued, committed, flaggedAttention };
+    }
+
+    const existingOutbox = await outboxStore.getAll();
+    const outboxByOpId = new Set(existingOutbox.map(entry => entry.clientOrderUuid));
+    const baseUrl = resolveActiveApiBaseUrl();
+    const token = getAccessToken();
+
+    for (const op of candidates) {
+        if (op.operationType === 'POS_ORDER' || op.operationType === 'POS_ADD_ITEMS') {
+            if (outboxByOpId.has(op.operationId)) {
+                continue;
+            }
+            const opScope: OutboxScope = {
+                installationId: op.installationId,
+                databaseEpoch: op.databaseEpoch,
+                branchId: op.branchId,
+                userId: op.userId,
+                stationId: op.stationId || currentScope.stationId,
+                sessionId: op.sessionId ?? currentScope.sessionId ?? null
+            };
+            const scopeMatches = hasMatchingOutboxScope(opScope, currentScope).matches;
+            const initialStatus: OutboxEntry['status'] = (!scopeMatches || op.requiresApproval) ? 'needs-attention' : 'pending';
+            const recoveredEntry: OutboxEntry = {
+                id: op.operationId,
+                clientOrderUuid: op.operationId,
+                data: op.operationType === 'POS_ADD_ITEMS'
+                    ? sanitizeAddItemsOutboxPayload({ ...op.payload, clientOperationUuid: op.operationId, sessionId: op.sessionId })
+                    : sanitizeOrderOutboxPayload({ ...op.payload, clientOrderUuid: op.operationId, clientSubmittedAt: op.createdAt }),
+                status: initialStatus,
+                createdAt: op.createdAt,
+                attemptCount: op.attemptCount || 0,
+                kind: op.operationType === 'POS_ADD_ITEMS' ? 'add-items' : 'order',
+                orderId: op.operationType === 'POS_ADD_ITEMS' ? (op.resourceId || undefined) : undefined,
+                intentId: op.intentId,
+                scope: opScope,
+                scopeKey: buildOutboxScopeKey(opScope),
+                requiresApproval: op.requiresApproval,
+                errorCode: !scopeMatches
+                    ? 'OUTBOX_SCOPE_MISMATCH'
+                    : (op.requiresApproval ? 'MANAGER_APPROVAL_REQUIRED' : (op.errorCode || 'OPERATION_UNCERTAIN')),
+                error: 'تمت استعادة العملية المالية غير المكتملة من السجل المحلي للمتابعة.'
+            };
+            await outboxStore.saveEntryWithUncertainOperation(
+                recoveredEntry,
+                recoveredEntry.errorCode || 'OPERATION_UNCERTAIN',
+                op.requiresApproval
+            );
+            outboxByOpId.add(op.operationId);
+            enqueued += 1;
+            continue;
+        }
+
+        const opScope: OutboxScope = {
+            installationId: op.installationId,
+            databaseEpoch: op.databaseEpoch,
+            branchId: op.branchId,
+            userId: op.userId,
+            stationId: op.stationId || currentScope.stationId,
+            sessionId: op.sessionId ?? currentScope.sessionId ?? null
+        };
+        const lookupPerm = canLookupEntryInCurrentEnvironment(opScope, currentScope);
+        if (!lookupPerm.allowed || !token) continue;
+        try {
+            const lookup = await lookupEntryOperationStatus(baseUrl, token, op.operationType, op.operationId);
+            if (lookup.status === 'COMMITTED') {
+                await pendingFinancialOperationService.markCommitted(op.operationId, lookup.result || {});
+                committed += 1;
+            } else if (lookup.status === 'REJECTED') {
+                await pendingFinancialOperationService.markRejected(op.operationId, lookup.errorCode, { serverConfirmedRejection: true });
+            } else if (op.databaseEpoch !== currentScope.databaseEpoch) {
+                await pendingFinancialOperationService.markNeedsAttention(op.operationId, 'DATABASE_EPOCH_MISMATCH');
+                flaggedAttention += 1;
+            }
+        } catch {
+            // Keep uncertain until server verification succeeds
+        }
+    }
+
+    return { enqueued, committed, flaggedAttention };
+}
+
 async function performPendingOrderSync(
     isLeaseStillValid: () => Promise<boolean> = async () => true
 ): Promise<void> {
+    const baseUrl = resolveActiveApiBaseUrl();
+    const initialToken = getAccessToken();
+    const initialScope = initialToken ? await resolveCurrentRuntimeScope(baseUrl, true) : null;
+    if (initialScope && await isLeaseStillValid()) {
+        await recoverPendingFinancialOperations(initialScope).catch(() => undefined);
+    }
+
     const interrupted = await outboxStore.getAll('syncing');
     for (const entry of interrupted) {
+        if (!(await isLeaseStillValid())) return;
         await outboxStore.update(entry.id, { status: 'pending' });
     }
 
     // Reconcile any previously synced outbox entries whose durable financial operation remained unresolved.
     const alreadySynced = await outboxStore.getAll('synced');
     for (const syncedEntry of alreadySynced) {
+        if (!(await isLeaseStillValid())) return;
         try {
             const linkedOp = await pendingFinancialOperationService.getById(syncedEntry.clientOrderUuid);
             if (linkedOp && linkedOp.status !== 'COMMITTED' && linkedOp.status !== 'REJECTED') {
@@ -680,8 +799,7 @@ async function performPendingOrderSync(
         return;
     }
 
-    const baseUrl = resolveActiveApiBaseUrl();
-    const currentScope = await resolveCurrentRuntimeScope(baseUrl, true);
+    const currentScope = initialScope || await resolveCurrentRuntimeScope(baseUrl, true);
     if (!currentScope) {
         await emitPendingCount();
         return;
@@ -714,7 +832,11 @@ async function performPendingOrderSync(
                     errorCode: lookup.errorCode || 'REJECTED',
                     lastAttemptAt: new Date().toISOString()
                 });
-                await pendingFinancialOperationService.markRejected(approvalEntry.clientOrderUuid, lookup.errorCode).catch(() => undefined);
+                await pendingFinancialOperationService.markRejected(
+                    approvalEntry.clientOrderUuid,
+                    lookup.errorCode,
+                    { serverConfirmedRejection: true }
+                ).catch(() => undefined);
             }
         } catch {
             // Leave awaiting manager approval / manual confirmation
@@ -763,7 +885,11 @@ async function performPendingOrderSync(
                     error: lookup.errorCode || 'تم رفض العملية على الخادم.',
                     lastAttemptAt: new Date().toISOString()
                 });
-                await pendingFinancialOperationService.markRejected(entry.clientOrderUuid, lookup.errorCode).catch(() => undefined);
+                await pendingFinancialOperationService.markRejected(
+                    entry.clientOrderUuid,
+                    lookup.errorCode,
+                    { serverConfirmedRejection: true }
+                ).catch(() => undefined);
                 continue;
             }
         } catch {

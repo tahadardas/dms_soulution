@@ -690,7 +690,7 @@ const assertTrustedIpcSender = (event: Electron.IpcMainEvent | Electron.IpcMainI
         throw new Error('Untrusted IPC sender');
     }
     const frameUrl = event.senderFrame?.url || '';
-    if (frameUrl && !isAllowedNavigationUrl(frameUrl)) {
+    if (!frameUrl || !isAllowedNavigationUrl(frameUrl)) {
         throw new Error('Untrusted IPC origin');
     }
     return win;
@@ -979,7 +979,10 @@ ipcMain.handle('runtime:switchToSingle', async (event, input: { confirmed?: bool
     return { success: true, runtime: runtimeConfig, backupPath, requiresRestart: true };
 });
 
-ipcMain.handle('device:getInfo', () => getDeviceInfo());
+ipcMain.handle('device:getInfo', (event) => {
+    assertTrustedIpcSender(event);
+    return getDeviceInfo();
+});
 
 ipcMain.handle('device:setKey', (event, deviceKey: string) => {
     assertTrustedIpcSender(event);
@@ -1118,7 +1121,8 @@ ipcMain.handle('printJobs:startPolling', async (event, options: PrintPollingOpti
     }
 });
 
-ipcMain.handle('printJobs:stopPolling', () => {
+ipcMain.handle('printJobs:stopPolling', (event) => {
+    assertTrustedIpcSender(event);
     if (printPollingTimer) {
         clearInterval(printPollingTimer);
         printPollingTimer = null;
@@ -1127,7 +1131,8 @@ ipcMain.handle('printJobs:stopPolling', () => {
     return { success: true };
 });
 
-ipcMain.handle('printJobs:getStatus', () => {
+ipcMain.handle('printJobs:getStatus', (event) => {
+    assertTrustedIpcSender(event);
     return {
         isPolling: !!printPollingTimer,
         isBusy: printPollingBusy,
@@ -1135,7 +1140,8 @@ ipcMain.handle('printJobs:getStatus', () => {
     };
 });
 
-ipcMain.handle('get-printer-config', () => {
+ipcMain.handle('get-printer-config', (event) => {
+    assertTrustedIpcSender(event);
     return {
         receiptPrinter: store.get('receiptPrinter', null),
         kitchenPrinter: store.get('kitchenPrinter', null),
@@ -1182,7 +1188,8 @@ ipcMain.handle('printers:escpos:reprint', async (event, params: any = {}) => {
     }
 });
 
-ipcMain.handle('printers:escpos:profiles', async () => {
+ipcMain.handle('printers:escpos:profiles', async (event) => {
+    assertTrustedIpcSender(event);
     return profileRegistry.getAll();
 });
 

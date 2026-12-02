@@ -49,16 +49,22 @@ const AccountCreateSchema = z.object({
     parent_id: nullableNumberSchema,
     is_active: optionalActiveSchema,
     branch_id: nullableNumberSchema
-}).passthrough();
+}).strict();
 
-const AccountUpdateSchema = AccountCreateSchema.omit({ branch_id: true }).partial().passthrough();
+const AccountUpdateSchema = z.object({
+    code: z.string().trim().min(1).optional(),
+    name: z.string().trim().min(1).optional(),
+    type: AccountTypeSchema.optional(),
+    parent_id: nullableNumberSchema.optional(),
+    is_active: optionalActiveSchema
+}).strict();
 
 const JournalLineBodySchema = z.object({
     account_id: z.coerce.number().int().positive(),
     debit: z.coerce.number().min(0).default(0),
     credit: z.coerce.number().min(0).default(0),
     description: optionalTextSchema
-}).passthrough();
+}).strict();
 
 const OpeningBalanceBodySchema = z.object({
     date: z.string().min(1),
@@ -71,20 +77,25 @@ const JournalEntryBodySchema = z.object({
     description: z.string().min(1),
     source_type: SourceTypeSchema.optional().default('MANUAL'),
     source_id: optionalTextSchema,
+    reversed_of: optionalTextSchema,
     branch_id: nullableNumberSchema,
+    currency_code: optionalTextSchema,
+    base_currency_code: optionalTextSchema,
+    exchange_rate: nullableNumberSchema,
     allowUnbalanced: z.coerce.boolean().optional(),
     unbalancedReason: optionalTextSchema,
     unbalanced_reason: optionalTextSchema,
     lines: z.array(JournalLineBodySchema).min(2)
-}).passthrough();
+}).strict();
 
 const JournalEntryUpdateBodySchema = z.object({
     date: z.string().min(1),
     description: z.string().min(1),
+    allowUnbalanced: z.coerce.boolean().optional(),
     unbalancedReason: optionalTextSchema,
     unbalanced_reason: optionalTextSchema,
     lines: z.array(JournalLineBodySchema).min(2)
-}).passthrough();
+}).strict();
 
 export async function accountingRoutes(fastify: FastifyInstance) {
     const db = getDB();
@@ -104,9 +115,16 @@ export async function accountingRoutes(fastify: FastifyInstance) {
         const body = parseBody(AccountCreateSchema, request.body, reply);
         if (!body) return;
         try {
-            const scopedBranchId = body.branch_id === null || body.branch_id === undefined
-                ? null
-                : accessScope.resolveBranch(request.user!.userId, body.branch_id) ?? null;
+            const scope = accessScope.resolveUserScope(request.user!.userId);
+            const scopedBranchId = scope.isAdmin
+                ? (body.branch_id ?? null)
+                : accessScope.resolveRequiredBranch(request.user!.userId, body.branch_id);
+            if (body.parent_id !== null && body.parent_id !== undefined) {
+                const { account: parent } = accessScope.assertAccountAccess(request.user!.userId, body.parent_id, 'VIEW');
+                if (parent.branch_id !== null && parent.branch_id !== undefined && Number(parent.branch_id) !== Number(scopedBranchId ?? null)) {
+                    throw new AppError('JOURNAL_ACCOUNT_BRANCH_MISMATCH', 422);
+                }
+            }
             return accountingService.createAccount({
                 code: body.code,
                 name: body.name,
@@ -134,7 +152,7 @@ export async function accountingRoutes(fastify: FastifyInstance) {
             return {
                 items: accountingService.listAccounts(
                     query.search,
-                    scope.isAdmin ? resolvedBranch : undefined,
+                    scope.isAdmin ? resolvedBranch : resolvedBranch ?? null,
                     { balanceBranchId: resolvedBranch ?? null }
                 )
             };
@@ -150,12 +168,19 @@ export async function accountingRoutes(fastify: FastifyInstance) {
         const body = parseBody(AccountUpdateSchema, request.body, reply);
         if (!body) return;
         try {
+            const { account } = accessScope.assertAccountAccess(request.user!.userId, Number(id), 'MUTATE');
+            if (body.parent_id !== null && body.parent_id !== undefined) {
+                const { account: parent } = accessScope.assertAccountAccess(request.user!.userId, body.parent_id, 'VIEW');
+                if (parent.branch_id !== null && parent.branch_id !== undefined && Number(parent.branch_id) !== Number(account.branch_id ?? null)) {
+                    throw new AppError('JOURNAL_ACCOUNT_BRANCH_MISMATCH', 422);
+                }
+            }
             return accountingService.updateAccount(Number(id), {
                 code: body.code,
                 name: body.name,
                 type: body.type,
-                parent_id: body.parent_id ?? null,
-                is_active: body.is_active ?? 1
+                parent_id: body.parent_id,
+                is_active: body.is_active
             });
         } catch (error: any) {
             return handleRouteError(reply, error);
@@ -167,6 +192,7 @@ export async function accountingRoutes(fastify: FastifyInstance) {
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
         try {
+            accessScope.assertAccountAccess(request.user!.userId, Number(id), 'MUTATE');
             return accountingService.deleteAccount(Number(id));
         } catch (error: any) {
             return handleRouteError(reply, error);
@@ -180,6 +206,12 @@ export async function accountingRoutes(fastify: FastifyInstance) {
         if (!body) return;
         try {
             const user = request.user!;
+            if (body.source_type && body.source_type !== 'MANUAL') {
+                throw new AppError('JOURNAL_SOURCE_FORBIDDEN', 403, { sourceType: body.source_type });
+            }
+            if (body.source_id || body.reversed_of) {
+                throw new AppError('JOURNAL_SOURCE_FORBIDDEN', 403, { reason: 'source_reference_not_allowed_for_manual_entry' });
+            }
             if (!body.lines || body.lines.length < 2) {
                 reply.status(400).send({ error: 'At least two lines are required.' });
                 return;
@@ -188,9 +220,12 @@ export async function accountingRoutes(fastify: FastifyInstance) {
             const entry = accountingService.createJournalEntry({
                 date: body.date,
                 description: body.description,
-                source_type: body.source_type || 'MANUAL',
-                source_id: body.source_id,
+                source_type: 'MANUAL',
+                source_id: undefined,
                 branch_id: branchId,
+                currency_code: body.currency_code ?? undefined,
+                base_currency_code: body.base_currency_code ?? undefined,
+                exchange_rate: body.exchange_rate ?? undefined,
                 lines: body.lines
             }, {
                 allowUnbalanced: Boolean(body.allowUnbalanced),

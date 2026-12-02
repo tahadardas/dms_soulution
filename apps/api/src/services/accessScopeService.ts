@@ -224,4 +224,45 @@ export class AccessScopeService {
 
         return { scope, order };
     }
+
+    assertAccountAccess(userId: number, accountId: number, action: 'VIEW' | 'MUTATE' = 'VIEW') {
+        const scope = this.resolveUserScope(userId);
+        const account = this.db.prepare(`
+            SELECT id, code, type, branch_id, is_system
+            FROM accounts
+            WHERE id = ?
+        `).get(accountId) as {
+            id: number;
+            code: string;
+            type: string;
+            branch_id: number | null;
+            is_system: number;
+        } | undefined;
+
+        if (!account) {
+            throw new AppError('NOT_FOUND', 404, { reason: 'account_not_found' });
+        }
+
+        if (scope.isAdmin) {
+            return { scope, account };
+        }
+
+        if (action === 'MUTATE') {
+            if (account.branch_id === null || account.branch_id === undefined || Number(account.branch_id) !== Number(scope.branchId)) {
+                throw new AppError('BRANCH_ACCESS_DENIED', 403, {
+                    userBranchId: scope.branchId,
+                    accountBranchId: account.branch_id ?? null
+                });
+            }
+        } else {
+            if (account.branch_id !== null && account.branch_id !== undefined && Number(account.branch_id) !== Number(scope.branchId)) {
+                throw new AppError('BRANCH_ACCESS_DENIED', 403, {
+                    userBranchId: scope.branchId,
+                    accountBranchId: account.branch_id ?? null
+                });
+            }
+        }
+
+        return { scope, account };
+    }
 }

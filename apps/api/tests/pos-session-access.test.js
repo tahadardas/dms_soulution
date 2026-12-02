@@ -7,19 +7,12 @@ process.env.DMS_DB_PATH = ':memory:';
 process.env.NODE_ENV = 'test';
 
 const { getDB, resetDB } = require('../src/database');
+const { AuthService } = require('../src/services/auth');
 const { POSService } = require('../src/services/pos.service');
 const { posRoutes } = require('../src/routes/pos.routes');
 const { registerErrorHandling } = require('../src/errors/errorContract');
-const { getJwtSecret } = require('../src/config/security');
 
-const tokenFor = (user) => jwt.sign({
-    userId: user.id,
-    username: user.username,
-    role: user.role_id,
-    branchId: user.branch_id,
-    mustChangePassword: false,
-    tokenVersion: Number(user.token_version || 0)
-}, getJwtSecret(), { expiresIn: '5m' });
+const tokenFor = (user) => AuthService.generateTokens(user).accessToken;
 
 test('POS session API enforces ownership, branch scope, and explicit all-session permission', async () => {
     resetDB();

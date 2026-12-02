@@ -5,6 +5,7 @@ import { OrderType } from '../types/orders';
 import { CreatePOSOrderSchema } from '@dms/shared';
 import { withQuery } from '../lib/query';
 import { NetworkError } from '../lib/api';
+import { generateOperationUuid } from '../lib/operationUuid';
 import {
     clearCustomerDerivedContacts,
     contactsFromCustomer,
@@ -26,6 +27,7 @@ import {
     resolveActiveApiBaseUrl
 } from '../services/outboxSyncService';
 import type { OutboxScope } from '../services/outboxStore';
+import { closeSharedOutboxDB } from '../services/outboxStore';
 import {
     pendingFinancialOperationService,
     isUncertainSubmissionError,
@@ -221,11 +223,13 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     const openSessionRequestRef = useRef<Promise<void> | null>(null);
     const pendingOrderSubmissionRef = useRef<{
         uuid: string;
+        intentId: string;
         fingerprint: string;
         submittedAt: string;
         uncertain: boolean;
     } | null>(null);
     const pendingAddItemsSubmissionRef = useRef<{ uuid: string; orderId: string; fingerprint: string } | null>(null);
+    const orderIntentIdRef = useRef<string>(generateOperationUuid());
     const submissionInFlightRef = useRef<boolean>(false);
 
     useEffect(() => {
@@ -291,6 +295,20 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             stopSyncScheduler();
             unsub();
             unsubCounts();
+        };
+    }, []);
+
+    useEffect(() => {
+        const handleAuthLogout = () => {
+            pendingOrderSubmissionRef.current = null;
+            pendingAddItemsSubmissionRef.current = null;
+            orderIntentIdRef.current = generateOperationUuid();
+            stopSyncScheduler();
+            closeSharedOutboxDB();
+        };
+        window.addEventListener('dms:auth-logout', handleAuthLogout);
+        return () => {
+            window.removeEventListener('dms:auth-logout', handleAuthLogout);
         };
     }, []);
 
@@ -614,6 +632,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     const resetOrderState = () => {
         pendingOrderSubmissionRef.current = null;
         pendingAddItemsSubmissionRef.current = null;
+        orderIntentIdRef.current = generateOperationUuid();
         clearCart();
         setTable(null);
         clearNotes();
@@ -685,16 +704,20 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         await saveOrderOffline(orderData, clientOrderUuid, scope, {
             initialStatus: hadApprovalCreds ? 'needs-attention' : 'pending',
             requiresApproval: hadApprovalCreds,
+            intentId: operation.intentId,
+            atomicWithOperation: true,
             errorCode: hadApprovalCreds ? 'MANAGER_APPROVAL_REQUIRED' : 'OPERATION_UNCERTAIN',
             error: hadApprovalCreds
                 ? 'تم حفظ العملية دون بيانات المدير؛ سيتم التحقق من حالتها أو طلب موافقة جديدة عند عودة الاتصال.'
                 : 'لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.'
         });
-        await pendingFinancialOperationService.markUncertain(
-            clientOrderUuid,
-            hadApprovalCreds ? 'MANAGER_APPROVAL_REQUIRED' : 'OPERATION_UNCERTAIN',
-            hadApprovalCreds
-        );
+        if (typeof indexedDB === 'undefined') {
+            await pendingFinancialOperationService.markUncertain(
+                clientOrderUuid,
+                hadApprovalCreds ? 'MANAGER_APPROVAL_REQUIRED' : 'OPERATION_UNCERTAIN',
+                hadApprovalCreds
+            );
+        }
         setLastOrder({
             orderId: `offline-${clientOrderUuid}`,
             orderNumber: `OFFLINE-${clientOrderUuid.slice(0, 8)}`,
@@ -813,8 +836,11 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
                     stationId: operation.stationId || stationId,
                     sessionId: operation.sessionId ?? session.id
                 };
-                await saveAddItemsOffline(orderId, body as Record<string, unknown>, clientOperationUuid, scope);
-                if (markedSubmitting) {
+                await saveAddItemsOffline(orderId, body as Record<string, unknown>, clientOperationUuid, scope, {
+                    atomicWithOperation: true,
+                    errorCode: 'OPERATION_UNCERTAIN'
+                });
+                if (markedSubmitting && typeof indexedDB === 'undefined') {
                     await pendingFinancialOperationService.markUncertain(clientOperationUuid, 'OPERATION_UNCERTAIN');
                 }
                 pendingAddItemsSubmissionRef.current = null;
@@ -830,8 +856,12 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
                 );
             } else if ((err as any)?.code === 'DATABASE_EPOCH_MISMATCH' || (err as any)?.code === 'DATABASE_EPOCH_UNVERIFIED') {
                 await pendingFinancialOperationService.markNeedsAttention(clientOperationUuid, (err as any).code);
-            } else if (isDefinitePreCommitRejection(err)) {
-                await pendingFinancialOperationService.markRejected(clientOperationUuid, (err as any)?.code);
+            } else if (isDefinitePreCommitRejection(err) && !operation.hasUncertainAttempt) {
+                await pendingFinancialOperationService.markRejected(
+                    clientOperationUuid,
+                    (err as any)?.code,
+                    { serverConfirmedRejection: true }
+                );
                 pendingAddItemsSubmissionRef.current = null;
             }
             if ((err as any)?.code === 'SESSION_CLOSED') {
@@ -855,6 +885,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
 
         submissionInFlightRef.current = true;
         let activeOperationId: string | null = null;
+        let hadUncertainAttemptBefore = false;
         try {
             // Dine-in on a table with an open unpaid check joins that account;
             // it must never open a second one by accident.
@@ -937,6 +968,9 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             }
 
             const identity = await requireVerifiedServerIdentity(resolveActiveApiBaseUrl());
+            const matchingExistingId = pendingOrderSubmissionRef.current?.intentId === orderIntentIdRef.current
+                ? pendingOrderSubmissionRef.current.uuid
+                : undefined;
             const prepared = await pendingFinancialOperationService.prepareOperation({
                 operationType: 'POS_ORDER',
                 installationId: identity.installationId,
@@ -945,9 +979,10 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
                 branchId: Number(session.branchId),
                 stationId,
                 sessionId: session.id,
+                intentId: orderIntentIdRef.current,
                 payload: validation.data as Record<string, unknown>,
                 requiresApproval: Boolean(approval?.managerUsername || approval?.managerPassword),
-                existingOperationId: pendingOrderSubmissionRef.current?.uuid
+                existingOperationId: matchingExistingId
             });
 
             if (prepared.blockedByUnresolved) {
@@ -960,6 +995,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
 
             pendingOrderSubmissionRef.current = {
                 uuid: clientOrderUuid,
+                intentId: operation.intentId || orderIntentIdRef.current,
                 fingerprint: operation.payloadFingerprint,
                 submittedAt: operation.createdAt,
                 uncertain: operation.status === 'UNCERTAIN'
@@ -974,6 +1010,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
                 discountReason: approval?.discountReason ?? (operation.payload.discountReason as string | undefined)
             };
 
+            hadUncertainAttemptBefore = Boolean(operation.hasUncertainAttempt || operation.status === 'UNCERTAIN');
             await pendingFinancialOperationService.markSubmitting(clientOrderUuid);
             const data = await api<any>('/pos/orders', {
                 method: 'POST',
@@ -1033,8 +1070,20 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
                 } else if ((err as any)?.code === 'DATABASE_EPOCH_MISMATCH' || (err as any)?.code === 'DATABASE_EPOCH_UNVERIFIED') {
                     await pendingFinancialOperationService.markNeedsAttention(activeOperationId, (err as any).code);
                 } else if (isDefinitePreCommitRejection(err)) {
-                    await pendingFinancialOperationService.markRejected(activeOperationId, (err as any)?.code);
-                    pendingOrderSubmissionRef.current = null;
+                    const currentOp = await pendingFinancialOperationService.getById(activeOperationId);
+                    if (!hadUncertainAttemptBefore && currentOp && !currentOp.hasUncertainAttempt && currentOp.status !== 'UNCERTAIN') {
+                        await pendingFinancialOperationService.markRejected(
+                            activeOperationId,
+                            (err as any)?.code,
+                            { serverConfirmedRejection: true }
+                        );
+                        pendingOrderSubmissionRef.current = null;
+                    } else {
+                        await pendingFinancialOperationService.markNeedsAttention(
+                            activeOperationId,
+                            (err as any)?.code || 'OPERATION_UNCERTAIN'
+                        );
+                    }
                 }
             }
             if ((err as any)?.code === 'SESSION_CLOSED') {

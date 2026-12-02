@@ -5,6 +5,8 @@ import type { Database } from 'better-sqlite3';
 import { getJwtSecret } from '../config/security';
 import { resolveDbPath } from '../db/connection';
 import { getOrCreateDatabaseEpoch } from '../db/databaseEpoch';
+import { AppError } from '../errors/errorContract';
+import { AccessScopeService } from './accessScopeService';
 import { BackupService } from './backupService';
 import { DMS_API_COMPATIBILITY } from '@dms/shared';
 
@@ -37,8 +39,50 @@ const safeJson = (value: unknown): string => JSON.stringify(value ?? {});
 export class LanIdentityService {
     private static readonly credentialLifetimeDays = 90;
     private static readonly credentialRotationWindowDays = 7;
+    private static readonly PAIR_WINDOW_MS = 5 * 60_000;
+    private static readonly PAIR_MAX_PER_IP = 5;
+    private static readonly PAIR_MAX_PER_CLIENT = 5;
+    private static readonly PAIR_MAX_GLOBAL = 30;
+    private static readonly MAX_RATE_LIMIT_BUCKETS = 2000;
+    private static readonly pairingAttempts = new Map<string, { count: number; resetAt: number }>();
 
-    constructor(private readonly db: Database) {}
+    private readonly accessScope: AccessScopeService;
+
+    constructor(private readonly db: Database) {
+        this.accessScope = new AccessScopeService(db);
+    }
+
+    static resetPairingRateLimiter(): void {
+        this.pairingAttempts.clear();
+    }
+
+    private static consumePairingRateBucket(key: string, maxAttempts: number): void {
+        const now = Date.now();
+        if (this.pairingAttempts.size > this.MAX_RATE_LIMIT_BUCKETS) {
+            for (const [entryKey, bucket] of this.pairingAttempts.entries()) {
+                if (bucket.resetAt <= now) {
+                    this.pairingAttempts.delete(entryKey);
+                }
+            }
+        }
+        const existing = this.pairingAttempts.get(key);
+        if (!existing || existing.resetAt <= now) {
+            this.pairingAttempts.set(key, { count: 1, resetAt: now + this.PAIR_WINDOW_MS });
+            return;
+        }
+        if (existing.count >= maxAttempts) {
+            const retryAfterSeconds = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+            throw new AppError('PAIRING_RATE_LIMIT_EXCEEDED', 429, { retryAfterSeconds });
+        }
+        existing.count += 1;
+    }
+
+    private assertPairingRateLimit(remoteAddress: string | null | undefined, clientInstallationId: string): void {
+        const normalizedIp = String(remoteAddress || 'unknown').trim() || 'unknown';
+        LanIdentityService.consumePairingRateBucket(`ip:${normalizedIp}`, LanIdentityService.PAIR_MAX_PER_IP);
+        LanIdentityService.consumePairingRateBucket(`client:${clientInstallationId}`, LanIdentityService.PAIR_MAX_PER_CLIENT);
+        LanIdentityService.consumePairingRateBucket('global', LanIdentityService.PAIR_MAX_GLOBAL);
+    }
 
     getServerIdentity(): string {
         const row = this.db.prepare(`
@@ -53,6 +97,8 @@ export class LanIdentityService {
             SELECT completed, onboarding_version FROM system_onboarding WHERE id = 1
         `).get() as { completed?: number; onboarding_version?: number } | undefined;
         const runtime = this.getRuntimeState();
+        const isTlsActive = process.env.DMS_TLS_ENABLED === 'true'
+            && Boolean(process.env.DMS_TLS_KEY_PATH && process.env.DMS_TLS_CERT_PATH);
         return {
             product: 'DMS Restaurant POS',
             serverName: String(process.env.DMS_SERVER_NAME || 'DMS HOST').slice(0, 120),
@@ -66,7 +112,7 @@ export class LanIdentityService {
             browserEnabled: process.env.DMS_SERVE_WEB === 'true',
             maintenanceMode: runtime.maintenanceMode,
             hostLifecycle: runtime.hostLifecycle,
-            transportSecurity: process.env.DMS_TLS_ENABLED === 'true' ? 'TLS' : 'LAN_HTTP',
+            transportSecurity: isTlsActive ? 'TLS' : 'LAN_HTTP',
             timestamp: new Date().toISOString()
         };
     }
@@ -77,6 +123,10 @@ export class LanIdentityService {
         createdBy: number;
         ttlMinutes?: number;
     }) {
+        const scope = this.accessScope.resolveUserScope(input.createdBy);
+        const scopedBranchId = scope.isAdmin
+            ? input.branchId
+            : this.accessScope.resolveRequiredBranch(input.createdBy, input.branchId);
         const ttlMinutes = Math.min(Math.max(Math.floor(input.ttlMinutes || 10), 2), 30);
         const code = String(crypto.randomInt(100000, 1000000));
         const id = crypto.randomUUID();
@@ -85,12 +135,14 @@ export class LanIdentityService {
                 id, code_hash, display_code_suffix, branch_id, station_type,
                 expires_at, created_by
             ) VALUES (?, ?, ?, ?, ?, datetime('now', ?), ?)
-        `).run(id, hmac(code), code.slice(-2), input.branchId, input.stationType, `+${ttlMinutes} minutes`, input.createdBy);
-        this.audit({ userId: input.createdBy, action: 'LAN.PairingCodeCreated', branchId: input.branchId, details: { id, stationType: input.stationType, ttlMinutes } });
-        return { id, code, expiresInSeconds: ttlMinutes * 60, branchId: input.branchId, stationType: input.stationType };
+        `).run(id, hmac(code), code.slice(-2), scopedBranchId, input.stationType, `+${ttlMinutes} minutes`, input.createdBy);
+        this.audit({ userId: input.createdBy, action: 'LAN.PairingCodeCreated', branchId: scopedBranchId, details: { id, stationType: input.stationType, ttlMinutes } });
+        return { id, code, expiresInSeconds: ttlMinutes * 60, branchId: scopedBranchId, stationType: input.stationType };
     }
 
     pair(input: PairingInput, remoteAddress?: string | null) {
+        this.assertPairingRateLimit(remoteAddress, input.clientInstallationId);
+
         const code = String(input.code || '').replace(/\s+/g, '');
         if (!/^\d{6}$/.test(code)) throw new Error('رمز الربط غير صالح.');
         const deviceKey = String(input.deviceKey || '').trim();
@@ -103,6 +155,15 @@ export class LanIdentityService {
                 WHERE code_hash = ? AND used_at IS NULL AND expires_at > datetime('now')
             `).get(hmac(code)) as any;
             if (!pairingCode) throw new Error('رمز الربط منتهي أو مستخدم.');
+
+            const consume = this.db.prepare(`
+                UPDATE workstation_pairing_codes
+                SET used_at = datetime('now')
+                WHERE id = ? AND used_at IS NULL AND expires_at > datetime('now')
+            `).run(pairingCode.id);
+            if (consume.changes !== 1) {
+                throw new Error('رمز الربط منتهي أو مستخدم.');
+            }
 
             const collision = this.db.prepare(`
                 SELECT id, installation_id, device_key, state
@@ -127,7 +188,6 @@ export class LanIdentityService {
                 input.clientInstallationId, pairingCode.station_type, safeJson(input.capabilities),
                 hmac(credential), safeJson({ pairedFrom: remoteAddress || null })
             );
-            this.db.prepare(`UPDATE workstation_pairing_codes SET used_at = datetime('now') WHERE id = ? AND used_at IS NULL`).run(pairingCode.id);
             this.audit({ action: 'LAN.WorkstationPaired', branchId: pairingCode.branch_id, deviceId: deviceKey, details: { workstationId: id, stationType: pairingCode.station_type, remoteAddress } });
             const credentialRow = this.db.prepare('SELECT credential_expires_at FROM workstations WHERE id = ?')
                 .get(id) as { credential_expires_at: string };
@@ -219,23 +279,40 @@ export class LanIdentityService {
         return { credential, credentialExpiresAt: row.credential_expires_at };
     }
 
-    listWorkstations() {
+    listWorkstations(actorUserId?: number) {
+        let branchFilter: number | null = null;
+        if (actorUserId !== undefined) {
+            const scope = this.accessScope.resolveUserScope(actorUserId);
+            if (!scope.isAdmin) {
+                branchFilter = this.accessScope.resolveRequiredBranch(actorUserId);
+            }
+        }
+        const whereClause = branchFilter !== null ? 'WHERE branch_id = ?' : '';
+        const params = branchFilter !== null ? [branchFilter] : [];
         return this.db.prepare(`
             SELECT id, installation_id, name, device_key, branch_id, station_type,
                    capabilities_json, state, revoked_at, last_seen_at, created_at, updated_at,
                    credential_issued_at, credential_expires_at, credential_rotation_count,
                    CASE WHEN state = 'ACTIVE' AND last_seen_at >= datetime('now', '-90 seconds') THEN 1 ELSE 0 END AS is_online
             FROM workstations
+            ${whereClause}
             ORDER BY state = 'ACTIVE' DESC, last_seen_at DESC, created_at DESC
-        `).all().map((row: any) => ({
+        `).all(...params).map((row: any) => ({
             ...row,
             capabilities: (() => { try { return JSON.parse(row.capabilities_json || '{}'); } catch { return {}; } })()
         }));
     }
 
     revokeWorkstation(id: string, userId: number) {
+        const scope = this.accessScope.resolveUserScope(userId);
         const row = this.db.prepare('SELECT device_key, branch_id FROM workstations WHERE id = ?').get(id) as any;
         if (!row) throw new Error('المحطة غير موجودة.');
+        if (!scope.isAdmin && (row.branch_id === null || Number(row.branch_id) !== Number(scope.branchId))) {
+            throw new AppError('BRANCH_ACCESS_DENIED', 403, {
+                userBranchId: scope.branchId,
+                resourceBranchId: row.branch_id ?? null
+            });
+        }
         this.db.prepare(`
             UPDATE workstations
             SET state = 'REVOKED', revoked_at = datetime('now'), is_active = 0,
@@ -300,8 +377,15 @@ export class LanIdentityService {
         `).run(processId);
     }
 
-    getDashboard() {
-        const workstations = this.listWorkstations() as any[];
+    getDashboard(actorUserId?: number) {
+        let branchFilter: number | null = null;
+        if (actorUserId !== undefined) {
+            const scope = this.accessScope.resolveUserScope(actorUserId);
+            if (!scope.isAdmin) {
+                branchFilter = this.accessScope.resolveRequiredBranch(actorUserId);
+            }
+        }
+        const workstations = this.listWorkstations(actorUserId) as any[];
         const integrityRows = this.db.pragma('quick_check') as Array<Record<string, unknown>>;
         const integrity = integrityRows.every(row => Object.values(row).every(value => String(value).toLowerCase() === 'ok'));
         let disk: { freeBytes: number; totalBytes: number } | null = null;
@@ -314,12 +398,27 @@ export class LanIdentityService {
         } catch { /* diagnostics may be unavailable on older Windows builds */ }
         let lastBackup = null;
         try { lastBackup = new BackupService(this.db).listBackups()[0] || null; } catch { /* no backup directory yet */ }
-        const kds = this.db.prepare(`SELECT COUNT(*) AS count FROM kitchen_tickets WHERE status NOT IN ('READY', 'SERVED', 'CANCELLED')`).get() as any;
-        const printers = this.db.prepare(`
-            SELECT COUNT(*) AS configured,
-                   SUM(CASE WHEN is_active = 1 AND (last_seen_at IS NULL OR last_seen_at >= datetime('now', '-5 minutes')) THEN 1 ELSE 0 END) AS available
-            FROM printers
-        `).get() as any;
+        const kds = branchFilter !== null
+            ? this.db.prepare(`
+                SELECT COUNT(*) AS count
+                FROM kitchen_tickets kt
+                JOIN orders o ON o.id = kt.order_id
+                WHERE kt.status NOT IN ('READY', 'SERVED', 'CANCELLED')
+                  AND o.branch_id = ?
+            `).get(branchFilter) as any
+            : this.db.prepare(`SELECT COUNT(*) AS count FROM kitchen_tickets WHERE status NOT IN ('READY', 'SERVED', 'CANCELLED')`).get() as any;
+        const printers = branchFilter !== null
+            ? this.db.prepare(`
+                SELECT COUNT(*) AS configured,
+                       SUM(CASE WHEN is_active = 1 AND (last_seen_at IS NULL OR last_seen_at >= datetime('now', '-5 minutes')) THEN 1 ELSE 0 END) AS available
+                FROM printers
+                WHERE branch_id IS NULL OR branch_id = ?
+            `).get(branchFilter) as any
+            : this.db.prepare(`
+                SELECT COUNT(*) AS configured,
+                       SUM(CASE WHEN is_active = 1 AND (last_seen_at IS NULL OR last_seen_at >= datetime('now', '-5 minutes')) THEN 1 ELSE 0 END) AS available
+                FROM printers
+            `).get() as any;
         return {
             server: this.getServerInfo(),
             runtime: this.getRuntimeState(),

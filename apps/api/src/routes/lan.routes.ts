@@ -6,6 +6,7 @@ import { authenticateDeviceAgent } from '../middleware/deviceAgent';
 import { requirePermission } from '../middleware/rbac';
 import { PERMISSIONS } from '../config/permissions';
 import { LanIdentityService } from '../services/lanIdentityService';
+import { AppError, sendAppError } from '../errors/errorContract';
 
 const pairingCodeSchema = z.object({
     branchId: z.number().int().positive().nullable().default(null),
@@ -30,6 +31,13 @@ export async function lanRoutes(fastify: FastifyInstance) {
         try {
             return service.pair(pairSchema.parse(request.body), request.ip);
         } catch (error: any) {
+            if (error instanceof AppError) {
+                const details = !Array.isArray(error.details) ? error.details : undefined;
+                if (error.code === 'PAIRING_RATE_LIMIT_EXCEEDED' && details?.retryAfterSeconds) {
+                    reply.header('Retry-After', String(details.retryAfterSeconds));
+                }
+                return sendAppError(reply, error);
+            }
             return reply.code(400).send({ error: error.message || 'تعذر ربط محطة العمل.' });
         }
     });
@@ -54,11 +62,11 @@ export async function lanRoutes(fastify: FastifyInstance) {
 
     fastify.get('/lan/workstations', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.LAN_MANAGE_DEVICES)]
-    }, async () => ({ items: service.listWorkstations() }));
+    }, async (request) => ({ items: service.listWorkstations(request.user?.userId) }));
 
     fastify.get('/lan/dashboard', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.LAN_MANAGE_DEVICES)]
-    }, async () => service.getDashboard());
+    }, async (request) => service.getDashboard(request.user?.userId));
 
     fastify.post('/lan/workstations/:id/revoke', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.LAN_MANAGE_DEVICES)]
@@ -68,6 +76,7 @@ export async function lanRoutes(fastify: FastifyInstance) {
             const id = z.string().uuid().parse((request.params as any).id);
             return service.revokeWorkstation(id, request.user.userId);
         } catch (error: any) {
+            if (error instanceof AppError) return sendAppError(reply, error);
             return reply.code(400).send({ error: error.message || 'تعذر إلغاء المحطة.' });
         }
     });

@@ -7,8 +7,8 @@ process.env.DMS_DB_PATH = ':memory:';
 process.env.NODE_ENV = 'test';
 
 const { getDB, resetDB } = require('../src/database');
+const { AuthService } = require('../src/services/auth');
 const { onboardingRoutes } = require('../src/routes/onboarding.routes');
-const { getJwtSecret } = require('../src/config/security');
 
 test('onboarding edit mode rejects a non-manager user before exposing restaurant settings', async () => {
     resetDB();
@@ -20,14 +20,8 @@ test('onboarding edit mode rejects a non-manager user before exposing restaurant
             VALUES ('wizard-cashier', 'unused', 'cashier', 1, 1, 0, 0)
         `).run().lastInsertRowid);
         await app.register(onboardingRoutes);
-        const token = jwt.sign({
-            userId: cashierId,
-            username: 'wizard-cashier',
-            role: 'cashier',
-            branchId: 1,
-            mustChangePassword: false,
-            tokenVersion: 0
-        }, getJwtSecret(), { expiresIn: '5m' });
+        const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(cashierId);
+        const token = AuthService.generateTokens(userRow).accessToken;
         const response = await app.inject({
             method: 'GET',
             url: '/onboarding/edit-status',

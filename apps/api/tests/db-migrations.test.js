@@ -716,7 +716,8 @@ test('migration 0077 upgrades cleanly from 0076 preserving legacy orders, return
         const existingRole = db.prepare("SELECT id FROM roles LIMIT 1").get();
         const roleId = existingRole
             ? existingRole.id
-            : (() => { db.prepare("INSERT INTO roles (id, name, permissions) VALUES ('admin', 'Admin', '[]')").run(); return 'admin'; })();
+            : (() => { db.prepare("INSERT INTO roles (id, name) VALUES ('admin', 'Admin')").run(); return 'admin'; })();
+        db.prepare("INSERT OR IGNORE INTO roles (id, name) VALUES ('admin', 'Admin')").run();
         const existingUser = db.prepare('SELECT id FROM users LIMIT 1').get();
         const userId = existingUser
             ? Number(existingUser.id)
@@ -764,6 +765,24 @@ test('migration 0077 upgrades cleanly from 0076 preserving legacy orders, return
         const legacyRet = db.prepare("SELECT strict_lineage_version, total_refund FROM returns WHERE id = 'RET-0076-UPG'").get();
         assert.equal(legacyRet.total_refund, 50);
         assert.equal(legacyRet.strict_lineage_version, 1);
+
+        // Verify 0078 schema artifacts & strict BACKUP.* grants
+        assert.ok(upgradeResult.applied.includes('0078'));
+        for (const tableName of ['backup_artifacts', 'return_payment_allocations', 'order_print_intents']) {
+            assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(tableName), `Missing table ${tableName}`);
+        }
+        const orderCols = db.prepare('PRAGMA table_info(orders)').all().map(c => c.name);
+        assert.ok(orderCols.includes('account_snapshot_json'));
+        const allocCols = db.prepare('PRAGMA table_info(order_line_inventory_allocations)').all().map(c => c.name);
+        assert.ok(allocCols.includes('is_restorable'));
+        assert.ok(allocCols.includes('movement_type'));
+
+        const backupPerms = db.prepare("SELECT code FROM permissions WHERE code LIKE 'BACKUP.%'").all().map(r => r.code).sort();
+        assert.deepEqual(backupPerms, ['BACKUP.Configure', 'BACKUP.Create', 'BACKUP.Delete', 'BACKUP.Restore', 'BACKUP.View']);
+        const adminBackupGrants = db.prepare("SELECT permission_code FROM role_permissions WHERE role_id = 'admin' AND permission_code LIKE 'BACKUP.%'").all();
+        assert.equal(adminBackupGrants.length, 5);
+        const nonAdminBackupGrants = db.prepare("SELECT permission_code FROM role_permissions WHERE role_id != 'admin' AND permission_code LIKE 'BACKUP.%'").all();
+        assert.equal(nonAdminBackupGrants.length, 0);
     } finally {
         db.close();
         fs.rmSync(dir, { recursive: true, force: true });

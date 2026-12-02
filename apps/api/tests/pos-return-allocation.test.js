@@ -645,3 +645,55 @@ test('1.4.22: split/merge preserves order_line_inventory_allocations, return res
 
     db.close();
 });
+
+test('1.4.23 LOG-04: throws RETURN_PAYMENT_RECONCILIATION_REQUIRED on missing/ambiguous payment linkage instead of defaulting to CASH, and persists return_payment_allocations', async () => {
+    const { db, admin } = createDb();
+    const posService = new POSService(db);
+    const prod = makeProduct(db, 'Audit Juice', 'LOG04-J', 50000);
+    seedProductStock(db, prod, 10, 1);
+    const session = openSession(posService, admin);
+
+    const order = posService.createOrder({
+        sessionId: session.id,
+        items: [{ productId: prod, quantity: 2 }],
+        paymentMethod: 'CARD'
+    }, admin.id);
+    const [line] = orderLinesOf(db, order.orderId);
+
+    // Corrupt original payment row so reconciliation is impossible (no COMPLETED payment with ledger account)
+    db.prepare("UPDATE payments SET status = 'VOID', ledger_account_id = NULL WHERE order_id = ?").run(order.orderId);
+    // Also remove original POS_SALES journal lines so fallback journal inspection cannot uniquely determine settlement account
+    db.prepare("DELETE FROM journal_lines WHERE entry_id IN (SELECT id FROM journal_entries WHERE source_id = ? AND source_type = 'POS_SALES')").run(order.orderId);
+
+    await assert.rejects(
+        () => posService.createReturn({
+            orderId: order.orderId,
+            reason: 'Unreconcilable return',
+            sessionId: session.id,
+            items: [{ orderLineId: line.id, quantity: 1 }]
+        }, admin.id),
+        (err) => err && err.code === 'RETURN_PAYMENT_RECONCILIATION_REQUIRED'
+    );
+
+    // Valid card order writes explicit return_payment_allocations row tied to original card account
+    const cardOrder = posService.createOrder({
+        sessionId: session.id,
+        items: [{ productId: prod, quantity: 1 }],
+        paymentMethod: 'CARD'
+    }, admin.id);
+    const [cardLine] = orderLinesOf(db, cardOrder.orderId);
+    const ret = await posService.createReturn({
+        orderId: cardOrder.orderId,
+        reason: 'Valid card return',
+        sessionId: session.id,
+        items: [{ orderLineId: cardLine.id, quantity: 1 }]
+    }, admin.id);
+
+    const allocs = db.prepare('SELECT method, ledger_account_id, amount FROM return_payment_allocations WHERE return_id = ?').all(ret.returnId);
+    assert.equal(allocs.length, 1);
+    assert.equal(allocs[0].method, 'CARD');
+    assert.equal(allocs[0].amount, 50000);
+    assert.ok(Number(allocs[0].ledger_account_id) > 0);
+
+    db.close();
+});

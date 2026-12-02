@@ -564,3 +564,237 @@ test('1.4.22: voidOrder on recipe meal keeps net Inventory/COGS balanced, reconc
     assert.ok(recon.findings.some(f => f.category === 'UNLINKED_RETURN' && f.entityId === retId));
     assert.ok(recon.findings.some(f => f.category === 'UNPOSTED_RETURN_DRAFT' && f.entityId === retDraftId));
 });
+
+test('1.4.23 SEC-03/SEC-04/SEC-05: enforces branch CoA scoping, rejects manual non-MANUAL sources & extra fields, blocks historical account type changes, and quantizes FX entries', async () => {
+    const Fastify = require('fastify');
+    const { AuthService } = require('../src/services/auth');
+    const { UserService } = require('../src/services/userService');
+    const { accountingRoutes } = require('../src/routes/accounting.routes');
+    const { registerErrorHandling } = require('../src/errors/errorContract');
+    const { getOrCreateDatabaseEpoch, DATABASE_EPOCH_HEADER, INSTALLATION_ID_HEADER } = require('../src/db/databaseEpoch');
+
+    const { resetDB, getDB } = require('../src/database');
+    resetDB();
+    const db = getDB();
+    db.prepare("INSERT OR IGNORE INTO branches (id, name) VALUES (2, 'Branch Two')").run();
+    const accounting = new AccountingService(db);
+    const admin = db.prepare("SELECT * FROM users WHERE username = 'admin'").get();
+    db.prepare('UPDATE users SET must_change_password = 0 WHERE id = ?').run(admin.id);
+
+    const cash = db.prepare("SELECT id FROM accounts WHERE code = '1010'").get();
+    const sales = db.prepare("SELECT id FROM accounts WHERE code = '4100'").get();
+    const branch2AccId = Number(db.prepare("INSERT INTO accounts (code, name, type, branch_id, is_active) VALUES ('1910', 'Branch 2 Cash', 'ASSET', 2, 1)").run().lastInsertRowid);
+    const branch1AccId = Number(db.prepare("INSERT INTO accounts (code, name, type, branch_id, is_active) VALUES ('1911', 'Branch 1 Petty', 'ASSET', 1, 1)").run().lastInsertRowid);
+
+    const users = new UserService(db);
+    const b1Mgr = users.createUser({
+        username: 'acc-b1-mgr',
+        password: 'StrongPass123!',
+        role_id: 'cashier',
+        branch_id: 1,
+        permissions: ['ACC.ViewCOA', 'ACC.EditCOA', 'ACC.CreateJournal', 'ACC.PostJournal']
+    });
+    const b1Row = db.prepare('SELECT * FROM users WHERE id = ?').get(b1Mgr.id);
+    const b1Token = AuthService.generateTokens(b1Row).accessToken;
+    const adminToken = AuthService.generateTokens(admin).accessToken;
+    const epoch = getOrCreateDatabaseEpoch();
+    const inst = db.prepare('SELECT installation_id FROM server_identity WHERE singleton_id = 1').get();
+    const epochHeaders = {
+        [DATABASE_EPOCH_HEADER]: epoch,
+        [INSTALLATION_ID_HEADER]: inst.installation_id
+    };
+
+    const app = Fastify({ logger: false });
+    app.decorate('db', db);
+    registerErrorHandling(app);
+    await app.register(accountingRoutes);
+
+    try {
+        // SEC-03: Branch-1 manager cannot mutate Branch-2 account
+        const putB2 = await app.inject({
+            method: 'PUT',
+            url: `/accounting/accounts/${branch2AccId}`,
+            headers: { authorization: `Bearer ${b1Token}`, ...epochHeaders },
+            payload: { name: 'Hijacked B2 Account' }
+        });
+        assert.equal(putB2.statusCode, 403);
+        assert.equal(putB2.json().code, 'BRANCH_ACCESS_DENIED');
+
+        // SEC-03: Linking parent from different branch fails cleanly
+        const linkMismatch = await app.inject({
+            method: 'POST',
+            url: '/accounting/accounts',
+            headers: { authorization: `Bearer ${adminToken}`, ...epochHeaders },
+            payload: { code: '1912', name: 'Bad Child', type: 'ASSET', branch_id: 1, parent_id: branch2AccId }
+        });
+        assert.equal(linkMismatch.statusCode, 422);
+        assert.equal(linkMismatch.json().code, 'JOURNAL_ACCOUNT_BRANCH_MISMATCH');
+
+        // SEC-04: Rejects non-MANUAL source_type, client source_id/reversed_of, and unknown properties (.strict())
+        const badSourceType = await app.inject({
+            method: 'POST',
+            url: '/accounting/entries',
+            headers: { authorization: `Bearer ${adminToken}`, ...epochHeaders },
+            payload: {
+                date: '2026-06-01',
+                description: 'Spoofed source type',
+                source_type: 'POS_SALES',
+                branch_id: 1,
+                lines: [{ account_id: cash.id, debit: 10, credit: 0 }, { account_id: sales.id, debit: 0, credit: 10 }]
+            }
+        });
+        assert.equal(badSourceType.statusCode, 403);
+        assert.equal(badSourceType.json().code, 'JOURNAL_SOURCE_FORBIDDEN');
+
+        const badExtra = await app.inject({
+            method: 'POST',
+            url: '/accounting/entries',
+            headers: { authorization: `Bearer ${adminToken}`, ...epochHeaders },
+            payload: {
+                date: '2026-06-01',
+                description: 'Extra property',
+                unexpectedField: 123,
+                lines: [{ account_id: cash.id, debit: 10, credit: 0 }, { account_id: sales.id, debit: 0, credit: 10 }]
+            }
+        });
+        assert.equal(badExtra.statusCode, 422);
+
+        // SEC-04: Rejects posting a branch-1 entry against a branch-2 account
+        assert.throws(() => accounting.createJournalEntry({
+            date: '2026-06-01',
+            description: 'Cross-branch line',
+            source_type: 'MANUAL',
+            branch_id: 1,
+            lines: [
+                { account_id: branch2AccId, debit: 50, credit: 0 },
+                { account_id: sales.id, debit: 0, credit: 50 }
+            ]
+        }), (err) => err && err.code === 'JOURNAL_ACCOUNT_BRANCH_MISMATCH');
+
+        // SEC-05: Account with posted journal entry rejects changing type; FX journal balances cleanly
+        db.prepare("INSERT OR IGNORE INTO currencies (code, name, symbol, decimal_places, is_base, is_active) VALUES ('USD', 'US Dollar', '$', 2, 0, 1)").run();
+        const fxEntry = accounting.createJournalEntry({
+            date: '2026-06-01',
+            description: 'FX Quantized Entry',
+            source_type: 'MANUAL',
+            branch_id: 1,
+            currency_code: 'USD',
+            exchange_rate: 12345.67,
+            lines: [
+                { account_id: branch1AccId, debit: 12.34, credit: 0 },
+                { account_id: sales.id, debit: 0, credit: 12.34 }
+            ]
+        }, { createdBy: admin.id });
+        accounting.postEntry(fxEntry.id);
+        const fxTotals = db.prepare('SELECT ROUND(SUM(base_debit - base_credit), 6) AS diff FROM journal_lines WHERE entry_id = ?').get(fxEntry.id);
+        assert.equal(fxTotals.diff, 0);
+
+        assert.throws(
+            () => accounting.updateAccount(branch1AccId, { type: 'EXPENSE' }),
+            (err) => err && err.code === 'JOURNAL_VALIDATION_FAILED'
+        );
+    } finally {
+        await app.close();
+    }
+});
+
+test('1.4.23 LOG-05/LOG-06/LOG-08: CoA snapshot keeps void/return immune to setting edits, void posts COGS adjustment for cooked items, and print intents survive SSE errors', async () => {
+    const { POSService } = require('../src/services/pos.service');
+    const { InventoryService } = require('../src/services/inventoryService');
+    const { PrintingService } = require('../src/services/printingService');
+    const { RealtimeService } = require('../src/services/realtime.service');
+
+    const { db, settings } = setupEnv();
+    const admin = db.prepare("SELECT * FROM users WHERE username = 'admin'").get();
+    const pos = new POSService(db);
+    const inv = new InventoryService(db);
+    const printing = new PrintingService(db);
+
+    const printer = printing.createPrinter({
+        name: 'Receipt Printer',
+        branch_id: 1,
+        type: 'WINDOWS',
+        target: 'CASHIER',
+        windows_printer_name: 'RCP-TEST',
+        device_id: 'LOG-568-ST',
+        paper_width: 80,
+        is_active: true
+    });
+    printing.createRoute({ scope_type: 'DEFAULT', scope_value: null, job_type: 'RECEIPT', branch_id: 1, printer_id: printer.id, is_active: true });
+
+    const catRow = db.prepare('SELECT id FROM categories LIMIT 1').get();
+    const catId = catRow ? catRow.id : Number(db.prepare("INSERT INTO categories (name) VALUES ('Meals')").run().lastInsertRowid);
+    const cookedId = Number(db.prepare(`
+        INSERT INTO products (name, sku, price, cost, type, category_id, is_active)
+        VALUES ('Cooked Burger', 'COOK-1', 100, 0, 'FINISHED_GOOD', ?, 1)
+    `).run(catId).lastInsertRowid);
+    const pattyId = Number(db.prepare(`
+        INSERT INTO products (name, sku, price, cost, type, category_id, is_active)
+        VALUES ('Beef Patty', 'PATTY-1', 0, 25, 'RAW_MATERIAL', ?, 1)
+    `).run(catId).lastInsertRowid);
+    db.prepare('INSERT INTO recipes (product_id, ingredient_id, quantity, waste_percent) VALUES (?, ?, 1, 0)').run(cookedId, pattyId);
+    inv.stockIn({ branchId: 1, productId: pattyId, quantity: 10, unitCost: 25, referenceId: 'PO-PATTY' });
+
+    const session = pos.openSession({ userId: admin.id, branchId: 1, openingCash: 0, stationId: 'LOG-568-ST' });
+
+    // LOG-08: Simulate SSE listener throw; order & print intent commit cleanly without duplicate print jobs on replay
+    const origEmit = RealtimeService.emit;
+    RealtimeService.emit = () => { throw new Error('Simulated SSE failure'); };
+    const opUuid = randomUUID();
+    let order1;
+    try {
+        order1 = await pos.submitOrder({
+            sessionId: session.id,
+            clientOrderUuid: opUuid,
+            orderType: 'TAKEAWAY',
+            paymentMethod: 'CASH',
+            printNow: true,
+            printTypes: ['RECEIPT'],
+            items: [{ productId: cookedId, quantity: 1 }]
+        }, admin.id);
+    } finally {
+        RealtimeService.emit = origEmit;
+    }
+
+    const intentRow = db.prepare('SELECT status, requested_types_json FROM order_print_intents WHERE order_id = ?').get(order1.orderId);
+    assert.ok(intentRow);
+    assert.equal(intentRow.status, 'DISPATCHED');
+
+    // Replaying identical clientOrderUuid returns same order without extra print jobs
+    const replay = await pos.submitOrder({
+        sessionId: session.id,
+        clientOrderUuid: opUuid,
+        orderType: 'TAKEAWAY',
+        paymentMethod: 'CASH',
+        printNow: true,
+        printTypes: ['RECEIPT'],
+        items: [{ productId: cookedId, quantity: 1 }]
+    }, admin.id);
+    assert.equal(replay.orderId, order1.orderId);
+    assert.equal(db.prepare('SELECT COUNT(*) AS cnt FROM print_jobs').get().cnt, 1);
+
+    // LOG-05: Mutate CoA revenue mapping to invalid/different account AFTER order committed
+    const accSnapshotBefore = db.prepare('SELECT account_snapshot_json FROM orders WHERE id = ?').get(order1.orderId);
+    assert.ok(accSnapshotBefore?.account_snapshot_json);
+    const accCfg = settings.getSettings('accounting') || {};
+    accCfg.chartOfAccountsMapping = { ...(accCfg.chartOfAccountsMapping || {}), revenue: '9998-INVALID', cogs: '9997-INVALID' };
+    db.prepare("UPDATE settings SET value = ? WHERE key = 'accounting'").run(JSON.stringify(accCfg));
+
+    // LOG-05 + LOG-06: Voiding still succeeds using captured account_snapshot_json AND posts POS_VOID_COGS_ADJUSTMENT for non-restorable recipe consumption
+    const { AuthService } = require('../src/services/auth');
+    db.prepare(`
+        INSERT INTO users (username, password_hash, role_id, branch_id, is_active, must_change_password)
+        VALUES ('void-mgr', ?, 'admin', 1, 1, 0)
+    `).run(AuthService.hashPassword('StrongPass123!'));
+    await pos.voidOrder({
+        orderId: order1.orderId,
+        reason: 'Customer cancelled cooked order',
+        managerUsername: 'void-mgr',
+        managerPassword: 'StrongPass123!'
+    }, admin.id);
+    const adjEntries = db.prepare("SELECT id, posted FROM journal_entries WHERE source_type = 'POS_VOID_COGS_ADJUSTMENT' AND source_id = ?").all(order1.orderId);
+    assert.equal(adjEntries.length, 1);
+    const adjLines = db.prepare('SELECT SUM(debit) AS debit, SUM(credit) AS credit FROM journal_lines WHERE entry_id = ?').get(adjEntries[0].id);
+    assert.equal(adjLines.debit, 25);
+    assert.equal(adjLines.credit, 25);
+});

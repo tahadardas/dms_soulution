@@ -4,6 +4,8 @@ let recoveryRequired = false;
 let restoreAwaitingFinalization = false;
 let printingPaused = false;
 let printingTickBusy = false;
+let zReportTickBusy = false;
+let hostHeartbeatBusy = false;
 let activeMutatingOperations = 0;
 let activeDbOperations = 0;
 let restartHandler: (() => Promise<void> | void) | null = null;
@@ -80,6 +82,8 @@ export function resetLifecycleState(options: { preserveRestoreLock?: boolean } =
         printingPaused = false;
     }
     printingTickBusy = false;
+    zReportTickBusy = false;
+    hostHeartbeatBusy = false;
     activeMutatingOperations = 0;
     activeDbOperations = 0;
 }
@@ -118,9 +122,23 @@ export function setPrintingTickBusy(busy: boolean): void {
     printingTickBusy = busy;
 }
 
+export function setZReportTickBusy(busy: boolean): void {
+    zReportTickBusy = busy;
+}
+
+export function setHostHeartbeatBusy(busy: boolean): void {
+    hostHeartbeatBusy = busy;
+}
+
 export async function waitForRestoreDrain(timeoutMs = 10_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
-    while (activeMutatingOperations > 0 || activeDbOperations > 0 || printingTickBusy) {
+    while (
+        activeMutatingOperations > 0
+        || activeDbOperations > 0
+        || printingTickBusy
+        || zReportTickBusy
+        || hostHeartbeatBusy
+    ) {
         if (Date.now() >= deadline) {
             throw new Error('Timed out waiting for active operations and print queue to drain before restore');
         }

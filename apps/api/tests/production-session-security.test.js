@@ -771,3 +771,72 @@ test('1.4.22: financial routes enforce epoch headers, submitOrder coupon retry p
     assert.equal(okRes.statusCode, 200);
     await app.close();
 });
+
+test('1.4.23 EPOCH: financial mutation guard covers accounting entries and order split/edit/transfer routes', async () => {
+    const Fastify = require('fastify');
+    const { registerErrorHandling } = require('../src/errors/errorContract');
+    const { DATABASE_EPOCH_HEADER, INSTALLATION_ID_HEADER, getOrCreateDatabaseEpoch, isProtectedFinancialMutationRoute } = require('../src/db/databaseEpoch');
+    const { accountingRoutes } = require('../src/routes/accounting.routes');
+
+    assert.equal(isProtectedFinancialMutationRoute('POST', '/accounting/entries'), true);
+    assert.equal(isProtectedFinancialMutationRoute('POST', '/pos/orders/ord-1/split'), true);
+    assert.equal(isProtectedFinancialMutationRoute('POST', '/pos/orders/ord-1/edit'), true);
+    assert.equal(isProtectedFinancialMutationRoute('POST', '/inventory/waste'), true);
+    assert.equal(isProtectedFinancialMutationRoute('POST', '/sales-invoices'), true);
+    assert.equal(isProtectedFinancialMutationRoute('POST', '/auth/login'), false);
+
+    const db = openTestDb();
+    seedUsersAndProducts(db);
+    const admin = db.prepare("SELECT * FROM users WHERE username = 'admin'").get();
+    db.prepare('UPDATE users SET must_change_password = 0 WHERE id = ?').run(admin.id);
+    const token = AuthService.generateTokens(admin).accessToken;
+    const cash = db.prepare("SELECT id FROM accounts WHERE code = '1010'").get();
+    const sales = db.prepare("SELECT id FROM accounts WHERE code = '4100'").get();
+    const inst = db.prepare('SELECT installation_id FROM server_identity WHERE singleton_id = 1').get();
+    const epoch = getOrCreateDatabaseEpoch();
+
+    const app = Fastify({ logger: false });
+    app.decorate('db', db);
+    registerErrorHandling(app);
+    const { assertFinancialRequestIdentity } = require('../src/db/databaseEpoch');
+    app.addHook('onRequest', async (request, reply) => {
+        if (isProtectedFinancialMutationRoute(request.method, request.url)) {
+            try {
+                assertFinancialRequestIdentity(request.headers, db);
+            } catch (err) {
+                return reply.status(err.statusCode || 409).send({ code: err.code, error: err.message });
+            }
+        }
+    });
+    await app.register(accountingRoutes);
+
+    const missingEpoch = await app.inject({
+        method: 'POST',
+        url: '/accounting/entries',
+        headers: { authorization: `Bearer ${token}` },
+        payload: {
+            date: '2026-06-01',
+            description: 'Missing epoch test',
+            lines: [{ account_id: cash.id, debit: 50, credit: 0 }, { account_id: sales.id, debit: 0, credit: 50 }]
+        }
+    });
+    assert.equal(missingEpoch.statusCode, 409);
+    assert.equal(missingEpoch.json().code, 'DATABASE_EPOCH_UNVERIFIED');
+
+    const withEpoch = await app.inject({
+        method: 'POST',
+        url: '/accounting/entries',
+        headers: {
+            authorization: `Bearer ${token}`,
+            [DATABASE_EPOCH_HEADER]: epoch,
+            [INSTALLATION_ID_HEADER]: inst.installation_id
+        },
+        payload: {
+            date: '2026-06-01',
+            description: 'With epoch test',
+            lines: [{ account_id: cash.id, debit: 50, credit: 0 }, { account_id: sales.id, debit: 0, credit: 50 }]
+        }
+    });
+    assert.equal(withEpoch.statusCode, 200);
+    await app.close();
+});

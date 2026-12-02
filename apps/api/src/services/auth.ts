@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { createHash, randomUUID } from 'crypto';
 import { getDB } from '../database';
 import { getJwtSecret, getRefreshSecret, getRecoveryCode } from '../config/security';
+import { getOrCreateDatabaseEpoch } from '../db/databaseEpoch';
 import { AuditService } from './audit';
 import { PermissionService } from './permissionService';
 import { assertStrongPassword } from '../security/passwordPolicy';
@@ -33,6 +34,7 @@ export interface TokenPayload {
     branchId?: number;
     mustChangePassword?: boolean;
     tokenVersion: number;
+    databaseEpoch?: string;
     sid?: string;
     jti?: string;
 }
@@ -150,6 +152,10 @@ export class AuthService {
             if (Number(user.token_version || 0) !== Number(payload.tokenVersion)) {
                 throw new Error('Token has been revoked');
             }
+            const currentEpoch = getOrCreateDatabaseEpoch();
+            if (!payload.databaseEpoch || payload.databaseEpoch !== currentEpoch) {
+                throw new Error('AUTH_SESSION_EPOCH_MISMATCH');
+            }
 
             if (!payload.sid || !this.hasAuthSessionsTable()) {
                 throw new Error('Refresh rejected: missing session');
@@ -210,6 +216,7 @@ export class AuthService {
     static generateTokens(user: User, context?: AuthSessionContext) {
         const sid = context?.sid || randomUUID();
         const jti = randomUUID();
+        const databaseEpoch = getOrCreateDatabaseEpoch();
         const payload: TokenPayload = {
             userId: user.id,
             username: user.username,
@@ -217,6 +224,7 @@ export class AuthService {
             branchId: user.branch_id,
             mustChangePassword: Number(user.must_change_password || 0) === 1,
             tokenVersion: Number(user.token_version || 0),
+            databaseEpoch,
             sid,
             jti
         };

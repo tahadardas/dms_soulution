@@ -366,3 +366,59 @@ test('1.4.22: processReturn uses exact order_line_inventory_allocations, respect
 
     db.close();
 });
+
+test('1.4.23 LOG-07: records inventory_recognition_kind & is_restorable across DIRECT, RECIPE, and NON_STOCK items', () => {
+    const { db, admin } = createDb();
+    const { randomUUID } = require('node:crypto');
+    const inventoryService = new InventoryService(db);
+    const posService = new POSService(db);
+
+    const directId = createProduct(db, 'Cola Can', 'REC-DIRECT-1', 'FINISHED_GOOD', 0, 10);
+    const serviceId = createProduct(db, 'Delivery Fee', 'REC-SVC-1', 'SERVICE', 0, 15);
+    const rawId = createProduct(db, 'Flour', 'REC-RAW-1', 'RAW_MATERIAL', 0, 0);
+    const cookedId = createProduct(db, 'Bread', 'REC-COOK-1', 'FINISHED_GOOD', 0, 20);
+    db.prepare('INSERT INTO recipes (product_id, ingredient_id, quantity, waste_percent) VALUES (?, ?, 2, 0)').run(cookedId, rawId);
+
+    inventoryService.stockIn({ branchId: 1, productId: directId, quantity: 5, unitCost: 4, referenceId: 'PO-REC-1' });
+    inventoryService.stockIn({ branchId: 1, productId: rawId, quantity: 10, unitCost: 3, referenceId: 'PO-REC-2' });
+
+    const session = posService.openSession({ userId: admin.id, branchId: 1, openingCash: 0, stationId: 'REC-ST' });
+    const order = posService.createOrder({
+        sessionId: session.id,
+        items: [
+            { productId: directId, quantity: 1 },
+            { productId: serviceId, quantity: 1 },
+            { productId: cookedId, quantity: 1 }
+        ]
+    }, admin.id);
+
+    const lines = db.prepare('SELECT id, product_id, inventory_recognition_kind FROM order_lines WHERE order_id = ?').all(order.orderId);
+    const byProd = new Map(lines.map(l => [l.product_id, l]));
+    assert.equal(byProd.get(directId).inventory_recognition_kind, 'DIRECT');
+    assert.equal(byProd.get(serviceId).inventory_recognition_kind, 'NON_STOCK');
+    assert.equal(byProd.get(cookedId).inventory_recognition_kind, 'RECIPE');
+
+    const cookedAlloc = db.prepare('SELECT movement_type, is_restorable FROM order_line_inventory_allocations WHERE order_line_id = ?').get(byProd.get(cookedId).id);
+    assert.equal(cookedAlloc.movement_type, 'RECIPE_CONSUMPTION');
+    assert.equal(cookedAlloc.is_restorable, 0);
+
+    // Non-restorable recipe return must skip physical restock and return zero inventory recovery cost
+    const retRecipe = inventoryService.processReturn(cookedId, 1, randomUUID(), 1, admin.id, undefined, {
+        originalOrderId: order.orderId,
+        orderLineId: byProd.get(cookedId).id
+    });
+    assert.equal(retRecipe.totalCost, 0);
+    assert.equal(inventoryService.getStockLevel({ branchId: 1, productId: rawId }).quantityOnHand, 8);
+
+    // Direct stock line whose allocation was wiped must fail with INVENTORY_LINEAGE_REVIEW_REQUIRED (not fall back to current WAC)
+    db.prepare('DELETE FROM order_line_inventory_allocations WHERE order_line_id = ?').run(byProd.get(directId).id);
+    assert.throws(
+        () => inventoryService.processReturn(directId, 1, randomUUID(), 1, admin.id, undefined, {
+            originalOrderId: order.orderId,
+            orderLineId: byProd.get(directId).id
+        }),
+        (err) => err && err.code === 'INVENTORY_LINEAGE_REVIEW_REQUIRED'
+    );
+
+    db.close();
+});

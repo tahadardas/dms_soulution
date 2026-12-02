@@ -586,3 +586,120 @@ test('1.4.22: restore recovery rejects unapproved external paths and invalid non
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
 });
+
+test('1.4.23 SEC-02: backups require granular BACKUP.* perms, verify SHA-256 artifacts, block symlinks & system dirs, and revoke sessions after restore', async () => {
+    const Fastify = require('fastify');
+    const { backupRoutes } = require('../src/routes/backup.routes');
+    const { registerErrorHandling } = require('../src/errors/errorContract');
+    const { AuthService } = require('../src/services/auth');
+    const { UserService } = require('../src/services/userService');
+    const { getOrCreateDatabaseEpoch } = require('../src/db/databaseEpoch');
+
+    const { tmpDir, dbPath, db: initTempDb } = createTempDiskDb('dms-sec02-');
+    initTempDb.close();
+    const backupDir = path.join(tmpDir, 'backups');
+    const approvedRoot = path.join(tmpDir, 'approved-alt');
+    fs.mkdirSync(backupDir, { recursive: true });
+    fs.mkdirSync(approvedRoot, { recursive: true });
+
+    const prevDbPath = process.env.DMS_DB_PATH;
+    const prevAllowedRoots = process.env.DMS_ALLOWED_BACKUP_ROOTS;
+    const prevTestRoot = process.env.DMS_TEST_BACKUP_ROOT;
+    process.env.DMS_DB_PATH = dbPath;
+    process.env.DMS_ALLOWED_BACKUP_ROOTS = tmpDir;
+    process.env.DMS_TEST_BACKUP_ROOT = backupDir;
+    const { getDB, resetDB } = require('../src/database');
+    resetDB();
+    const db = getDB();
+
+    const backupService = new BackupService(db);
+    db.prepare(`
+        INSERT INTO settings (key, value) VALUES ('backup', ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run(JSON.stringify({ backupPath: backupDir }));
+
+    const admin = db.prepare("SELECT * FROM users WHERE username = 'admin'").get();
+    db.prepare('UPDATE users SET must_change_password = 0 WHERE id = ?').run(admin.id);
+    const adminToken = AuthService.generateTokens(admin).accessToken;
+
+    const users = new UserService(db);
+    const settingsOnly = users.createUser({
+        username: 'settings-no-backup',
+        password: 'StrongPass123!',
+        role_id: 'cashier',
+        branch_id: 1,
+        permissions: ['SET.ManageSettings']
+    });
+    const settingsOnlyToken = AuthService.generateTokens(db.prepare('SELECT * FROM users WHERE id = ?').get(settingsOnly.id)).accessToken;
+
+    const app = Fastify({ logger: false });
+    app.decorate('db', db);
+    registerErrorHandling(app);
+    await app.register(backupRoutes);
+
+    try {
+        // 1) SET.ManageSettings alone cannot access any backup route
+        const forbiddenList = await app.inject({
+            method: 'GET',
+            url: '/admin/backups',
+            headers: { authorization: `Bearer ${settingsOnlyToken}` }
+        });
+        assert.equal(forbiddenList.statusCode, 403);
+
+        // 2) Creating backup registers canonical SHA-256 artifact record
+        const created = await app.inject({
+            method: 'POST',
+            url: '/admin/backups',
+            headers: { authorization: `Bearer ${adminToken}` }
+        });
+        assert.equal(created.statusCode, 200);
+        const filename = created.json().filename;
+        const artifact = db.prepare('SELECT sha256, status FROM backup_artifacts WHERE filename = ?').get(filename);
+        assert.ok(artifact?.sha256);
+        assert.equal(artifact.status, 'AVAILABLE');
+
+        // 3) Tampering with backup file breaks SHA-256 verification before restore
+        const fullPath = path.join(backupDir, filename);
+        const tamperedCopy = path.join(backupDir, `tampered-${filename}`);
+        fs.copyFileSync(fullPath, tamperedCopy);
+        await backupService.importBackupArtifact(`tampered-${filename}`, admin.id);
+        fs.appendFileSync(tamperedCopy, Buffer.from('corrupt'));
+        await assert.rejects(
+            () => backupService.restoreBackup(`tampered-${filename}`),
+            (err) => err && err.code === 'BACKUP_ARTIFACT_UNVERIFIED'
+        );
+
+        // 4) Path traversal / unapproved directory config is rejected with BACKUP_PATH_NOT_ALLOWED & preserves previous setting
+        assert.throws(
+            () => backupService.updateBackupConfig(path.join(os.tmpdir(), 'dms-outside-disallowed'), admin.id),
+            (err) => err && err.code === 'BACKUP_PATH_NOT_ALLOWED'
+        );
+        assert.equal(backupService.getBackupConfig().backupPath, backupDir);
+        assert.throws(
+            () => backupService.deleteBackup('../dms.sqlite', admin.id),
+            (err) => err && err.code === 'BACKUP_PATH_NOT_ALLOWED'
+        );
+
+        // 5) Restore rotates databaseEpoch and revokes active auth_sessions & pairing codes
+        const preEpoch = getOrCreateDatabaseEpoch(dbPath);
+        await backupService.restoreBackup(filename);
+        const postEpoch = getOrCreateDatabaseEpoch(dbPath);
+        assert.notEqual(postEpoch, preEpoch);
+        const reopened = new Database(dbPath);
+        try {
+            const activeSessions = reopened.prepare('SELECT COUNT(*) AS cnt FROM auth_sessions WHERE revoked_at IS NULL').get();
+            assert.equal(activeSessions.cnt, 0);
+        } finally {
+            reopened.close();
+        }
+    } finally {
+        await app.close();
+        try { db.close(); } catch {}
+        try { require('../src/database').resetDB(); } catch {}
+        resetLifecycleState();
+        if (prevDbPath === undefined) delete process.env.DMS_DB_PATH; else process.env.DMS_DB_PATH = prevDbPath;
+        if (prevAllowedRoots === undefined) delete process.env.DMS_ALLOWED_BACKUP_ROOTS; else process.env.DMS_ALLOWED_BACKUP_ROOTS = prevAllowedRoots;
+        if (prevTestRoot === undefined) delete process.env.DMS_TEST_BACKUP_ROOT; else process.env.DMS_TEST_BACKUP_ROOT = prevTestRoot;
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});

@@ -101,24 +101,61 @@ export function assertOperationDatabaseEpoch(
     }
 }
 
-export function isProtectedFinancialMutationRoute(method: string, url: string): boolean {
-    if (String(method || '').toUpperCase() !== 'POST') {
+const PROTECTED_FINANCIAL_ROUTE_PATTERNS: Array<{ methods: ReadonlyArray<string>; pattern: RegExp }> = [
+    {
+        methods: ['POST'],
+        pattern: /^\/pos\/orders$/
+    },
+    {
+        methods: ['POST'],
+        pattern: /^\/pos\/orders\/[^/]+\/(add-items|edit|settle|split|transfer-table|collect-delivery|void)$/
+    },
+    {
+        methods: ['POST'],
+        pattern: /^\/pos\/orders\/merge$/
+    },
+    {
+        methods: ['POST'],
+        pattern: /^\/pos\/(returns|cash-in|cash-out)$/
+    },
+    {
+        methods: ['POST'],
+        pattern: /^\/inventory\/(movements|adjustments|transfers|waste|settle)$/
+    },
+    {
+        methods: ['POST'],
+        pattern: /^\/inventory\/stocktakes(\/start|\/[^/]+\/(submit|cancel))?$/
+    },
+    {
+        methods: ['POST', 'PUT'],
+        pattern: /^\/accounting\/(entries(\/[^/]+(\/(post|reverse))?)?|opening-balances)$/
+    },
+    {
+        methods: ['POST', 'PUT'],
+        pattern: /^\/(purchase-invoices|sales-invoices)(\/[^/]+(\/(post|return|payments))?)?$/
+    },
+    {
+        methods: ['POST'],
+        pattern: /^\/(customers\/[^/]+\/receipts|suppliers\/[^/]+\/payments|delivery-couriers\/[^/]+\/pay-commission)$/
+    }
+];
+
+export function isProtectedFinancialMutationRoute(
+    method: string,
+    url: string,
+    routeConfig?: { financialMutation?: boolean } | null
+): boolean {
+    const normalizedMethod = String(method || '').toUpperCase();
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(normalizedMethod)) {
         return false;
+    }
+    if (routeConfig?.financialMutation === true) {
+        return true;
     }
     const rawPath = String(url || '').split('?')[0];
     const normalizedPath = rawPath.replace(/^\/api(?=\/|$)/, '') || '/';
-    return (
-        normalizedPath === '/pos/orders'
-        || /^\/pos\/orders\/[^/]+\/add-items$/.test(normalizedPath)
-        || /^\/pos\/orders\/[^/]+\/settle$/.test(normalizedPath)
-        || /^\/pos\/orders\/[^/]+\/collect-delivery$/.test(normalizedPath)
-        || /^\/pos\/orders\/[^/]+\/void$/.test(normalizedPath)
-        || normalizedPath === '/pos/returns'
-        || normalizedPath === '/pos/cash-in'
-        || normalizedPath === '/pos/cash-out'
-        || normalizedPath === '/inventory/movements'
-        || normalizedPath === '/inventory/adjustments'
-        || normalizedPath === '/inventory/transfers'
+    return PROTECTED_FINANCIAL_ROUTE_PATTERNS.some(
+        entry => entry.methods.includes(normalizedMethod) && entry.pattern.test(normalizedPath)
     );
 }
 

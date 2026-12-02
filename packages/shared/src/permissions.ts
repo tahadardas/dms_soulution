@@ -97,7 +97,14 @@ export const PERMISSIONS = {
     POS_LAYOUT_MANAGE: 'POS.LayoutManage',
     POS_LAYOUT_ASSIGN: 'POS.LayoutAssign',
     POS_LAYOUT_EDIT_LOCKED: 'POS.LayoutEditLocked',
-    POS_LAYOUT_RESET: 'POS.LayoutReset'
+    POS_LAYOUT_RESET: 'POS.LayoutReset',
+
+    // Backup & Recovery
+    BACKUP_VIEW: 'BACKUP.View',
+    BACKUP_CREATE: 'BACKUP.Create',
+    BACKUP_RESTORE: 'BACKUP.Restore',
+    BACKUP_DELETE: 'BACKUP.Delete',
+    BACKUP_CONFIGURE: 'BACKUP.Configure'
 } as const;
 
 export type PermissionCode = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];
@@ -182,7 +189,12 @@ export const ARABIC_PERMISSION_LABELS: Record<PermissionCode, string> = {
     [PERMISSIONS.POS_LAYOUT_MANAGE]: 'إدارة تخطيط نقطة البيع',
     [PERMISSIONS.POS_LAYOUT_ASSIGN]: 'تعيين تخطيط نقطة البيع',
     [PERMISSIONS.POS_LAYOUT_EDIT_LOCKED]: 'تعديل التخطيط المقفل',
-    [PERMISSIONS.POS_LAYOUT_RESET]: 'إعادة ضبط تخطيط نقطة البيع'
+    [PERMISSIONS.POS_LAYOUT_RESET]: 'إعادة ضبط تخطيط نقطة البيع',
+    [PERMISSIONS.BACKUP_VIEW]: 'عرض النسخ الاحتياطية',
+    [PERMISSIONS.BACKUP_CREATE]: 'إنشاء نسخة احتياطية',
+    [PERMISSIONS.BACKUP_RESTORE]: 'استعادة نسخة احتياطية',
+    [PERMISSIONS.BACKUP_DELETE]: 'حذف نسخة احتياطية',
+    [PERMISSIONS.BACKUP_CONFIGURE]: 'إعدادات النسخ الاحتياطي'
 };
 
 export const ARABIC_ROLE_LABELS: Record<string, string> = {
