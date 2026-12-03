@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     Button,
     Input,
@@ -22,6 +22,12 @@ import {
     PurchaseInvoiceFormState
 } from '../features/purchases/purchaseInvoiceModel';
 import { filterPurchasableProducts, PURCHASE_PRODUCT_TYPE } from '../features/purchases/purchaseProductSelection';
+import { EntityLookup, type LookupOption } from './lookups/EntityLookup';
+import {
+    handleInvoiceGridKeyDown,
+    parseExcelTsvPaste,
+    parseLocalizedNumber
+} from './invoices/invoiceGridUtils';
 import '../styles/PurchaseInvoiceEditor.css';
 
 const DEFAULT_GRID_ROWS = 8;
@@ -89,9 +95,15 @@ export const PurchaseInvoiceEditor: React.FC = () => {
 
     // Active row tracking for styling
     const [activeRowIndex, setActiveRowIndex] = useState<number | null>(0);
+    const [isDirty, setIsDirty] = useState(false);
+    const gridRef = useRef<HTMLDivElement>(null);
+    const savingRef = useRef(false);
+    const resolvedProductsRef = useRef<Map<string, Product>>(new Map());
+    const resolvedSuppliersRef = useRef<Map<string, Supplier>>(new Map());
 
     const applyInvoice = useCallback((value: PurchaseInvoice) => {
         setInvoice(value);
+        setIsDirty(false);
         const mappedLines: PurchaseInvoiceFormLine[] = (value.lines || []).map((line, idx) => ({
             key: String(line.id || `line-${line.product_id}-${idx}`),
             product_id: String(line.product_id),
@@ -153,11 +165,14 @@ export const PurchaseInvoiceEditor: React.FC = () => {
             const accountList = accountData.items || [];
             const invList = invoiceListData.items || [];
 
+            supplierList.forEach((s) => resolvedSuppliersRef.current.set(String(s.id), s));
+            productList.forEach((p) => resolvedProductsRef.current.set(String(p.id), p));
             setSuppliers(supplierList);
             setBranches(branchList);
             setProducts(productList);
             setAccounts(accountList);
             setAllInvoices(invList);
+            setIsDirty(false);
 
             if (invoiceData) {
                 applyInvoice(invoiceData);
@@ -189,8 +204,45 @@ export const PurchaseInvoiceEditor: React.FC = () => {
 
     const readOnly = invoice?.status === 'POSTED' || invoice?.status === 'CANCELLED';
     const totals = useMemo(() => calculatePurchaseInvoiceTotals(form), [form]);
-    const selectedSupplier = suppliers.find(item => String(item.id) === form.supplier_id);
+    const selectedSupplier = suppliers.find(item => String(item.id) === form.supplier_id)
+        || (form.supplier_id ? resolvedSuppliersRef.current.get(form.supplier_id) : undefined);
     const selectedBranch = branches.find(item => String(item.id) === form.branch_id);
+
+    const fetchSuppliersLookup = useCallback(async (query: string, _page: number, signal: AbortSignal) => {
+        const res = await api<{ items: Supplier[] }>(
+            `/suppliers?search=${encodeURIComponent(query)}&pageSize=30`,
+            { signal }
+        );
+        const items = res.items || [];
+        items.forEach((s) => resolvedSuppliersRef.current.set(String(s.id), s));
+        return {
+            options: items.map((s) => ({
+                id: String(s.id),
+                label: s.name,
+                sublabel: s.phone || undefined,
+                data: s
+            })),
+            hasMore: false
+        };
+    }, [api]);
+
+    const fetchProductsLookup = useCallback(async (query: string, page: number, signal: AbortSignal) => {
+        const res = await api<{ items: Product[]; total?: number }>(
+            `/inventory/products?isActive=true&type=${PURCHASE_PRODUCT_TYPE}&page=${page}&pageSize=30&search=${encodeURIComponent(query)}`,
+            { signal }
+        );
+        const items = filterPurchasableProducts(res.items || []);
+        items.forEach((p) => resolvedProductsRef.current.set(String(p.id), p));
+        return {
+            options: items.map((p) => ({
+                id: String(p.id),
+                label: `${p.sku ? `[${p.sku}] ` : ''}${p.name}`,
+                sublabel: p.unit_abbr || p.unit_name || undefined,
+                data: p
+            })),
+            hasMore: items.length === 30
+        };
+    }, [api]);
 
     // Navigation indexes
     const currentInvoiceIndex = useMemo(() => {
@@ -207,6 +259,7 @@ export const PurchaseInvoiceEditor: React.FC = () => {
 
     const updateLine = (key: string, patch: Partial<PurchaseInvoiceFormLine>) => {
         if (readOnly) return;
+        setIsDirty(true);
         setForm(current => {
             const nextLines = current.lines.map(line => line.key === key ? { ...line, ...patch } : line);
 
@@ -223,9 +276,18 @@ export const PurchaseInvoiceEditor: React.FC = () => {
         });
     };
 
-    const selectProduct = (line: PurchaseInvoiceFormLine, productId: string) => {
+    const selectProduct = (line: PurchaseInvoiceFormLine, productId: string, pickedProduct?: Product) => {
         if (readOnly) return;
-        const product = products.find(item => String(item.id) === productId);
+        if (!productId) {
+            clearLine(line.key);
+            return;
+        }
+        if (pickedProduct) {
+            resolvedProductsRef.current.set(String(pickedProduct.id), pickedProduct);
+        }
+        const product = pickedProduct
+            || resolvedProductsRef.current.get(productId)
+            || products.find(item => String(item.id) === productId);
         updateLine(line.key, {
             product_id: productId,
             product_name: product?.name || '',
@@ -278,7 +340,10 @@ export const PurchaseInvoiceEditor: React.FC = () => {
         const activeLines = form.lines.filter(line => Boolean(line.product_id) && Number(line.quantity || 0) > 0);
         if (!activeLines.length) return 'يرجى إدخال مادة واحدة على الأقل بالكمية والسعر.';
 
-        if (activeLines.some(line => !products.some(p => String(p.id) === line.product_id))) {
+        if (activeLines.some(line => {
+            const prod = resolvedProductsRef.current.get(line.product_id) || products.find(p => String(p.id) === line.product_id);
+            return prod ? !filterPurchasableProducts([prod]).length : false;
+        })) {
             return t('invoices.purchase.errors.rawMaterialsOnly', 'الفاتورة تقبل فقط المواد الأولية أو السلع المشتراة.');
         }
 
@@ -311,11 +376,13 @@ export const PurchaseInvoiceEditor: React.FC = () => {
     };
 
     const save = async (postAfterSave: boolean) => {
+        if (savingRef.current || savingAction) return;
         const validationError = validate();
         if (validationError) {
             toast.error(validationError);
             return;
         }
+        savingRef.current = true;
         setSavingAction(postAfterSave ? 'post' : 'draft');
         try {
             const payload = buildPurchaseInvoicePayload(form);
@@ -331,15 +398,95 @@ export const PurchaseInvoiceEditor: React.FC = () => {
                 toast.success(t('invoices.purchase.messages.saved', 'تم حفظ مسودة الفاتورة بنجاح.'));
             }
 
+            setIsDirty(false);
             navigate(`/purchase-invoices/${saved.id}`, { replace: true });
             const refreshed = await api<PurchaseInvoice>(`/purchase-invoices/${saved.id}`);
             applyInvoice(refreshed);
         } catch (error: any) {
             toast.error(error?.message || t('invoices.purchase.errors.save', 'فشل حفظ الفاتورة'));
         } finally {
+            savingRef.current = false;
             setSavingAction(null);
         }
     };
+
+    useEffect(() => {
+        if (!isDirty || readOnly) return;
+        const onBeforeUnload = (event: BeforeUnloadEvent) => {
+            event.preventDefault();
+            event.returnValue = '';
+        };
+        window.addEventListener('beforeunload', onBeforeUnload);
+        return () => window.removeEventListener('beforeunload', onBeforeUnload);
+    }, [isDirty, readOnly]);
+
+    useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent) => {
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+                if (readOnly) return;
+                event.preventDefault();
+                void save(false);
+            }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    });
+
+    const handleGridPaste = useCallback(async (event: React.ClipboardEvent<HTMLDivElement>) => {
+        if (readOnly) return;
+        const text = event.clipboardData?.getData('text/plain') || '';
+        if (!text.includes('\t') && !text.includes('\n')) return;
+        const rows = parseExcelTsvPaste(text);
+        if (rows.length === 0) return;
+        event.preventDefault();
+
+        const resolvedRows = await Promise.all(rows.map(async (row) => {
+            let match = products.find(p =>
+                (p.sku && p.sku.toLowerCase() === row.query.toLowerCase())
+                || p.name.toLowerCase() === row.query.toLowerCase()
+            );
+            if (!match) {
+                try {
+                    const res = await api<{ items: Product[] }>(
+                        `/inventory/products?isActive=true&type=${PURCHASE_PRODUCT_TYPE}&page=1&pageSize=5&search=${encodeURIComponent(row.query)}`
+                    );
+                    const filtered = filterPurchasableProducts(res.items || []);
+                    match = filtered[0];
+                    if (match) resolvedProductsRef.current.set(String(match.id), match);
+                } catch {
+                    // ignore row miss
+                }
+            }
+            return { row, match };
+        }));
+
+        const startIdx = activeRowIndex ?? 0;
+        setIsDirty(true);
+        setForm(current => {
+            const nextLines = [...current.lines];
+            while (nextLines.length < startIdx + resolvedRows.length + 1) {
+                nextLines.push(createBlankLine(nextLines.length));
+            }
+            resolvedRows.forEach(({ row, match }, offset) => {
+                if (!match) return;
+                const targetIdx = startIdx + offset;
+                nextLines[targetIdx] = {
+                    ...nextLines[targetIdx],
+                    product_id: String(match.id),
+                    product_name: match.name,
+                    product_sku: match.sku || '',
+                    unit_name: match.unit_name || '',
+                    unit_abbr: match.unit_abbr || match.unit_name || 'قطعة',
+                    quantity: row.quantity ?? 1,
+                    unit_price: row.unitPrice ?? Number(match.cost || 0),
+                    discount_rate: row.discountRate ?? 0,
+                    notes: row.notes ?? nextLines[targetIdx].notes
+                };
+            });
+            return { ...current, lines: nextLines };
+        });
+        toast.info(t('invoices.pasteApplied', `تم لصق ${resolvedRows.filter(r => r.match).length} سطور من الحافظة.`));
+    }, [activeRowIndex, api, products, readOnly, t, toast]);
 
     const createFullReturn = async () => {
         if (!invoice || invoice.status !== 'POSTED') return;
@@ -418,6 +565,7 @@ export const PurchaseInvoiceEditor: React.FC = () => {
                         <input
                             type="text"
                             className="alameen-nav-input"
+                            aria-label="رقم الفاتورة"
                             value={form.invoice_number}
                             readOnly
                         />
@@ -467,19 +615,24 @@ export const PurchaseInvoiceEditor: React.FC = () => {
                     <div className="alameen-field-row">
                         <label className="alameen-field-label">المورد / العميل:</label>
                         <div className="alameen-input-group">
-                            <select
-                                className="alameen-select"
+                            <EntityLookup
                                 value={form.supplier_id}
-                                onChange={e => setForm(c => ({ ...c, supplier_id: e.target.value }))}
+                                displayLabel={selectedSupplier ? `${selectedSupplier.name}${selectedSupplier.phone ? ` (${selectedSupplier.phone})` : ''}` : ''}
+                                placeholder="-- اختر المورد --"
+                                ariaLabel="المورد / العميل"
+                                fetchOptions={fetchSuppliersLookup}
+                                initialOptions={suppliers.slice(0, 30).map((s) => ({
+                                    id: String(s.id),
+                                    label: s.name,
+                                    sublabel: s.phone || undefined,
+                                    data: s
+                                }))}
+                                onSelect={(opt: LookupOption | null) => {
+                                    setIsDirty(true);
+                                    setForm(c => ({ ...c, supplier_id: opt ? opt.id : '' }));
+                                }}
                                 disabled={readOnly}
-                            >
-                                <option value="">-- اختر المورد --</option>
-                                {suppliers.map(s => (
-                                    <option key={s.id} value={s.id}>
-                                        {s.name} {s.phone ? `(${s.phone})` : ''}
-                                    </option>
-                                ))}
-                            </select>
+                            />
                             <button
                                 type="button"
                                 className="alameen-icon-btn"
@@ -496,6 +649,7 @@ export const PurchaseInvoiceEditor: React.FC = () => {
                         <div className="alameen-input-group">
                             <select
                                 className="alameen-select"
+                                aria-label="الحساب المقابل"
                                 value={form.payment_account_id}
                                 onChange={e => setForm(c => ({ ...c, payment_account_id: e.target.value }))}
                                 disabled={readOnly}
@@ -530,6 +684,7 @@ export const PurchaseInvoiceEditor: React.FC = () => {
                                 type="text"
                                 className="alameen-text-input alameen-text-input--sm"
                                 value="ل.س (ليرة سورية)"
+                                aria-label="العملة"
                                 readOnly
                             />
                             <span className="alameen-exchange-label">سعر الصرف:</span>
@@ -537,6 +692,7 @@ export const PurchaseInvoiceEditor: React.FC = () => {
                                 type="text"
                                 className="alameen-text-input alameen-text-input--sm alameen-text-input--num"
                                 value="1.00000"
+                                aria-label="سعر الصرف"
                                 readOnly
                             />
                         </div>
@@ -547,6 +703,7 @@ export const PurchaseInvoiceEditor: React.FC = () => {
                         <div className="alameen-input-group">
                             <input
                                 type="date"
+                                aria-label="تاريخ الفاتورة"
                                 className="alameen-text-input"
                                 value={form.date}
                                 onChange={e => setForm(c => ({ ...c, date: e.target.value }))}
@@ -562,6 +719,7 @@ export const PurchaseInvoiceEditor: React.FC = () => {
                         <div className="alameen-input-group">
                             <select
                                 className="alameen-select"
+                                aria-label="مستودع الإدخال"
                                 value={form.branch_id}
                                 onChange={e => setForm(c => ({ ...c, branch_id: e.target.value }))}
                                 disabled={readOnly}
@@ -602,6 +760,7 @@ export const PurchaseInvoiceEditor: React.FC = () => {
                         <div className="alameen-input-group">
                             <select
                                 className="alameen-select"
+                                aria-label="حساب الحسم"
                                 value={form.discount_account_id}
                                 onChange={e => setForm(c => ({ ...c, discount_account_id: e.target.value }))}
                                 disabled={readOnly}
@@ -630,7 +789,7 @@ export const PurchaseInvoiceEditor: React.FC = () => {
             </div>
 
             {/* Middle Section: Spreadsheet Grid of Pre-existing Multiple Rows */}
-            <div className="alameen-grid-container">
+            <div className="alameen-grid-container" ref={gridRef} onPaste={(e) => void handleGridPaste(e)}>
                 <div className="alameen-grid-table-wrap">
                     <table className="alameen-grid-table">
                         <thead>
@@ -663,76 +822,94 @@ export const PurchaseInvoiceEditor: React.FC = () => {
                                         }`}
                                         onClick={() => setActiveRowIndex(idx)}
                                     >
-                                        <td className="alameen-td alameen-td--num">{rowNum}</td>
+                                        <td className="alameen-td alameen-td--num"><bdi dir="ltr">{rowNum}</bdi></td>
                                         <td className="alameen-td alameen-td--product">
-                                            <select
-                                                className="alameen-cell-select"
+                                            <EntityLookup
+                                                variant="cell"
                                                 value={line.product_id}
-                                                onChange={e => selectProduct(line, e.target.value)}
+                                                displayLabel={line.product_name ? `${line.product_sku ? `[${line.product_sku}] ` : ''}${line.product_name}` : ''}
+                                                placeholder="-- اضغط لاختيار المادة --"
+                                                ariaLabel={`المادة سطر ${rowNum}`}
+                                                fetchOptions={fetchProductsLookup}
+                                                initialOptions={products.slice(0, 30).map((p) => ({
+                                                    id: String(p.id),
+                                                    label: `${p.sku ? `[${p.sku}] ` : ''}${p.name}`,
+                                                    sublabel: p.unit_abbr || p.unit_name || undefined,
+                                                    data: p
+                                                }))}
+                                                onSelect={(opt: LookupOption | null) => selectProduct(line, opt ? opt.id : '', opt?.data)}
+                                                inputProps={{ 'data-grid-row': idx, 'data-grid-col': 'product' }}
+                                                onCellKeyDown={(e) => handleInvoiceGridKeyDown(e, gridRef.current, idx, 'product', form.lines.length, addMoreRows)}
                                                 disabled={readOnly}
-                                            >
-                                                <option value="">-- اضغط لاختيار المادة --</option>
-                                                {products.map(p => (
-                                                    <option key={p.id} value={p.id}>
-                                                        {p.sku ? `[${p.sku}] ` : ''}{p.name}
-                                                    </option>
-                                                ))}
-                                            </select>
+                                            />
                                         </td>
                                         <td className="alameen-td alameen-td--unit">
                                             <input
                                                 type="text"
                                                 className="alameen-cell-input alameen-cell-input--readonly"
+                                                aria-label={`الوحدة سطر ${rowNum}`}
                                                 value={line.unit_abbr || line.unit_name || (line.product_id ? 'قطعة' : '')}
                                                 readOnly
                                             />
                                         </td>
                                         <td className="alameen-td alameen-td--qty">
                                             <input
-                                                type="number"
-                                                min="0"
-                                                step="0.001"
+                                                type="text"
+                                                inputMode="decimal"
+                                                dir="ltr"
+                                                data-grid-row={idx}
+                                                data-grid-col="qty"
+                                                aria-label={`الكمية سطر ${rowNum}`}
                                                 className="alameen-cell-input alameen-cell-input--num"
                                                 value={line.quantity === 0 && !line.product_id ? '' : line.quantity}
-                                                onChange={e => updateLine(line.key, { quantity: Number(e.target.value) })}
+                                                onChange={e => updateLine(line.key, { quantity: Math.max(0, parseLocalizedNumber(e.target.value, 0)) })}
+                                                onKeyDown={e => handleInvoiceGridKeyDown(e, gridRef.current, idx, 'qty', form.lines.length, addMoreRows)}
                                                 placeholder="0.00"
                                                 disabled={readOnly}
                                             />
                                         </td>
                                         <td className="alameen-td alameen-td--price">
                                             <input
-                                                type="number"
-                                                min="0"
-                                                step="0.01"
+                                                type="text"
+                                                inputMode="decimal"
+                                                dir="ltr"
+                                                data-grid-row={idx}
+                                                data-grid-col="price"
+                                                aria-label={`السعر الإفرادي سطر ${rowNum}`}
                                                 className="alameen-cell-input alameen-cell-input--num"
                                                 value={line.unit_price === 0 && !line.product_id ? '' : line.unit_price}
-                                                onChange={e => updateLine(line.key, { unit_price: Number(e.target.value) })}
+                                                onChange={e => updateLine(line.key, { unit_price: Math.max(0, parseLocalizedNumber(e.target.value, 0)) })}
+                                                onKeyDown={e => handleInvoiceGridKeyDown(e, gridRef.current, idx, 'price', form.lines.length, addMoreRows)}
                                                 placeholder="0.00"
                                                 disabled={readOnly}
                                             />
                                         </td>
                                         <td className="alameen-td alameen-td--discount">
                                             <input
-                                                type="number"
-                                                min="0"
-                                                max="100"
-                                                step="0.1"
+                                                type="text"
+                                                inputMode="decimal"
+                                                dir="ltr"
+                                                data-grid-row={idx}
+                                                data-grid-col="discount"
+                                                aria-label={`نسبة الحسم سطر ${rowNum}`}
                                                 className="alameen-cell-input alameen-cell-input--num"
                                                 value={line.discount_rate === 0 ? '' : line.discount_rate}
-                                                onChange={e => updateLine(line.key, { discount_rate: Number(e.target.value) })}
+                                                onChange={e => updateLine(line.key, { discount_rate: Math.min(100, Math.max(0, parseLocalizedNumber(e.target.value, 0))) })}
+                                                onKeyDown={e => handleInvoiceGridKeyDown(e, gridRef.current, idx, 'discount', form.lines.length, addMoreRows)}
                                                 placeholder="0%"
                                                 disabled={readOnly}
                                             />
                                         </td>
                                         <td className="alameen-td alameen-td--total">
                                             <span className="alameen-cell-total">
-                                                {lineNet > 0 ? lineNet.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '0.00'}
+                                                <bdi dir="ltr">{lineNet > 0 ? lineNet.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '0.00'}</bdi>
                                             </span>
                                         </td>
                                         <td className="alameen-td alameen-td--warehouse">
                                             <input
                                                 type="text"
                                                 className="alameen-cell-input alameen-cell-input--readonly"
+                                                aria-label={`المستودع سطر ${rowNum}`}
                                                 value={selectedBranch?.name || 'المستودع الرئيسي'}
                                                 readOnly
                                             />
@@ -740,9 +917,12 @@ export const PurchaseInvoiceEditor: React.FC = () => {
                                         <td className="alameen-td alameen-td--notes">
                                             <input
                                                 type="text"
+                                                data-grid-row={idx}
+                                                data-grid-col="notes"
                                                 className="alameen-cell-input"
                                                 value={line.notes || ''}
                                                 onChange={e => updateLine(line.key, { notes: e.target.value })}
+                                                onKeyDown={e => handleInvoiceGridKeyDown(e, gridRef.current, idx, 'notes', form.lines.length, addMoreRows)}
                                                 placeholder="ملاحظة السطر..."
                                                 disabled={readOnly}
                                             />
@@ -815,6 +995,7 @@ export const PurchaseInvoiceEditor: React.FC = () => {
                             min="0"
                             step="0.01"
                             className="alameen-adjust-input"
+                            aria-label="حسم أو مصاريف إضافية على الفاتورة"
                             value={form.discount_amount === 0 ? '' : form.discount_amount}
                             onChange={e => setForm(c => ({ ...c, discount_amount: Number(e.target.value) }))}
                             placeholder="0.00"
@@ -828,6 +1009,7 @@ export const PurchaseInvoiceEditor: React.FC = () => {
                             min="0"
                             step="0.01"
                             className="alameen-adjust-input"
+                            aria-label="حسم أو مصاريف إضافية على الفاتورة"
                             value={form.landed_cost_amount === 0 ? '' : form.landed_cost_amount}
                             onChange={e => setForm(c => ({ ...c, landed_cost_amount: Number(e.target.value) }))}
                             placeholder="0.00"

@@ -173,7 +173,8 @@
       "number": "Number",
       "payment": "Payment",
       "supplier": "Supplier"
-    }
+    },
+    "pasteApplied": "Rows pasted from clipboard"
   },
   "suppliers": {
     "title": "Suppliers",
@@ -539,7 +540,8 @@
     "thisMonth": "This Month",
     "thisQuarter": "This Quarter",
     "thisYear": "This Year",
-    "customRange": "Custom Range"
+    "customRange": "Custom Range",
+    "loadError": "Failed to load results"
   },
   "errors": {
     "backups": {
@@ -862,7 +864,8 @@
       "returnSelectItems": "Select at least one item to return.",
       "settingsSaveFailed": "Failed to save settings.",
       "submitFailed": "Failed to submit POS.",
-      "courierRequired": "Courier selection is required."
+      "courierRequired": "Courier selection is required.",
+      "saveCourierFailed": "Failed to save courier"
     },
     "printJobs": {
       "loadFailed": "Failed to load print jobs.",
@@ -1503,16 +1506,21 @@
       }
     },
     "sections": {
-      "accounting": "Finance",
+      "main": "Home",
+      "restaurant": "Restaurant Ops",
+      "pos": "Point of Sale",
+      "accounting": "Accounting",
       "administration": "Administration",
       "catalog": "Catalog",
       "general": "General",
-      "inventory": "Inventory",
+      "inventory": "Inventory & Items",
+      "purchasing": "Purchasing & Suppliers",
+      "sales": "Sales & Customers",
       "operations": "Operations",
       "printing": "Printing",
       "reports": "Reports",
       "delivery": "Delivery",
-      "settings": "Settings"
+      "settings": "Management & Settings"
     },
     "sidebar": {
       "ariaLabel": "Main navigation",
@@ -1695,7 +1703,8 @@
       "yes": "Yes, print",
       "no": "No receipt",
       "kitchenAutoNote": "The kitchen order will be sent automatically using station routes.",
-      "kitchenOffNote": "Automatic kitchen printing is off; you can send it manually."
+      "kitchenOffNote": "Automatic kitchen printing is off; you can send it manually.",
+      "cancelAndReturn": "Cancel & Return to Order"
     },
     "subtitle": "Point of Sale",
     "tableTicket": "Table Ticket",
@@ -1882,7 +1891,21 @@
       "combo": "Combo",
       "recipe": "Recipe"
     },
-    "pendingSync": "{{count}} order(s) pending sync"
+    "pendingSync": "{{count}} order(s) pending sync",
+    "decreaseItemQuantity": "Decrease quantity: {{name}}",
+    "increaseItemQuantity": "Increase quantity: {{name}}",
+    "editItemNoteNamed": "Edit item note: {{name}}",
+    "removeItemNamed": "Remove item: {{name}}",
+    "pendingCenter": {
+      "savedLocally": "Saved Locally",
+      "syncing": "Syncing",
+      "needsApproval": "Needs Approval",
+      "uncertain": "Uncertain",
+      "needsReview": "Needs Review",
+      "offlineOrder": "Offline Order",
+      "epochMismatchHint": "Database epoch changed — review before retrying"
+    },
+    "openCart": "Cart & Pay"
   },
   "products": {
     "actions": {
@@ -3155,7 +3178,12 @@
       "history": "Backup History",
       "filename": "Filename",
       "date": "Date",
-      "size": "Size"
+      "size": "Size",
+      "confirmRestoreDetailed": "Critical warning: restoring replaces the current database completely, ends open sessions, and requires restarting and signing in again.",
+      "verification": "Verification",
+      "verified": "Verified",
+      "unverified": "Unverified",
+      "empty": "No backups saved yet."
     },
     "unsavedChanges": "Unsaved changes"
   },
@@ -3215,7 +3243,9 @@
       "sessionClosed": "Session closed.",
       "sessionOpened": "Session opened.",
       "settingsSaved": "Settings saved.",
-      "whatsappOpenedNotSent": "WhatsApp was opened. The message is not recorded as sent until you send it manually."
+      "whatsappOpenedNotSent": "WhatsApp was opened. The message is not recorded as sent until you send it manually.",
+      "orderSavedOfflinePending": "Order saved locally, pending sync.",
+      "operationUncertain": "Operation outcome is uncertain. Track it from the Pending Operations Center."
     },
     "printJobs": {
       "processingStarted": "Processing started.",
@@ -3312,8 +3342,18 @@
     "errors": {
       "update": "Could not update the ticket.",
       "serve": "Could not serve the ticket.",
-      "fullscreen": "Could not enter fullscreen mode."
-    }
+      "fullscreen": "Could not enter fullscreen mode.",
+      "load": "Failed to refresh kitchen tickets"
+    },
+    "connection": {
+      "loading": "Loading...",
+      "live": "Live",
+      "stale": "Stale data — refresh failed",
+      "disconnected": "Realtime disconnected",
+      "error": "Server connection error"
+    },
+    "urgentLate": "Critically late",
+    "warningLate": "Delayed"
   },
   "stocktake": {
     "title": "Inventory stocktake",
@@ -3649,5 +3689,8 @@
       "PERCENT_OF_ORDER": "Percent of Order",
       "MANUAL": "Manual Entry"
     }
+  },
+  "network": {
+    "maintenanceMode": "Maintenance"
   }
 }

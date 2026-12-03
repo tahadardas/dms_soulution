@@ -1,11 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Modal } from '@dms/ui';
+import { Button, Modal, StatusBadge } from '@dms/ui';
 import { useAuth } from '../../context/AuthContext';
-import { useApi } from '../../hooks/useApi';
+import { useAppConfig } from '../../context/AppConfigContext';
 import { usePOS } from '../../context/POSContext';
+import { useConnectionStatus } from '../../services/connectionStatusService';
 import { discardOutboxEntry, getOutboxEntries, retryOutboxEntry } from '../../services/outboxSyncService';
 import type { OutboxEntry } from '../../services/outboxStore';
+import {
+    pendingFinancialOperationService,
+    type PendingFinancialOperation
+} from '../../services/pendingFinancialOperationService';
 
 interface POSTopBarProps {
     session: { id: string } | null;
@@ -17,6 +22,21 @@ interface POSTopBarProps {
     onOpenDrawerReport?: () => void;
 }
 
+type OperationBucketKey = 'savedLocally' | 'syncing' | 'needsApproval' | 'uncertain' | 'needsReview';
+
+const OPERATION_TYPE_LABELS: Record<string, string> = {
+    POS_ORDER: 'طلب نقطة بيع',
+    POS_ADD_ITEMS: 'إضافة أصناف لطلب',
+    POS_CASH_IN: 'إيداع نقدي',
+    POS_CASH_OUT: 'سحب نقدي',
+    POS_RETURN: 'مرتجع مبيعات',
+    POS_TABLE_SETTLEMENT: 'تحصيل فاتورة طاولة',
+    POS_DELIVERY_COLLECTION: 'تحصيل طلب توصيل',
+    POS_VOID: 'إلغاء طلب',
+    INVENTORY_ADJUST: 'تسوية مخزون',
+    INVENTORY_TRANSFER: 'تحويل مخزون'
+};
+
 export const POSTopBar: React.FC<POSTopBarProps> = ({
     session,
     onLogout,
@@ -24,50 +44,110 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
     showExit,
     onCloseSession,
     canCloseSession = false,
-    onOpenDrawerReport,
+    onOpenDrawerReport
 }) => {
     const { t } = useTranslation();
     const { user } = useAuth();
-    const api = useApi();
+    const { apiUrl, runtimeConfig, isLoading: configLoading } = useAppConfig();
     const { pendingSyncCount, needsAttentionCount, retryFailedSync } = usePOS();
-    const [apiOnline, setApiOnline] = useState<boolean | null>(null);
+    const connectionSnapshot = useConnectionStatus(apiUrl, runtimeConfig.serverInstallationId, !configLoading && Boolean(apiUrl));
     const [time, setTime] = useState(new Date());
     const [showOutboxModal, setShowOutboxModal] = useState(false);
     const [outboxEntries, setOutboxEntries] = useState<OutboxEntry[]>([]);
+    const [pendingOps, setPendingOps] = useState<PendingFinancialOperation[]>([]);
 
-    const loadOutboxEntries = async () => {
+    const loadPendingCenter = useCallback(async () => {
         try {
-            const entries = await getOutboxEntries();
+            const [entries, unresolvedOps] = await Promise.all([
+                getOutboxEntries(),
+                pendingFinancialOperationService.listUnresolved()
+            ]);
             setOutboxEntries(entries.filter(e => e.status !== 'synced'));
+            setPendingOps(unresolvedOps);
         } catch {
             setOutboxEntries([]);
+            setPendingOps([]);
         }
-    };
+    }, []);
+
+    useEffect(() => {
+        void loadPendingCenter();
+    }, [loadPendingCenter, pendingSyncCount, needsAttentionCount]);
 
     useEffect(() => {
         if (showOutboxModal) {
-            void loadOutboxEntries();
+            void loadPendingCenter();
         }
-    }, [showOutboxModal, pendingSyncCount, needsAttentionCount]);
+    }, [showOutboxModal, loadPendingCenter]);
 
     useEffect(() => {
         const timer = setInterval(() => setTime(new Date()), 10000);
         return () => clearInterval(timer);
     }, []);
 
-    useEffect(() => {
-        const check = async () => {
-            try {
-                await api('/health');
-                setApiOnline(true);
-            } catch {
-                setApiOnline(false);
-            }
+    const isOnline = connectionSnapshot.state === 'CONNECTED';
+    const totalPendingCount = Math.max(pendingSyncCount + needsAttentionCount, outboxEntries.length) + pendingOps.length;
+    const hasCriticalAttention = needsAttentionCount > 0
+        || pendingOps.some(op => op.status === 'NEEDS_ATTENTION' || op.status === 'UNCERTAIN');
+
+    const groupedOperations = useMemo(() => {
+        const buckets: Record<OperationBucketKey, Array<
+            | { kind: 'outbox'; entry: OutboxEntry }
+            | { kind: 'financial'; op: PendingFinancialOperation }
+        >> = {
+            savedLocally: [],
+            syncing: [],
+            needsApproval: [],
+            uncertain: [],
+            needsReview: []
         };
-        check();
-        const interval = setInterval(check, 30000);
-        return () => clearInterval(interval);
-    }, [api]);
+
+        for (const entry of outboxEntries) {
+            if (entry.status === 'needs-attention') {
+                buckets.needsReview.push({ kind: 'outbox', entry });
+            } else if (entry.status === 'syncing') {
+                buckets.syncing.push({ kind: 'outbox', entry });
+            } else {
+                buckets.savedLocally.push({ kind: 'outbox', entry });
+            }
+        }
+
+        for (const op of pendingOps) {
+            if (op.status === 'NEEDS_ATTENTION') {
+                buckets.needsReview.push({ kind: 'financial', op });
+            } else if (op.requiresApproval || op.errorCode === 'MANAGER_APPROVAL_REQUIRED') {
+                buckets.needsApproval.push({ kind: 'financial', op });
+            } else if (op.status === 'UNCERTAIN') {
+                buckets.uncertain.push({ kind: 'financial', op });
+            } else if (op.status === 'SUBMITTING') {
+                buckets.syncing.push({ kind: 'financial', op });
+            } else {
+                buckets.savedLocally.push({ kind: 'financial', op });
+            }
+        }
+
+        return buckets;
+    }, [outboxEntries, pendingOps]);
+
+    const bucketDefinitions: Array<{
+        key: OperationBucketKey;
+        title: string;
+        variant: 'info' | 'warning' | 'danger' | 'success';
+    }> = [
+        { key: 'savedLocally', title: t('pos.pendingCenter.savedLocally', 'محفوظة محليًا'), variant: 'info' },
+        { key: 'syncing', title: t('pos.pendingCenter.syncing', 'قيد المزامنة'), variant: 'info' },
+        { key: 'needsApproval', title: t('pos.pendingCenter.needsApproval', 'تحتاج موافقة'), variant: 'warning' },
+        { key: 'uncertain', title: t('pos.pendingCenter.uncertain', 'غير محسومة'), variant: 'warning' },
+        { key: 'needsReview', title: t('pos.pendingCenter.needsReview', 'تحتاج مراجعة'), variant: 'danger' }
+    ];
+
+    const connectionLabel = connectionSnapshot.state === 'CONNECTED'
+        ? t('nav.topbar.apiOnline', 'Online')
+        : connectionSnapshot.state === 'RECONNECTING'
+            ? t('pos.connectionChecking')
+            : connectionSnapshot.state === 'MAINTENANCE'
+                ? t('network.maintenanceMode', 'صيانة')
+                : t('nav.topbar.apiOffline', 'Offline');
 
     return (
         <div className="pos-topbar">
@@ -84,7 +164,7 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
                         <div className="pos-topbar__divider" />
                         <div className="pos-topbar__session-info">
                             <span className="label">{t('pos.sessionShort', 'Session')}</span>
-                            <span className="value">#{session.id.slice(0, 8)}</span>
+                            <span className="value"><bdi dir="ltr">#{session.id.slice(0, 8)}</bdi></span>
                         </div>
                     </>
                 )}
@@ -102,31 +182,26 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
 
             <div className="pos-topbar__right">
                 <div
-                    className={`pos-topbar__server-status ${apiOnline === false ? 'pos-topbar__server-status--offline' : ''}`}
+                    className={`pos-topbar__server-status ${!isOnline ? 'pos-topbar__server-status--offline' : ''}`}
                     role="status"
                 >
-                    <span className={`pos-topbar__server-dot ${apiOnline === false ? 'pos-topbar__server-dot--offline' : ''}`} />
-                    {apiOnline === null
-                        ? t('pos.connectionChecking')
-                        : apiOnline
-                            ? t('nav.topbar.apiOnline', 'Online')
-                            : t('nav.topbar.apiOffline', 'Offline')}
+                    <span className={`pos-topbar__server-dot ${!isOnline ? 'pos-topbar__server-dot--offline' : ''}`} />
+                    {connectionLabel}
                 </div>
-                {(pendingSyncCount > 0 || needsAttentionCount > 0) && (
+                {totalPendingCount > 0 && (
                     <button
                         type="button"
-                        className="pos-topbar__sync-status"
-                        title={t('pos.pendingSync', { count: pendingSyncCount + needsAttentionCount })}
-                        aria-label={t('pos.retryPendingSync', { count: pendingSyncCount + needsAttentionCount })}
+                        className={`pos-topbar__sync-status ${hasCriticalAttention ? 'pos-topbar__sync-status--attention' : ''}`}
+                        title={t('pos.pendingSync', { count: totalPendingCount })}
+                        aria-label={t('pos.retryPendingSync', { count: totalPendingCount })}
                         onClick={() => setShowOutboxModal(true)}
-                        style={needsAttentionCount > 0 ? { background: '#fef2f2', color: '#b91c1c', borderColor: '#fca5a5' } : undefined}
                     >
                         <span className="pos-topbar__sync-icon">↻</span>
-                        <span>{pendingSyncCount + needsAttentionCount}</span>
+                        <span><bdi dir="ltr">{totalPendingCount}</bdi></span>
                     </button>
                 )}
                 <div className="pos-topbar__time">
-                    {time.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
+                    <bdi dir="ltr">{time.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</bdi>
                 </div>
                 {showExit && (
                     <button type="button" className="pos-topbar__btn" onClick={onExit}>
@@ -139,10 +214,9 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
                 {session && onOpenDrawerReport && (
                     <button
                         type="button"
-                        className="pos-topbar__btn"
+                        className="pos-topbar__btn pos-topbar__btn--info"
                         onClick={onOpenDrawerReport}
                         title="تقرير الصندوق والوردية الكامل"
-                        style={{ background: '#0284c7', color: '#fff', fontWeight: 700 }}
                     >
                         📊 تقرير الصندوق
                     </button>
@@ -156,44 +230,127 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
             <Modal
                 isOpen={showOutboxModal}
                 onClose={() => setShowOutboxModal(false)}
-                title={t('pos.outboxQueueTitle', 'الطلبات المحلية بانتظار المزامنة')}
-                size="md"
+                title={t('pos.outboxQueueTitle', 'مركز العمليات المعلقة والمزامنة')}
+                size="lg"
                 footer={(
                     <>
                         <Button type="button" variant="ghost" onClick={() => setShowOutboxModal(false)}>
                             {t('common.close', 'إغلاق')}
                         </Button>
-                        <Button type="button" variant="primary" onClick={async () => { await retryFailedSync(); await loadOutboxEntries(); }}>
+                        <Button
+                            type="button"
+                            variant="primary"
+                            onClick={async () => {
+                                await retryFailedSync();
+                                await loadPendingCenter();
+                            }}
+                        >
                             {t('pos.retrySyncNow', 'مزامنة الآن')}
                         </Button>
                     </>
                 )}
             >
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                    {outboxEntries.length === 0 ? (
+                <div className="pos-pending-center">
+                    {totalPendingCount === 0 ? (
                         <p>{t('pos.outboxEmpty', 'لا توجد طلبات بانتظار المزامنة.')}</p>
-                    ) : outboxEntries.map((entry) => (
-                        <div key={entry.id} style={{ border: '1px solid var(--border-color, #e5e7eb)', borderRadius: '8px', padding: '0.75rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem' }}>
-                            <div>
-                                <div style={{ fontWeight: 700 }}>
-                                    #{entry.clientOrderUuid.slice(0, 8)} — {entry.status === 'needs-attention' ? t('pos.outboxNeedsAttention', 'يحتاج تدخلاً') : entry.status === 'syncing' ? t('pos.outboxSyncing', 'جاري الإرسال') : t('pos.outboxPending', 'قيد الانتظار')}
-                                </div>
-                                {entry.error && (
-                                    <div style={{ color: '#b91c1c', fontSize: '0.85rem', marginTop: '0.25rem' }}>{entry.error}</div>
-                                )}
-                            </div>
-                            <div style={{ display: 'flex', gap: '0.4rem' }}>
-                                <Button type="button" size="sm" variant="secondary" onClick={async () => { await retryOutboxEntry(entry.id); await loadOutboxEntries(); }}>
-                                    {t('common.retry', 'إعادة')}
-                                </Button>
-                                {(entry.status === 'needs-attention' || entry.status === 'failed') && (
-                                    <Button type="button" size="sm" variant="danger" onClick={async () => { await discardOutboxEntry(entry.id); await loadOutboxEntries(); }}>
-                                        {t('common.delete', 'تجاهل')}
-                                    </Button>
-                                )}
-                            </div>
-                        </div>
-                    ))}
+                    ) : (
+                        bucketDefinitions.map((bucket) => {
+                            const items = groupedOperations[bucket.key];
+                            if (items.length === 0) return null;
+                            return (
+                                <section key={bucket.key} className="pos-pending-center__group">
+                                    <header className="pos-pending-center__group-header">
+                                        <h4>{bucket.title}</h4>
+                                        <StatusBadge variant={bucket.variant} size="sm">
+                                            {items.length}
+                                        </StatusBadge>
+                                    </header>
+                                    <div className="pos-pending-center__list">
+                                        {items.map((item) => {
+                                            if (item.kind === 'outbox') {
+                                                const entry = item.entry;
+                                                return (
+                                                    <div key={`outbox-${entry.id}`} className="pos-pending-center__item">
+                                                        <div className="pos-pending-center__item-main">
+                                                            <strong>
+                                                                <bdi dir="ltr">#{entry.clientOrderUuid.slice(0, 8)}</bdi> — {t('pos.pendingCenter.offlineOrder', 'طلب محلي')}
+                                                            </strong>
+                                                            <span className="pos-pending-center__meta">
+                                                                <bdi dir="ltr">{new Date(entry.createdAt).toLocaleString()}</bdi>
+                                                            </span>
+                                                            {entry.error && <div className="pos-pending-center__error">{entry.error}</div>}
+                                                        </div>
+                                                        <div className="pos-pending-center__actions">
+                                                            {(entry.status === 'pending' || entry.status === 'failed') && (
+                                                                <Button
+                                                                    type="button"
+                                                                    size="sm"
+                                                                    variant="secondary"
+                                                                    onClick={async () => {
+                                                                        await retryOutboxEntry(entry.id);
+                                                                        await loadPendingCenter();
+                                                                    }}
+                                                                >
+                                                                    {t('common.retry', 'إعادة')}
+                                                                </Button>
+                                                            )}
+                                                            {(entry.status === 'needs-attention' || entry.status === 'failed') && (
+                                                                <Button
+                                                                    type="button"
+                                                                    size="sm"
+                                                                    variant="danger"
+                                                                    onClick={async () => {
+                                                                        await discardOutboxEntry(entry.id);
+                                                                        await loadPendingCenter();
+                                                                    }}
+                                                                >
+                                                                    {t('common.delete', 'تجاهل')}
+                                                                </Button>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                );
+                                            }
+                                            const op = item.op;
+                                            const rawAmount = typeof op.payload?.amount === 'number'
+                                                ? op.payload.amount
+                                                : undefined;
+                                            return (
+                                                <div key={`fin-${op.operationId}`} className="pos-pending-center__item">
+                                                    <div className="pos-pending-center__item-main">
+                                                        <strong>
+                                                            <bdi dir="ltr">#{op.operationId.slice(0, 8)}</bdi> — {OPERATION_TYPE_LABELS[op.operationType] || op.operationType}
+                                                        </strong>
+                                                        <span className="pos-pending-center__meta">
+                                                            <bdi dir="ltr">{new Date(op.updatedAt || op.createdAt).toLocaleString()}</bdi>
+                                                            {rawAmount !== undefined && (
+                                                                <>
+                                                                    {' · '}
+                                                                    <bdi dir="ltr">{rawAmount}</bdi>
+                                                                </>
+                                                            )}
+                                                        </span>
+                                                        {op.errorCode && (
+                                                            <div className="pos-pending-center__error">
+                                                                {op.errorCode === 'DATABASE_EPOCH_MISMATCH'
+                                                                    ? t('pos.pendingCenter.epochMismatchHint', 'تغيرت نسخة قاعدة البيانات — راجع العملية قبل أي إعادة تنفيذ')
+                                                                    : op.errorCode}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                    <div className="pos-pending-center__actions">
+                                                        <StatusBadge variant={bucket.variant} size="sm">
+                                                            {bucket.title}
+                                                        </StatusBadge>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                </section>
+                            );
+                        })
+                    )}
                 </div>
             </Modal>
         </div>

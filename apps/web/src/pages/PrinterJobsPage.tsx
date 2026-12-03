@@ -122,7 +122,8 @@ const PrinterJobsPage: React.FC = () => {
                 ),
                 confirmLabel: t('settings.printing.jobs.actions.reprint', 'إعادة الطباعة'),
                 cancelLabel: t('common.cancel'),
-                destructive: true
+                destructive: true,
+                critical: true
             });
             if (!confirmed) return;
         }
@@ -183,7 +184,7 @@ const PrinterJobsPage: React.FC = () => {
                 accessorKey: 'status',
                 cell: (row: PrintJob) => (
                     <div>
-                        <StatusBadge variant={row.status === 'FAILED' ? 'danger' : (row as any).outcome_status === 'CONFIRMED' ? 'success' : 'warning'} size="sm">
+                        <StatusBadge variant={row.status === 'FAILED' || row.status === 'CANCELLED' ? 'danger' : (row as any).outcome_status === 'CONFIRMED' || row.status === 'SUCCESS' ? 'success' : row.status === 'PENDING' || row.status === 'LOCKED' || row.status === 'PRINTING' ? 'info' : 'warning'} size="sm">
                             {statusLabels[((row as any).outcome_status && (row as any).outcome_status !== 'PENDING' ? (row as any).outcome_status : (row.status === 'SUCCESS' ? 'DISPATCHED' : row.status)) as keyof typeof statusLabels] || row.status}
                         </StatusBadge>
                         {(row.status === 'PRINTING' || row.status === 'UNKNOWN_OUTCOME' || (row as any).outcome_status === 'UNKNOWN_OUTCOME') && (

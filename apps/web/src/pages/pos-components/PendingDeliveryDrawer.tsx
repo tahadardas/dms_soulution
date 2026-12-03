@@ -183,6 +183,7 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
     };
 
     const closePanel = () => {
+        if (isCollecting) return;
         setCollectingOrder(null);
         setViewOrderId(null);
         setCollectionPaymentMethod('CASH');
@@ -205,6 +206,7 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
             type="button"
             variant="ghost"
             className="pos-activity__toolbar-action"
+            disabled={isCollecting}
             onClick={() => {
                 setCollectingOrder(null);
                 setError('');
@@ -219,6 +221,8 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
         <POSActivityModal
             isOpen={isOpen}
             onClose={closePanel}
+            critical={Boolean(collectingOrder)}
+            preventClose={isCollecting}
             title={viewOrderId
                 ? t('pos.orderDetails.title')
                 : collectingOrder ? t('pos.pendingOrders.collectTitle') : t('pos.pendingOrders.title')}
@@ -266,6 +270,7 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
                                     type="button"
                                     className={`pos-payment-option ${collectionPaymentMethod === method ? 'pos-payment-option--active' : ''}`}
                                     aria-pressed={collectionPaymentMethod === method}
+                                    disabled={isCollecting}
                                     onClick={() => setCollectionPaymentMethod(method)}
                                 >
                                     {t(`pos.paymentMethod.${method}`)}
@@ -277,13 +282,13 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
                     <div className="pos-collect-confirmation">
                         <div>
                             <span>{t('pos.pendingOrders.collectAmount')}</span>
-                            <strong>{formatCurrency(collectingOrder.total)}</strong>
+                            <strong><bdi dir="ltr">{formatCurrency(collectingOrder.total)}</bdi></strong>
                         </div>
                         <Button
                             type="button"
                             variant="success"
                             size="lg"
-                            disabled={!canCollectDelivery}
+                            disabled={!canCollectDelivery || isCollecting}
                             isLoading={isCollecting}
                             onClick={handleCollect}
                         >
@@ -299,14 +304,16 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
                                 <header className="pos-order-card__header">
                                     <div>
                                         <span>{t('pos.orderNumber')}</span>
-                                        <strong>{order.order_number}</strong>
-                                        <small>{order.order_type === 'PHONE_PICKUP' ? 'طلب هاتفي للاستلام' : 'طلب توصيل'}</small>
+                                        <strong><bdi dir="ltr">{order.order_number}</bdi></strong>
+                                        <small className={`pos-order-card__status-badge pos-order-card__status-badge--${order.order_type === 'PHONE_PICKUP' ? 'pickup' : 'delivery'}`}>
+                                            {order.order_type === 'PHONE_PICKUP' ? 'طلب هاتفي للاستلام' : 'قيد التوصيل — بانتظار التحصيل'}
+                                        </small>
                                     </div>
-                                    <strong className="pos-order-card__total">{formatCurrency(order.total)}</strong>
+                                    <strong className="pos-order-card__total"><bdi dir="ltr">{formatCurrency(order.total)}</bdi></strong>
                                 </header>
                                 <div className="pos-order-card__body">
                                     <div className="pos-order-card__meta">
-                                        <span><Clock3 aria-hidden="true" />{parseServerDate(order.created_at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</span>
+                                        <span><Clock3 aria-hidden="true" /><bdi dir="ltr">{parseServerDate(order.created_at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</bdi></span>
                                         <span><Package aria-hidden="true" />{t('pos.pendingOrders.itemsCount', { count: order.items_count })}</span>
                                     </div>
                                     {order.delivery_person_name && (
@@ -314,7 +321,7 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
                                             <UserRound aria-hidden="true" />
                                             <span>
                                                 {order.delivery_person_name}
-                                                {order.delivery_phone && <small>{order.delivery_phone}</small>}
+                                                {order.delivery_phone && <small><bdi dir="ltr">{order.delivery_phone}</bdi></small>}
                                             </span>
                                         </div>
                                     )}
@@ -323,7 +330,7 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
                                             <UserRound aria-hidden="true" />
                                             <span>
                                                 {order.customer_name}
-                                                {order.customer_phone && <small><Phone aria-hidden="true" /> {order.customer_phone}</small>}
+                                                {order.customer_phone && <small><Phone aria-hidden="true" /> <bdi dir="ltr">{order.customer_phone}</bdi></small>}
                                             </span>
                                         </div>
                                     )}

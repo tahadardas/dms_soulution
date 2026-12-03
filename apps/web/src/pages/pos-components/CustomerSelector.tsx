@@ -21,6 +21,13 @@ export const CustomerSelector: React.FC = () => {
     
     const suggestionsRef = useRef<HTMLDivElement>(null);
     const selectionRequestRef = useRef(0);
+    const selectControllerRef = useRef<AbortController | null>(null);
+    const blurTimerRef = useRef<number | null>(null);
+
+    useEffect(() => () => {
+        selectControllerRef.current?.abort();
+        if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+    }, []);
 
     // Load initial customer if customerId exists
     useEffect(() => {
@@ -39,27 +46,30 @@ export const CustomerSelector: React.FC = () => {
     useEffect(() => {
         const normalizedQuery = searchQuery.trim();
         if (normalizedQuery.length >= 1 && (!selectedCustomer || searchQuery !== selectedCustomer.name)) {
-            let cancelled = false;
+            const controller = new AbortController();
             const timeoutId = setTimeout(async () => {
                 setLoading(true);
                 try {
-                    const results = await api<{ items: CustomerSuggestion[] }>(`/customers?search=${encodeURIComponent(normalizedQuery)}&pageSize=100`);
-                    if (cancelled) return;
+                    const results = await api<{ items: CustomerSuggestion[] }>(
+                        `/customers?search=${encodeURIComponent(normalizedQuery)}&pageSize=100`,
+                        { signal: controller.signal }
+                    );
+                    if (controller.signal.aborted) return;
                     setSuggestions(results.items || []);
                     setActiveIndex((results.items || []).length > 0 ? 0 : -1);
                     setShowSuggestions(true);
-                } catch (err) {
-                    if (!cancelled) {
+                } catch (err: any) {
+                    if (!controller.signal.aborted && err?.name !== 'AbortError') {
                         console.error('Failed to search customers', err);
                         setSuggestions([]);
                         setShowSuggestions(true);
                     }
                 } finally {
-                    if (!cancelled) setLoading(false);
+                    if (!controller.signal.aborted) setLoading(false);
                 }
             }, 220);
             return () => {
-                cancelled = true;
+                controller.abort();
                 clearTimeout(timeoutId);
             };
         } else {
@@ -71,15 +81,20 @@ export const CustomerSelector: React.FC = () => {
 
     const handleSelectCustomer = async (customer: CustomerSuggestion) => {
         const requestNumber = ++selectionRequestRef.current;
+        selectControllerRef.current?.abort();
+        const controller = new AbortController();
+        selectControllerRef.current = controller;
         setShowSuggestions(false);
         setLoading(true);
         try {
-            const authoritative = await api<CustomerSuggestion>(`/customers/${customer.id}`);
-            if (selectionRequestRef.current !== requestNumber) return;
+            const authoritative = await api<CustomerSuggestion>(`/customers/${customer.id}`, {
+                signal: controller.signal
+            });
+            if (controller.signal.aborted || selectionRequestRef.current !== requestNumber) return;
             selectCustomer(authoritative);
             setSearchQuery(authoritative.name);
-        } catch {
-            if (selectionRequestRef.current !== requestNumber) return;
+        } catch (err: any) {
+            if (controller.signal.aborted || err?.name === 'AbortError' || selectionRequestRef.current !== requestNumber) return;
             selectCustomer(customer);
             setSearchQuery(customer.name);
         } finally {
@@ -90,13 +105,14 @@ export const CustomerSelector: React.FC = () => {
 
     const handleClearCustomer = () => {
         selectionRequestRef.current += 1;
+        selectControllerRef.current?.abort();
         selectCustomer(null);
         setSearchQuery('');
     };
 
     const handleInputBlur = () => {
-        // Small delay to allow clicking a suggestion
-        setTimeout(() => setShowSuggestions(false), 200);
+        if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+        blurTimerRef.current = window.setTimeout(() => setShowSuggestions(false), 200);
     };
 
     const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {

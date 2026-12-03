@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import GridLayout, { verticalCompactor } from 'react-grid-layout';
 import type { LayoutItem } from 'react-grid-layout';
 import type { POSLayout, POSLayoutWidget } from '@dms/shared';
@@ -23,6 +24,8 @@ export const POSLayoutRenderer: React.FC<POSLayoutRendererProps> = ({
     onLayoutChange,
     compactType = 'vertical'
 }) => {
+    const { i18n } = useTranslation();
+    const contentDir = i18n.dir();
     const containerRef = useRef<HTMLDivElement>(null);
     const [containerWidth, setContainerWidth] = useState(1200);
     useEffect(() => {
@@ -96,7 +99,7 @@ export const POSLayoutRenderer: React.FC<POSLayoutRendererProps> = ({
                 dragConfig={{ handle: '.pos-widget-drag-handle' }}
             >
                 {visibleWidgets.map(widget => (
-                    <div key={widget.id} className="pos-widget-frame" data-widget-id={widget.id} data-widget-type={widget.type}>
+                    <div key={widget.id} className="pos-widget-frame" dir={contentDir} data-widget-id={widget.id} data-widget-type={widget.type}>
                         {renderWidget(widget, widgetCtx)}
                     </div>
                 ))}

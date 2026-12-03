@@ -56,7 +56,7 @@
   background: var(--pos-surface-hover);
   color: var(--pos-text-tertiary);
   cursor: pointer;
-  transition: all var(--pos-transition);
+  transition: border-color var(--pos-transition), box-shadow var(--pos-transition), transform var(--pos-transition), background-color var(--pos-transition);
   flex-shrink: 0;
 }
 
@@ -99,7 +99,7 @@
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: all var(--pos-transition);
+  transition: border-color var(--pos-transition), box-shadow var(--pos-transition), transform var(--pos-transition), background-color var(--pos-transition);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -238,7 +238,7 @@
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: all var(--pos-transition);
+  transition: border-color var(--pos-transition), box-shadow var(--pos-transition), transform var(--pos-transition), background-color var(--pos-transition);
 }
 
 .pos-products__retry-btn:hover {
@@ -261,7 +261,7 @@
   border-radius: var(--pos-radius-lg);
   background: var(--pos-surface);
   cursor: pointer;
-  transition: all var(--pos-transition);
+  transition: border-color var(--pos-transition), box-shadow var(--pos-transition), transform var(--pos-transition), background-color var(--pos-transition);
   user-select: none;
   position: relative;
   overflow: hidden;

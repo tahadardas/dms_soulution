@@ -889,5 +889,24 @@ export const pendingFinancialOperationService = {
             tx.onerror = () => reject(tx.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
             tx.onabort = () => reject(tx.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
         });
+    },
+
+    async listUnresolved(): Promise<PendingFinancialOperation[]> {
+        const db = await openOpsDatabaseOrThrow();
+        if (!db) {
+            return Array.from(memoryTestStore.values())
+                .filter(op => op.status !== 'COMMITTED' && op.status !== 'REJECTED')
+                .map(op => ({ ...op }));
+        }
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(PENDING_OPS_STORE_NAME, 'readonly');
+            const store = tx.objectStore(PENDING_OPS_STORE_NAME);
+            const req = store.getAll();
+            req.onsuccess = () => {
+                const all = (req.result || []) as PendingFinancialOperation[];
+                resolve(all.filter(op => op.status !== 'COMMITTED' && op.status !== 'REJECTED'));
+            };
+            req.onerror = () => reject(req.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+        });
     }
 };

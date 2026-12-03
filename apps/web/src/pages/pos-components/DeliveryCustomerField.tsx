@@ -37,23 +37,24 @@ export function DeliveryCustomerField() {
             return;
         }
         setSearch(undefined);
-        let cancelled = false;
+        const controller = new AbortController();
         const timer = setTimeout(async () => {
             try {
                 const response = await api<{ items: SelectedPOSCustomer[] }>(
-                    `/customers?search=${encodeURIComponent(query)}&pageSize=100&activeOnly=true`
+                    `/customers?search=${encodeURIComponent(query)}&pageSize=100&activeOnly=true`,
+                    { signal: controller.signal }
                 );
-                if (!cancelled) {
+                if (!controller.signal.aborted) {
                     setSearch({ query, customers: response.items });
                 }
-            } catch (error) {
-                if (!cancelled) {
+            } catch (error: any) {
+                if (!controller.signal.aborted && error?.name !== 'AbortError') {
                     setSearch({ query, error: error instanceof Error ? error.message : t('pos.delivery.customerLookupFailed') });
                 }
             }
         }, 220);
         return () => {
-            cancelled = true;
+            controller.abort();
             clearTimeout(timer);
         };
     }, [api, query, t]);

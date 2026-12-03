@@ -12,6 +12,8 @@ import {
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../hooks/useApi';
 import { useCurrencyFormatter } from '../hooks/useCurrencyFormatter';
+import PermissionGate from '../components/PermissionGate';
+import { PERMISSIONS } from '../lib/permissions';
 import { POSSessionDrawerReportModal } from './pos-components/POSSessionDrawerReportModal';
 
 interface Session {
@@ -136,16 +138,18 @@ const POSSessionsPage: React.FC = () => {
                     >
                         📊 تقرير الصندوق
                     </Button>
-                    <Button 
-                        variant="danger" 
-                        size="sm" 
-                        onClick={() => {
-                            setClosingSession(row);
-                            setClosingCash(row.stats.expectedCash.toString());
-                        }}
-                    >
-                        {t('pos.closeSession')}
-                    </Button>
+                    <PermissionGate perm={PERMISSIONS.POS_SESSION_ADMIN_CLOSE}>
+                        <Button 
+                            variant="danger" 
+                            size="sm" 
+                            onClick={() => {
+                                setClosingSession(row);
+                                setClosingCash(row.stats.expectedCash.toString());
+                            }}
+                        >
+                            {t('pos.closeSession')}
+                        </Button>
+                    </PermissionGate>
                 </div>
             )
         }
@@ -178,11 +182,15 @@ const POSSessionsPage: React.FC = () => {
 
             <Modal
                 isOpen={!!closingSession}
-                onClose={() => setClosingSession(null)}
+                onClose={() => { if (!isClosing) setClosingSession(null); }}
                 title={t('pos.closeSessionTitle', 'Close Session')}
+                critical
+                preventClose={isClosing}
+                closeOnOverlayClick={false}
+                closeOnEscape={!isClosing}
                 footer={
                     <div className="pos-modal-actions">
-                        <Button variant="secondary" onClick={() => setClosingSession(null)}>
+                        <Button variant="secondary" disabled={isClosing} onClick={() => setClosingSession(null)}>
                             {t('common.cancel')}
                         </Button>
                         <Button variant="danger" isLoading={isClosing} onClick={handleCloseSession}>

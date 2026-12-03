@@ -129,6 +129,12 @@
 .dashboard-kpi--warning .dashboard-kpi__icon-box { background: var(--color-warning-bg); color: var(--color-warning); }
 .dashboard-kpi--danger .dashboard-kpi__icon-box { background: var(--color-danger-bg); color: var(--color-danger); }
 
+.dashboard-kpi__content {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+}
+
 .dashboard-kpi__label {
     font-size: var(--text-sm);
     font-weight: var(--font-semibold);

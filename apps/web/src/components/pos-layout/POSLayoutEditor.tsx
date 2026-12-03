@@ -55,7 +55,8 @@ export const POSLayoutEditor: React.FC<POSLayoutEditorProps> = ({
     onCancel,
     onReset
 }) => {
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
+    const contentDir = i18n.dir();
     const [layout, setLayout] = useState<POSLayout>(() => JSON.parse(JSON.stringify(initialLayout)));
     const [showGrid, setShowGrid] = useState(true);
     const canvasRef = useRef<HTMLDivElement>(null);
@@ -153,6 +154,22 @@ export const POSLayoutEditor: React.FC<POSLayoutEditorProps> = ({
     }, []);
 
     const handleSave = useCallback(() => {
+        const missingRequired = REQUIRED_WIDGET_TYPES.filter(
+            (reqType) => !layout.widgets.some((w) => w.type === reqType && w.visible !== false && w.w > 0 && w.h > 0)
+        );
+        if (missingRequired.length > 0) {
+            setLayout(prev => {
+                const patched = prev.widgets.map(w =>
+                    REQUIRED_WIDGET_TYPES.includes(w.type)
+                        ? { ...w, visible: true, w: Math.max(2, w.w), h: Math.max(2, w.h) }
+                        : w
+                );
+                const nextLayout = { ...prev, widgets: patched };
+                onSave(nextLayout);
+                return nextLayout;
+            });
+            return;
+        }
         onSave(layout);
     }, [layout, onSave]);
 
@@ -187,6 +204,7 @@ export const POSLayoutEditor: React.FC<POSLayoutEditorProps> = ({
                             <div
                                 key={widget.id}
                                 className="pos-widget-frame"
+                                dir={contentDir}
                                 data-widget-id={widget.id}
                                 data-widget-type={widget.type}
                                 style={{ position: 'relative', overflow: 'visible' }}

@@ -282,16 +282,21 @@
       }
     },
     "sections": {
-      "accounting": "المالية",
+      "main": "الرئيسية",
+      "restaurant": "تشغيل المطعم",
+      "pos": "نقطة البيع",
+      "accounting": "المحاسبة",
       "administration": "الإدارة",
-      "catalog": "الكتالوج",
+      "catalog": "الأصناف",
       "general": "عام",
-      "inventory": "المخزون",
+      "inventory": "المخزون والأصناف",
+      "purchasing": "المشتريات والموردون",
+      "sales": "المبيعات والزبائن",
       "operations": "العمليات",
       "printing": "الطباعة",
       "reports": "التقارير",
       "delivery": "التوصيل",
-      "settings": "الإعدادات"
+      "settings": "الإدارة والإعدادات"
     },
     "sidebar": {
       "ariaLabel": "التنقل الرئيسي",
@@ -482,7 +487,8 @@
       "number": "الرقم",
       "payment": "الدفع",
       "supplier": "المورد"
-    }
+    },
+    "pasteApplied": "تم لصق السطور من الحافظة"
   },
   "suppliers": {
     "title": "الموردين",
@@ -848,7 +854,8 @@
     "thisMonth": "الشهر الحالي",
     "thisQuarter": "الربع الحالي",
     "thisYear": "العام الحالي",
-    "customRange": "فترة مخصصة"
+    "customRange": "فترة مخصصة",
+    "loadError": "تعذر تحميل النتائج"
   },
   "errors": {
     "backups": {
@@ -1171,7 +1178,8 @@
       "returnSelectItems": "اختر عنصرًا واحدًا على الأقل للإرجاع.",
       "settingsSaveFailed": "تعذر حفظ الإعدادات.",
       "submitFailed": "تعذر إرسال نقاط البيع.",
-      "courierRequired": "يجب اختيار مندوب التوصيل."
+      "courierRequired": "يجب اختيار مندوب التوصيل.",
+      "saveCourierFailed": "تعذر حفظ المندوب"
     },
     "printJobs": {
       "loadFailed": "تعذر تحميل طباعة مهام.",
@@ -1695,7 +1703,8 @@
       "yes": "نعم، اطبع",
       "no": "لا، بدون إيصال",
       "kitchenAutoNote": "طلب المطبخ سيُرسل تلقائياً وفق مسارات الأقسام.",
-      "kitchenOffNote": "الطباعة التلقائية للمطبخ متوقفة؛ يمكنك إرسالها يدويًا."
+      "kitchenOffNote": "الطباعة التلقائية للمطبخ متوقفة؛ يمكنك إرسالها يدويًا.",
+      "cancelAndReturn": "إلغاء والعودة إلى الطلب"
     },
     "subtitle": "نقطة البيع",
     "tableTicket": "تذكرة الطاولة",
@@ -1882,7 +1891,21 @@
       "combo": "كومبو",
       "recipe": "وصفة"
     },
-    "pendingSync": "لديك {{count}} طلب بانتظار المزامعة"
+    "pendingSync": "لديك {{count}} طلب بانتظار المزامعة",
+    "decreaseItemQuantity": "إنقاص الكمية: {{name}}",
+    "increaseItemQuantity": "زيادة الكمية: {{name}}",
+    "editItemNoteNamed": "ملاحظة الصنف: {{name}}",
+    "removeItemNamed": "حذف الصنف: {{name}}",
+    "pendingCenter": {
+      "savedLocally": "محفوظة محليًا",
+      "syncing": "قيد المزامنة",
+      "needsApproval": "تحتاج موافقة",
+      "uncertain": "غير محسومة",
+      "needsReview": "تحتاج مراجعة",
+      "offlineOrder": "طلب محلي",
+      "epochMismatchHint": "تغيرت نسخة قاعدة البيانات — راجع العملية قبل أي إعادة تنفيذ"
+    },
+    "openCart": "السلة والدفع"
   },
   "products": {
     "actions": {
@@ -3155,7 +3178,12 @@
       "history": "سجل النسخ الاحتياطية",
       "filename": "اسم الملف",
       "date": "التاريخ",
-      "size": "الحجم"
+      "size": "الحجم",
+      "confirmRestoreDetailed": "تحذير حرج: ستستبدل الاستعادة قاعدة البيانات الحالية بالكامل، وستُنهي الجلسات المفتوحة وتستلزم إعادة تشغيل النظام وإعادة تسجيل الدخول.",
+      "verification": "التحقق",
+      "verified": "متحقق منه",
+      "unverified": "غير متحقق",
+      "empty": "لا توجد نسخ احتياطية محفوظة بعد."
     },
     "unsavedChanges": "توجد تعديلات غير محفوظة"
   },
@@ -3215,7 +3243,9 @@
       "sessionClosed": "تم إغلاق الجلسة.",
       "sessionOpened": "تم فتح الجلسة.",
       "settingsSaved": "تم حفظ الإعدادات.",
-      "whatsappOpenedNotSent": "تم فتح واتساب. لم تُسجل الرسالة كمرسلة حتى ترسلها يدوياً."
+      "whatsappOpenedNotSent": "تم فتح واتساب. لم تُسجل الرسالة كمرسلة حتى ترسلها يدوياً.",
+      "orderSavedOfflinePending": "تم حفظ الطلب محليًا، بانتظار المزامنة.",
+      "operationUncertain": "نتيجة العملية غير مؤكدة. يمكن متابعة حالتها من مركز العمليات المعلقة."
     },
     "printJobs": {
       "processingStarted": "تم بدء المعالجة.",
@@ -3312,8 +3342,18 @@
     "errors": {
       "update": "تعذر تحديث حالة التذكرة.",
       "serve": "تعذر تسليم التذكرة.",
-      "fullscreen": "تعذر تشغيل وضع ملء الشاشة."
-    }
+      "fullscreen": "تعذر تشغيل وضع ملء الشاشة.",
+      "load": "تعذر تحديث طلبات المطبخ"
+    },
+    "connection": {
+      "loading": "جاري التحميل...",
+      "live": "متصل لحظياً",
+      "stale": "بيانات قديمة — تعذر التحديث",
+      "disconnected": "انقطع الاتصال اللحظي",
+      "error": "خطأ في الاتصال بالخادم"
+    },
+    "urgentLate": "متأخر جداً",
+    "warningLate": "متأخر"
   },
   "stocktake": {
     "title": "جرد المخزون",
@@ -3649,5 +3689,8 @@
       "PERCENT_OF_ORDER": "نسبة من إجمالي الطلب",
       "MANUAL": "إدخال يدوي"
     }
+  },
+  "network": {
+    "maintenanceMode": "صيانة"
   }
 }

@@ -78,13 +78,6 @@ const statusLabels: Record<TableStatus, string> = {
     DISABLED: 'معطلة'
 };
 
-const statusVariant = (status: TableStatus) => {
-    if (status === 'FREE') return 'success';
-    if (status === 'OCCUPIED') return 'danger';
-    if (status === 'RESERVED' || status === 'CLEANING') return 'warning';
-    return 'info';
-};
-
 export const RestaurantTableBoardPage: React.FC = () => {
     const api = useApi();
     const navigate = useNavigate();
@@ -583,18 +576,31 @@ export const RestaurantTableBoardPage: React.FC = () => {
         const balance = table.session?.order_id && !settled
             ? Number(table.session.total_amount || 0)
             : 0;
+        const operationalStatus = (() => {
+            if (table.status === 'FREE') return { label: statusLabels.FREE, variant: 'success' as const };
+            if (table.status === 'OCCUPIED') {
+                if (table.session?.order_id && !settled) {
+                    return { label: 'بانتظار التحصيل', variant: 'warning' as const };
+                }
+                return { label: statusLabels.OCCUPIED, variant: 'danger' as const };
+            }
+            if (table.status === 'RESERVED' || table.status === 'CLEANING') {
+                return { label: `${statusLabels[table.status]} · تحتاج مراجعة`, variant: 'warning' as const };
+            }
+            return { label: statusLabels[table.status], variant: 'info' as const };
+        })();
         return (
         <div key={table.id} className={`table-board-tile table-board-tile--${table.status.toLowerCase()}`}>
             <div className="table-board-tile__header">
                 <div>
                     <div className="table-board-tile__number">{table.display_name || table.table_number}</div>
                     <div className="table-board-tile__meta">
-                        {table.seats} مقاعد
-                        {table.session?.opened_at ? ` • مفتوحة منذ ${formatOpenDuration(table.session.opened_at)}` : ''}
+                        <bdi dir="ltr">{table.seats}</bdi> مقاعد
+                        {table.session?.opened_at ? <> • مفتوحة منذ <bdi dir="ltr">{formatOpenDuration(table.session.opened_at)}</bdi></> : null}
                     </div>
                 </div>
-                <StatusBadge variant={statusVariant(table.status)} size="sm">
-                    {statusLabels[table.status]}
+                <StatusBadge variant={operationalStatus.variant} size="sm">
+                    {operationalStatus.label}
                 </StatusBadge>
             </div>
             {table.session?.order_number && (
@@ -734,15 +740,27 @@ export const RestaurantTableBoardPage: React.FC = () => {
 
             <Modal
                 isOpen={Boolean(settleTable)}
-                onClose={() => { setSettleTable(null); setSettleOrderId(''); }}
+                onClose={() => {
+                    if (busyAction?.startsWith('settle-')) return;
+                    setSettleTable(null);
+                    setSettleOrderId('');
+                }}
                 title="تحصيل فاتورة الطاولة"
                 closeLabel="إلغاء"
+                critical
+                preventClose={Boolean(busyAction?.startsWith('settle-'))}
+                closeOnOverlayClick={false}
+                closeOnEscape={!busyAction?.startsWith('settle-')}
                 footer={(
                     <div className="printer-jobs-page__modal-actions">
-                        <Button variant="secondary" onClick={() => { setSettleTable(null); setSettleOrderId(''); }}>
+                        <Button
+                            variant="secondary"
+                            disabled={Boolean(busyAction?.startsWith('settle-'))}
+                            onClick={() => { setSettleTable(null); setSettleOrderId(''); }}
+                        >
                             إلغاء
                         </Button>
-                        <Button disabled={!selectedSettlementBill} isLoading={busyAction === `settle-${settleOrderId}`} onClick={() => void confirmSettle()}>
+                        <Button disabled={!selectedSettlementBill || Boolean(busyAction?.startsWith('settle-'))} isLoading={busyAction === `settle-${settleOrderId}`} onClick={() => void confirmSettle()}>
                             تأكيد التحصيل الكامل
                         </Button>
                     </div>
@@ -753,6 +771,7 @@ export const RestaurantTableBoardPage: React.FC = () => {
                         <Select
                             label="الفاتورة المراد تحصيلها"
                             value={settleOrderId}
+                            disabled={Boolean(busyAction?.startsWith('settle-'))}
                             onChange={(event) => setSettleOrderId(event.target.value)}
                         >
                             {(settleTable ? getUnpaidBills(settleTable) : []).map(bill => (
@@ -829,17 +848,21 @@ export const RestaurantTableBoardPage: React.FC = () => {
 
             <Modal
                 isOpen={Boolean(splitTable)}
-                onClose={closeSplit}
+                onClose={() => { if (busyAction !== `split-${splitOrder?.id}`) closeSplit(); }}
                 title="تقسيم فاتورة الطاولة"
                 subtitle="حدد الكمية التي ستُنقل إلى فاتورة جديدة. لا يعاد خصم المخزون ولا إرسال الأصناف للمطبخ."
                 size="xl"
                 closeLabel="إلغاء"
+                critical
+                preventClose={busyAction === `split-${splitOrder?.id}`}
+                closeOnOverlayClick={false}
+                closeOnEscape={busyAction !== `split-${splitOrder?.id}`}
                 bodyClassName="table-board-operation-modal"
                 footer={(
                     <div className="printer-jobs-page__modal-actions">
-                        <Button variant="secondary" onClick={closeSplit}>إلغاء</Button>
+                        <Button variant="secondary" disabled={busyAction === `split-${splitOrder?.id}`} onClick={closeSplit}>إلغاء</Button>
                         <Button
-                            disabled={!splitValidation.valid || splitLoading}
+                            disabled={!splitValidation.valid || splitLoading || busyAction === `split-${splitOrder?.id}`}
                             isLoading={busyAction === `split-${splitOrder?.id}`}
                             onClick={() => void confirmSplit()}
                         >
@@ -853,6 +876,7 @@ export const RestaurantTableBoardPage: React.FC = () => {
                         <Select
                             label="الفاتورة الأصلية"
                             value={splitOrderId}
+                            disabled={splitLoading || busyAction === `split-${splitOrder?.id}`}
                             onChange={(event) => {
                                 const orderId = event.target.value;
                                 setSplitOrderId(orderId);
@@ -919,17 +943,21 @@ export const RestaurantTableBoardPage: React.FC = () => {
 
             <Modal
                 isOpen={Boolean(mergeTable)}
-                onClose={closeMerge}
+                onClose={() => { if (busyAction !== `merge-${mergeTable?.id}`) closeMerge(); }}
                 title="دمج فواتير الطاولات"
                 subtitle="اختر الطاولات التي ستُنقل فواتيرها إلى الطاولة الحالية. لا تُقبل الفواتير المدفوعة أو المقسمة إلى عدة فواتير."
                 size="lg"
                 closeLabel="إلغاء"
+                critical
+                preventClose={busyAction === `merge-${mergeTable?.id}`}
+                closeOnOverlayClick={false}
+                closeOnEscape={busyAction !== `merge-${mergeTable?.id}`}
                 bodyClassName="table-board-operation-modal"
                 footer={(
                     <div className="printer-jobs-page__modal-actions">
-                        <Button variant="secondary" onClick={closeMerge}>إلغاء</Button>
+                        <Button variant="secondary" disabled={busyAction === `merge-${mergeTable?.id}`} onClick={closeMerge}>إلغاء</Button>
                         <Button
-                            disabled={mergeSourceOrderIds.length === 0}
+                            disabled={mergeSourceOrderIds.length === 0 || busyAction === `merge-${mergeTable?.id}`}
                             isLoading={busyAction === `merge-${mergeTable?.id}`}
                             onClick={() => void confirmMerge()}
                         >
@@ -974,15 +1002,31 @@ export const RestaurantTableBoardPage: React.FC = () => {
 
             <Modal
                 isOpen={Boolean(transferTable)}
-                onClose={() => { setTransferTable(null); setTransferTargetId(''); }}
+                onClose={() => {
+                    if (busyAction === `transfer-${transferTable?.id}`) return;
+                    setTransferTable(null);
+                    setTransferTargetId('');
+                }}
                 title="نقل الطاولة"
                 closeLabel="إلغاء"
+                critical
+                preventClose={busyAction === `transfer-${transferTable?.id}`}
+                closeOnOverlayClick={false}
+                closeOnEscape={busyAction !== `transfer-${transferTable?.id}`}
                 footer={(
                     <div className="printer-jobs-page__modal-actions">
-                        <Button variant="secondary" onClick={() => { setTransferTable(null); setTransferTargetId(''); }}>
+                        <Button
+                            variant="secondary"
+                            disabled={busyAction === `transfer-${transferTable?.id}`}
+                            onClick={() => { setTransferTable(null); setTransferTargetId(''); }}
+                        >
                             إلغاء
                         </Button>
-                        <Button disabled={!transferTargetId} isLoading={busyAction === `transfer-${transferTable?.id}`} onClick={() => void confirmTransfer()}>
+                        <Button
+                            disabled={!transferTargetId || busyAction === `transfer-${transferTable?.id}`}
+                            isLoading={busyAction === `transfer-${transferTable?.id}`}
+                            onClick={() => void confirmTransfer()}
+                        >
                             تأكيد النقل
                         </Button>
                     </div>

@@ -35,6 +35,7 @@ export const CartPanel: React.FC<CartPanelProps> = ({
     const [pricingExpanded, setPricingExpanded] = useState(false);
     const [posSettings, setPosSettings] = useState<any>({});
     const [quickPresets, setQuickPresets] = useState<string[]>([]);
+    const presetCacheRef = React.useRef<Map<number, string[]>>(new Map());
     const api = useApi();
 
     React.useEffect(() => {
@@ -45,45 +46,65 @@ export const CartPanel: React.FC<CartPanelProps> = ({
         return () => { mounted = false; };
     }, [api]);
 
+    const cartProductIdKey = React.useMemo(() => {
+        if (cart.length === 0) return '';
+        return Array.from(new Set(cart.map((c: CartItem) => c.id))).sort((a, b) => a - b).join(',');
+    }, [cart]);
+
     React.useEffect(() => {
-        if (cart.length === 0) {
+        if (!cartProductIdKey) {
             setQuickPresets([]);
             setNoteInput('');
             return;
         }
         let cancelled = false;
-        const uniqueIds = Array.from(new Set(cart.map((c: CartItem) => c.id)));
+        const uniqueIds = cartProductIdKey.split(',').map(Number);
+        const missingIds = uniqueIds.filter(id => !presetCacheRef.current.has(id));
+
+        const buildMerged = () => {
+            const merged: string[] = [];
+            const seen = new Set<string>();
+            for (const id of uniqueIds) {
+                const labels = presetCacheRef.current.get(id) || [];
+                for (const label of labels) {
+                    const key = label.toLowerCase();
+                    if (seen.has(key)) continue;
+                    seen.add(key);
+                    merged.push(label);
+                }
+            }
+            return merged;
+        };
+
+        if (missingIds.length === 0) {
+            setQuickPresets(buildMerged());
+            return;
+        }
+
         Promise.all(
-            uniqueIds.map((id) =>
+            missingIds.map((id) =>
                 api<any>(`/inventory/products/${id}/note-presets`)
                     .then((data: any) => {
                         const arr = Array.isArray(data) ? data : data?.items || [];
-                        return arr.map((p: any) => String(p.label || '').trim()).filter(Boolean);
+                        return [id, arr.map((p: any) => String(p.label || '').trim()).filter(Boolean)] as const;
                     })
-                    .catch(() => [] as string[])
+                    .catch(() => [id, []] as const)
             )
         )
-            .then((results) => {
+            .then((entries) => {
                 if (cancelled) return;
-                const merged: string[] = [];
-                const seen = new Set<string>();
-                for (const labels of results) {
-                    for (const label of labels) {
-                        const key = label.toLowerCase();
-                        if (seen.has(key)) continue;
-                        seen.add(key);
-                        merged.push(label);
-                    }
+                for (const [id, labels] of entries) {
+                    presetCacheRef.current.set(id, labels);
                 }
-                setQuickPresets(merged);
+                setQuickPresets(buildMerged());
             })
             .catch(() => {
-                if (!cancelled) setQuickPresets([]);
+                if (!cancelled) setQuickPresets(buildMerged());
             });
         return () => {
             cancelled = true;
         };
-    }, [api, cart]);
+    }, [api, cartProductIdKey]);
 
     const totalItems = cart.reduce((sum: number, item: CartItem) => sum + item.quantity * getCartItemUnitPrice(item), 0);
     
@@ -172,14 +193,16 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                                 <button
                                     type="button"
                                     className="pos-cart-item__qty-btn pos-cart-item__qty-btn--danger"
+                                    aria-label={t('pos.decreaseItemQuantity', { name: item.name, defaultValue: `Decrease quantity for ${item.name}` })}
                                     onClick={() => updateQuantity(item.lineKey, -1)}
                                 >
                                     −
                                 </button>
-                                <span className="pos-cart-item__qty-value">{item.quantity}</span>
+                                <span className="pos-cart-item__qty-value"><bdi>{item.quantity}</bdi></span>
                                 <button
                                     type="button"
                                     className="pos-cart-item__qty-btn"
+                                    aria-label={t('pos.increaseItemQuantity', { name: item.name, defaultValue: `Increase quantity for ${item.name}` })}
                                     onClick={() => updateQuantity(item.lineKey, 1)}
                                 >
                                     +
@@ -189,20 +212,21 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                                     className="pos-cart-item__note-btn"
                                     onClick={() => onEditItemNote(item)}
                                     title={item.note ? t('pos.editItemNote', 'تعديل ملاحظة الصنف') : t('pos.addItemNote', 'إضافة ملاحظة للصنف')}
-                                    aria-label={item.note ? t('pos.editItemNote', 'تعديل ملاحظة الصنف') : t('pos.addItemNote', 'إضافة ملاحظة للصنف')}
+                                    aria-label={t('pos.editItemNoteNamed', { name: item.name, defaultValue: `Edit note for ${item.name}` })}
                                 >
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="16" height="16"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="16" height="16" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
                                     <span>{t('pos.noteShort', 'ملاحظة')}</span>
                                 </button>
-                                <div className="pos-cart-item__line-total">
+                                <div className="pos-cart-item__line-total" dir="ltr">
                                     {formatCurrency(item.quantity * getCartItemUnitPrice(item))}
                                 </div>
                                 <button
                                     type="button"
-                                    className="pos-cart-item__qty-btn pos-cart-item__qty-btn--danger"
+                                    className="pos-cart-item__qty-btn pos-cart-item__qty-btn--danger pos-cart-item__remove-btn"
+                                    aria-label={t('pos.removeItemNamed', { name: item.name, defaultValue: `Remove ${item.name}` })}
                                     onClick={() => removeFromCart(item.lineKey)}
                                 >
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="16" height="16"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="16" height="16" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                                 </button>
                             </div>
                         </div>
