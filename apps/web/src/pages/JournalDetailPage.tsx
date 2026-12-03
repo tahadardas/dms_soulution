@@ -42,6 +42,7 @@ export const JournalDetailPage: React.FC = () => {
     const [unbalancedReason, setUnbalancedReason] = useState('');
     const [isLoading, setIsLoading] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
+    const [hasNumericErrors, setHasNumericErrors] = useState(false);
     const [error, setError] = useState('');
     const [showPostConfirm, setShowPostConfirm] = useState(false);
     const [showReverseConfirm, setShowReverseConfirm] = useState(false);
@@ -133,6 +134,10 @@ export const JournalDetailPage: React.FC = () => {
     const handleSave = async () => {
         if (!id) return;
         setError('');
+        if (hasNumericErrors) {
+            setError(t('errors.journals.invalidNumericValue', 'يوجد حقول رقمية غير صالحة في سطور القيد. يرجى مراجعتها قبل الحفظ.'));
+            return;
+        }
         if (!description.trim()) {
             setError(t('errors.journals.descriptionRequired'));
             return;
@@ -230,7 +235,7 @@ export const JournalDetailPage: React.FC = () => {
                         ) : (
                             <>
                                 <PermissionGate perm={PERMISSIONS.ACC_CREATE_JOURNAL} tooltip={t('errors.journals.saveDenied')}>
-                                    <Button variant="secondary" onClick={handleSave} isLoading={isSaving}>
+                                    <Button variant="secondary" onClick={handleSave} isLoading={isSaving} disabled={hasNumericErrors}>
                                         {t('journals.actions.saveDraft')}
                                     </Button>
                                 </PermissionGate>
@@ -354,6 +359,7 @@ export const JournalDetailPage: React.FC = () => {
                         lines={lines}
                         onChange={setLines}
                         disabled={Boolean(entry?.posted)}
+                        onNumericErrorChange={setHasNumericErrors}
                     />
                 </CardContent>
             </Card>

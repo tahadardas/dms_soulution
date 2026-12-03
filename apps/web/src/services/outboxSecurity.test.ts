@@ -319,9 +319,19 @@ describe('Offline outbox security & scope isolation', () => {
         expect(a.operation.operationId).toBe(b.operation.operationId);
 
         // 3) Illegal transitions blocked (COMMITTED never reverts to UNCERTAIN; NEEDS_ATTENTION -> SUBMITTING throws)
-        await pendingFinancialOperationService.markSubmitting(a.operation.operationId);
-        await pendingFinancialOperationService.markCommitted(a.operation.operationId, { orderId: 'ORD-1' });
-        const afterLateUncertain = await pendingFinancialOperationService.markUncertain(a.operation.operationId);
+        const leaseA = await pendingFinancialOperationService.markSubmitting(a.operation.operationId);
+        expect(leaseA?.submissionOwnerId && leaseA?.submissionAttemptId).toBeTruthy();
+        await pendingFinancialOperationService.markCommitted(
+            a.operation.operationId,
+            { orderId: 'ORD-1' },
+            { ownerId: leaseA!.submissionOwnerId!, attemptId: leaseA!.submissionAttemptId! }
+        );
+        const afterLateUncertain = await pendingFinancialOperationService.markUncertain(
+            a.operation.operationId,
+            'LATE_TIMEOUT',
+            false,
+            { ownerId: leaseA!.submissionOwnerId!, attemptId: leaseA!.submissionAttemptId! }
+        );
         expect(afterLateUncertain?.status).toBe('COMMITTED');
 
         const attn = await pendingFinancialOperationService.prepareOperation({
@@ -383,8 +393,13 @@ describe('Offline outbox security & scope isolation', () => {
             intentId: intent1,
             payload: { sessionId: 'SESS-INTENT', items: [{ productId: 10, quantity: 1 }], totalAmount: 50 }
         });
-        await pendingFinancialOperationService.markSubmitting(op1.operation.operationId);
-        const op1Uncertain = await pendingFinancialOperationService.markUncertain(op1.operation.operationId, 'OPERATION_UNCERTAIN');
+        const op1Lease = await pendingFinancialOperationService.markSubmitting(op1.operation.operationId);
+        const op1Uncertain = await pendingFinancialOperationService.markUncertain(
+            op1.operation.operationId,
+            'OPERATION_UNCERTAIN',
+            false,
+            { ownerId: op1Lease!.submissionOwnerId!, attemptId: op1Lease!.submissionAttemptId! }
+        );
 
         const op2 = await pendingFinancialOperationService.prepareOperation({
             operationType: 'POS_ORDER',
@@ -477,7 +492,11 @@ describe('Offline outbox security & scope isolation', () => {
             payload: { sessionId: 'SESS-X', amount: 10, reason: 'No scope', method: 'CASH' }
         });
         await pendingFinancialOperationService.markSubmitting(missingScopeOp.operation.operationId, { leaseTtlMs: -1 });
-        await pendingFinancialOperationService.markCommitted(opRes.operation.operationId, { ok: true }).catch(() => undefined);
+        await pendingFinancialOperationService.markCommitted(
+            opRes.operation.operationId,
+            { ok: true },
+            { ownerId: 'owner-1', attemptId: 'att-1' }
+        );
         // Transition afterExpiry op out so only missingScopeOp or handle both cleanly
         const recScope = await recoverPendingFinancialOperations({
             installationId: 'inst-lease',
@@ -516,5 +535,134 @@ describe('Offline outbox security & scope isolation', () => {
         expect(fetchMock).not.toHaveBeenCalled();
         await expect(requireVerifiedServerIdentity(baseUrl, { requireLiveIdentity: true })).rejects.toThrow(/DATABASE_EPOCH_UNVERIFIED/);
         vi.unstubAllGlobals();
+    });
+
+    it('1.4.25 FIN-04/FIN-05/FIN-06/UX-06: enforces missing-lease rejection, terminal REJECTED lock, scoped deduplicated pending items, and safe action gating', async () => {
+        pendingFinancialOperationService.enableMemoryStoreForTest(true);
+        const { evaluateOutboxEntryActions, getUnifiedPendingCenterItems } = await import('./outboxSyncService');
+
+        const scopeA = {
+            installationId: 'inst-scope-a',
+            databaseEpoch: 'epoch-scope-1',
+            userId: 10,
+            branchId: 1
+        };
+
+        // FIN-06: Transition out of SUBMITTING without lease throws SUBMISSION_LEASE_MISMATCH; explicit reconciliationVerified recovers COMMITTED
+        const prepared = await pendingFinancialOperationService.prepareOperation({
+            operationType: 'POS_ORDER',
+            ...scopeA,
+            stationId: 'ST-A',
+            sessionId: 'SESS-A',
+            payload: { sessionId: 'SESS-A', items: [{ productId: 5, quantity: 1 }] }
+        });
+        await pendingFinancialOperationService.markSubmitting(prepared.operation.operationId, {
+            ownerId: 'lease-holder-1',
+            attemptId: 'lease-att-1',
+            leaseTtlMs: 30_000
+        });
+        await expect(
+            pendingFinancialOperationService.markCommitted(prepared.operation.operationId, { orderId: 'ORD-X' })
+        ).rejects.toThrow(/SUBMISSION_LEASE_MISMATCH/);
+        await expect(
+            pendingFinancialOperationService.markUncertain(prepared.operation.operationId, 'TIMEOUT')
+        ).rejects.toThrow(/SUBMISSION_LEASE_MISMATCH/);
+
+        const reconciled = await pendingFinancialOperationService.markCommitted(
+            prepared.operation.operationId,
+            { orderId: 'ORD-X' },
+            { reconciliationVerified: true }
+        );
+        expect(reconciled?.status).toBe('COMMITTED');
+
+        // FIN-05: Terminal REJECTED stays terminal (never reopens via markUncertain / markNeedsAttention / markSubmitting)
+        const rejOp = await pendingFinancialOperationService.prepareOperation({
+            operationType: 'POS_CASH_OUT',
+            ...scopeA,
+            stationId: 'ST-A',
+            sessionId: 'SESS-A',
+            payload: { sessionId: 'SESS-A', amount: 15, reason: 'Expense', method: 'CASH' }
+        });
+        await pendingFinancialOperationService.markRejected(rejOp.operation.operationId, 'VALIDATION_ERROR', {
+            serverConfirmedRejection: true
+        });
+        await expect(
+            pendingFinancialOperationService.markNeedsAttention(rejOp.operation.operationId, 'DATABASE_EPOCH_MISMATCH')
+        ).rejects.toThrow(/INVALID_OPERATION_TRANSITION:REJECTED->NEEDS_ATTENTION/);
+        await expect(
+            pendingFinancialOperationService.markSubmitting(rejOp.operation.operationId)
+        ).rejects.toThrow(/INVALID_OPERATION_TRANSITION/);
+
+        // FIN-04: Scoped pending items enforce userId / branchId / installationId / databaseEpoch isolation
+        const opUser10 = await pendingFinancialOperationService.prepareOperation({
+            operationType: 'POS_ORDER',
+            ...scopeA,
+            stationId: 'ST-A',
+            sessionId: 'SESS-A',
+            payload: { sessionId: 'SESS-A', items: [{ productId: 8, quantity: 1 }] }
+        });
+        await pendingFinancialOperationService.markNeedsAttention(opUser10.operation.operationId, 'NETWORK_DOWN');
+
+        const opUser99SameBranch = await pendingFinancialOperationService.prepareOperation({
+            operationType: 'POS_ORDER',
+            installationId: scopeA.installationId,
+            databaseEpoch: scopeA.databaseEpoch,
+            userId: 99,
+            branchId: 1,
+            stationId: 'ST-B',
+            sessionId: 'SESS-B',
+            payload: { sessionId: 'SESS-B', items: [{ productId: 9, quantity: 1 }] }
+        });
+        await pendingFinancialOperationService.markNeedsAttention(opUser99SameBranch.operation.operationId, 'NETWORK_DOWN');
+
+        const cashierItems = await getUnifiedPendingCenterItems(scopeA, { includeBranchOperations: false });
+        expect(cashierItems).toHaveLength(1);
+        expect(cashierItems[0].operationId).toBe(opUser10.operation.operationId);
+
+        const managerItems = await getUnifiedPendingCenterItems(scopeA, { includeBranchOperations: true });
+        expect(managerItems).toHaveLength(2);
+
+        const wrongEpochItems = await getUnifiedPendingCenterItems({ ...scopeA, databaseEpoch: 'epoch-other' });
+        expect(wrongEpochItems).toHaveLength(0);
+
+        // UX-06: Action gating blocks retries for missing op, epoch mismatch, scope mismatch, approval needed, and active lease
+        const fakeEntry: OutboxEntry = {
+            id: opUser10.operation.operationId,
+            clientOrderUuid: opUser10.operation.operationId,
+            data: { sessionId: 'SESS-A', items: [] },
+            status: 'pending',
+            attemptCount: 0,
+            createdAt: new Date().toISOString(),
+            scope: {
+                installationId: scopeA.installationId,
+                databaseEpoch: scopeA.databaseEpoch,
+                userId: scopeA.userId,
+                branchId: scopeA.branchId,
+                stationId: 'ST-A',
+                sessionId: 'SESS-A'
+            }
+        };
+        expect(evaluateOutboxEntryActions(fakeEntry, undefined, scopeA).retryAllowed).toBe(false);
+        expect(evaluateOutboxEntryActions(
+            { ...fakeEntry, errorCode: 'DATABASE_EPOCH_MISMATCH' },
+            opUser10.operation,
+            scopeA
+        ).retryAllowed).toBe(false);
+        expect(evaluateOutboxEntryActions(
+            fakeEntry,
+            { ...opUser10.operation, requiresApproval: true },
+            scopeA
+        ).retryAllowed).toBe(false);
+        expect(evaluateOutboxEntryActions(
+            fakeEntry,
+            {
+                ...opUser10.operation,
+                status: 'SUBMITTING',
+                submissionOwnerId: 'other',
+                submissionAttemptId: 'att',
+                submissionLeaseUntil: Date.now() + 60_000
+            },
+            scopeA
+        ).retryAllowed).toBe(false);
     });
 });

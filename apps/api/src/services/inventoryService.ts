@@ -19,6 +19,34 @@ import {
 import { normalizePagination } from '../utils/pagination';
 import { AppError } from '../errors/errorContract';
 
+function appendProductSearchFilter(
+    rawSearch: string,
+    clauses: string[],
+    params: unknown[]
+): { joinSearch: string } {
+    const search = (rawSearch || '').trim();
+    if (search.length < 2) {
+        return { joinSearch: '' };
+    }
+    const tokens = search
+        .replace(/[^\p{L}\p{N}_]+/gu, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+
+    if (tokens.length === 0) {
+        const escaped = `%${search.replace(/[\\%_]/g, '\\$&')}%`;
+        clauses.push("(p.name LIKE ? ESCAPE '\\' OR COALESCE(p.sku, '') LIKE ? ESCAPE '\\')");
+        params.push(escaped, escaped);
+        return { joinSearch: '' };
+    }
+
+    const ftsQuery = tokens.map(term => `"${term.replace(/"/g, '')}"*`).join(' ');
+    clauses.push('products_fts MATCH ?');
+    params.push(ftsQuery);
+    return { joinSearch: 'JOIN products_fts fts ON p.id = fts.rowid' };
+}
+
 export interface ProductFilters {
     search?: string;
     categoryId?: number;
@@ -433,13 +461,7 @@ export class InventoryService {
         const { page, pageSize, offset } = normalizePagination(filters, { defaultPageSize: 20, maxPageSize: 200 });
         const clauses: string[] = [];
         const params: any[] = [];
-        const search = (filters.search || '').trim();
-        const useSearch = search.length >= 2;
-        if (useSearch) {
-            const query = search.split(/\s+/).map(term => `${term}*`).join(' ');
-            clauses.push('products_fts MATCH ?');
-            params.push(query);
-        }
+        const { joinSearch } = appendProductSearchFilter(filters.search || '', clauses, params);
         if (filters.categoryId) {
             clauses.push('p.category_id = ?');
             params.push(filters.categoryId);
@@ -454,7 +476,6 @@ export class InventoryService {
         }
 
         const whereClause = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-        const joinSearch = useSearch ? 'JOIN products_fts fts ON p.id = fts.rowid' : '';
 
         const countRow = this.db.prepare(`
             SELECT COUNT(*) as count
@@ -484,20 +505,13 @@ export class InventoryService {
         const offset = pagination.offset;
         const clauses: string[] = ['p.is_active = 1', "p.type <> 'RAW_MATERIAL'"];
         const params: any[] = [];
-        const q = (search || '').trim();
-
-        if (q.length >= 2) {
-            const query = q.split(/\s+/).map(term => `${term}*`).join(' ');
-            clauses.push('products_fts MATCH ?');
-            params.push(query);
-        }
+        const { joinSearch } = appendProductSearchFilter(search || '', clauses, params);
         if (categoryId) {
             clauses.push('p.category_id = ?');
             params.push(categoryId);
         }
 
         const whereClause = `WHERE ${clauses.join(' AND ')}`;
-        const joinSearch = q.length >= 2 ? 'JOIN products_fts fts ON p.id = fts.rowid' : '';
 
         const countRow = this.db.prepare(`
             SELECT COUNT(*) as count FROM products p ${joinSearch} ${whereClause}
@@ -1584,14 +1598,7 @@ export class InventoryService {
         const { page, pageSize, offset } = normalizePagination(filters, { defaultPageSize: 20, maxPageSize: 200 });
         const clauses: string[] = [];
         const params: any[] = [];
-
-        const search = (filters.search || '').trim();
-        const useSearch = search.length >= 2;
-        if (useSearch) {
-            const query = search.split(/\s+/).map(term => `${term}*`).join(' ');
-            clauses.push('products_fts MATCH ?');
-            params.push(query);
-        }
+        const { joinSearch } = appendProductSearchFilter(filters.search || '', clauses, params);
         if (filters.categoryId) {
             clauses.push('p.category_id = ?');
             params.push(filters.categoryId);
@@ -1602,7 +1609,6 @@ export class InventoryService {
         }
 
         const whereClause = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-        const joinSearch = useSearch ? 'JOIN products_fts fts ON p.id = fts.rowid' : '';
         const stockClause = filters.branchId ? 'WHERE branch_id = ?' : '';
         const stockParams = filters.branchId ? [filters.branchId] : [];
 
@@ -1942,6 +1948,7 @@ export class InventoryService {
         }>;
 
         const linesWithAlloc = new Set<number>();
+        const allocatedProductIds = new Set<number>();
         const unallocatedLines: typeof lineRows = [];
         let totalCost = 0;
         let restorableCost = 0;
@@ -1950,6 +1957,7 @@ export class InventoryService {
         for (const row of lineRows) {
             if (row.allocation_id !== null && row.allocation_id !== undefined) {
                 linesWithAlloc.add(Number(row.order_line_id));
+                allocatedProductIds.add(Number(row.product_id));
                 if (
                     orderRow.branch_id !== null
                     && orderRow.branch_id !== undefined
@@ -1970,7 +1978,16 @@ export class InventoryService {
                         reason: 'unexpected_allocation_movement_type'
                     });
                 }
-                const unreturnedQty = Math.max(0, Number(row.allocated_quantity || 0) - Number(row.returned_quantity || 0));
+                const allocatedQty = Number(row.allocated_quantity || 0);
+                const returnedQty = Number(row.returned_quantity || 0);
+                if (returnedQty - allocatedQty > 0.0001) {
+                    throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                        orderId,
+                        orderLineId: row.order_line_id,
+                        reason: 'returned_quantity_exceeds_allocated_quantity'
+                    });
+                }
+                const unreturnedQty = Math.max(0, allocatedQty - returnedQty);
                 const cost = Number((unreturnedQty * Number(row.unit_cost || 0)).toFixed(6));
                 totalCost += cost;
                 if (Number(row.is_restorable ?? 1) === 1) {
@@ -2001,18 +2018,199 @@ export class InventoryService {
                     reason: 'missing_order_line_allocations_on_posted_order'
                 });
             }
-            const legacyRow = this.db.prepare(`
-                SELECT COALESCE(SUM(ABS(COALESCE(base_quantity, quantity)) * COALESCE(unit_cost, 0)), 0) AS total_consumed
+
+            const refMovements = this.db.prepare(`
+                SELECT id, branch_id, product_id, type, quantity, base_quantity, unit_cost
                 FROM inventory_movements
                 WHERE reference_id = ?
-                  AND quantity < 0
-                  AND type IN ('SALE', 'RECIPE_CONSUMPTION', 'OUT')
-            `).get(orderId) as { total_consumed?: number } | undefined;
-            const legacyCost = Number((legacyRow?.total_consumed || 0).toFixed(6));
-            if (legacyCost > 0) {
-                hasLegacyFallback = true;
-                totalCost += legacyCost;
-                nonRestorableCost += legacyCost;
+            `).all(orderId) as Array<{
+                id: string;
+                branch_id: number | null;
+                product_id: number;
+                type: string;
+                quantity: number;
+                base_quantity?: number | null;
+                unit_cost?: number | null;
+            }>;
+
+            for (const movement of refMovements) {
+                if (
+                    orderRow.branch_id !== null
+                    && orderRow.branch_id !== undefined
+                    && movement.branch_id !== null
+                    && movement.branch_id !== undefined
+                    && Number(movement.branch_id) !== Number(orderRow.branch_id)
+                ) {
+                    throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                        orderId,
+                        movementId: movement.id,
+                        reason: 'legacy_movement_branch_mismatch'
+                    });
+                }
+            }
+
+            const consumedMovements = refMovements.filter(
+                m => Number(m.quantity || 0) < 0 && ['SALE', 'RECIPE_CONSUMPTION', 'OUT'].includes(String(m.type || '').toUpperCase())
+            );
+            const returnMovements = refMovements.filter(
+                m => Number(m.quantity || 0) > 0 && String(m.type || '').toUpperCase() === 'RETURN'
+            );
+
+            // Query allocations per movement across ALL orders so shared or partially allocated movements are never double-counted.
+            const movementAllocMap = new Map<string, { totalAllocated: number; otherOrderAllocated: number }>();
+            if (cols.size > 0 && consumedMovements.length > 0) {
+                const placeholders = consumedMovements.map(() => '?').join(', ');
+                const allocRows = this.db.prepare(`
+                    SELECT a.inventory_movement_id,
+                           ol.order_id,
+                           COALESCE(SUM(a.allocated_quantity), 0) AS qty
+                    FROM order_line_inventory_allocations a
+                    JOIN order_lines ol ON ol.id = a.order_line_id
+                    WHERE a.inventory_movement_id IN (${placeholders})
+                    GROUP BY a.inventory_movement_id, ol.order_id
+                `).all(...consumedMovements.map(m => m.id)) as Array<{
+                    inventory_movement_id: string;
+                    order_id: string;
+                    qty: number;
+                }>;
+                for (const ar of allocRows) {
+                    const prev = movementAllocMap.get(ar.inventory_movement_id) || { totalAllocated: 0, otherOrderAllocated: 0 };
+                    const qty = Number(ar.qty || 0);
+                    prev.totalAllocated += qty;
+                    if (ar.order_id !== orderId) {
+                        prev.otherOrderAllocated += qty;
+                    }
+                    movementAllocMap.set(ar.inventory_movement_id, prev);
+                }
+            }
+
+            // Fail closed on mixed lineage when residual attribution or shared movements exist,
+            // or when partial/unlinked returns exist across mixed lineage.
+            const isMixedLineage = linesWithAlloc.size > 0;
+            if (isMixedLineage) {
+                if (returnMovements.length > 0) {
+                    throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                        orderId,
+                        reason: 'mixed_lineage_with_returns_requires_review'
+                    });
+                }
+                const unallocatedLineIds = new Set(unallocatedLines.map(u => Number(u.product_id)));
+                let legacyMixedCost = 0;
+
+                for (const m of consumedMovements) {
+                    const allocInfo = movementAllocMap.get(m.id);
+                    if (allocInfo && allocInfo.otherOrderAllocated > 0.0001) {
+                        throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                            orderId,
+                            movementId: m.id,
+                            reason: 'movement_allocated_to_other_order'
+                        });
+                    }
+                    const consumedQty = Math.abs(Number(m.base_quantity ?? m.quantity ?? 0));
+                    const alreadyAllocated = allocInfo?.totalAllocated ?? 0;
+                    if (alreadyAllocated > 0.0001) {
+                        // Movement was already allocated (partially or fully): never add full movement or guess residual split.
+                        if (consumedQty - alreadyAllocated > 0.0001) {
+                            throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                                orderId,
+                                movementId: m.id,
+                                reason: 'shared_movement_partial_allocation_requires_review'
+                            });
+                        }
+                        continue;
+                    }
+
+                    // Completely unallocated movement on this order: prove exclusive attribution to unallocated lines.
+                    if (m.unit_cost === null || m.unit_cost === undefined || !Number.isFinite(Number(m.unit_cost))) {
+                        throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                            orderId,
+                            movementId: m.id,
+                            reason: 'missing_historical_unit_cost'
+                        });
+                    }
+                    const mType = String(m.type || '').toUpperCase();
+                    if ((mType === 'SALE' || mType === 'OUT') && (!unallocatedLineIds.has(Number(m.product_id)) || allocatedProductIds.has(Number(m.product_id)))) {
+                        throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                            orderId,
+                            movementId: m.id,
+                            reason: 'mixed_lineage_ambiguous_product_movement'
+                        });
+                    }
+                    if (mType === 'RECIPE_CONSUMPTION') {
+                        throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                            orderId,
+                            movementId: m.id,
+                            reason: 'mixed_lineage_recipe_movement_requires_review'
+                        });
+                    }
+                    legacyMixedCost += Number((consumedQty * Number(m.unit_cost)).toFixed(6));
+                }
+
+                if (legacyMixedCost > 0) {
+                    hasLegacyFallback = true;
+                    totalCost += legacyMixedCost;
+                    nonRestorableCost += legacyMixedCost;
+                }
+            } else {
+                // Fully legacy order: ensure zero foreign allocations, valid unit costs, same branch, and consistent returns.
+                const consumedByProduct = new Map<number, number>();
+                let legacyConsumedCost = 0;
+
+                for (const m of consumedMovements) {
+                    const allocInfo = movementAllocMap.get(m.id);
+                    if (allocInfo && allocInfo.totalAllocated > 0.0001) {
+                        throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                            orderId,
+                            movementId: m.id,
+                            reason: 'unexpected_allocation_on_legacy_movement'
+                        });
+                    }
+                    if (m.unit_cost === null || m.unit_cost === undefined || !Number.isFinite(Number(m.unit_cost))) {
+                        throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                            orderId,
+                            movementId: m.id,
+                            reason: 'missing_historical_unit_cost'
+                        });
+                    }
+                    const consumedQty = Math.abs(Number(m.base_quantity ?? m.quantity ?? 0));
+                    consumedByProduct.set(Number(m.product_id), (consumedByProduct.get(Number(m.product_id)) || 0) + consumedQty);
+                    legacyConsumedCost += Number((consumedQty * Number(m.unit_cost)).toFixed(6));
+                }
+
+                let legacyReturnedCost = 0;
+                for (const ret of returnMovements) {
+                    if (ret.unit_cost === null || ret.unit_cost === undefined || !Number.isFinite(Number(ret.unit_cost))) {
+                        throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                            orderId,
+                            movementId: ret.id,
+                            reason: 'missing_historical_return_unit_cost'
+                        });
+                    }
+                    const retQty = Math.abs(Number(ret.base_quantity ?? ret.quantity ?? 0));
+                    const availableConsumed = consumedByProduct.get(Number(ret.product_id)) || 0;
+                    if (retQty - availableConsumed > 0.0001) {
+                        throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                            orderId,
+                            movementId: ret.id,
+                            reason: 'legacy_return_exceeds_consumed_quantity'
+                        });
+                    }
+                    consumedByProduct.set(Number(ret.product_id), availableConsumed - retQty);
+                    legacyReturnedCost += Number((retQty * Number(ret.unit_cost)).toFixed(6));
+                }
+
+                const netLegacyCost = Number((legacyConsumedCost - legacyReturnedCost).toFixed(6));
+                if (netLegacyCost < -0.0001) {
+                    throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
+                        orderId,
+                        reason: 'legacy_return_cost_exceeds_consumed_cost'
+                    });
+                }
+                if (netLegacyCost > 0) {
+                    hasLegacyFallback = true;
+                    totalCost += netLegacyCost;
+                    nonRestorableCost += netLegacyCost;
+                }
             }
         }
 

@@ -1,19 +1,23 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Modal, StatusBadge } from '@dms/ui';
+import { Button, Modal, StatusBadge, useConfirmDialog, useToast } from '@dms/ui';
 import { useAuth } from '../../context/AuthContext';
 import { useAppConfig } from '../../context/AppConfigContext';
 import { usePOS } from '../../context/POSContext';
+import { PERMISSIONS } from '../../lib/permissions';
 import { useConnectionStatus } from '../../services/connectionStatusService';
-import { discardOutboxEntry, getOutboxEntries, retryOutboxEntry } from '../../services/outboxSyncService';
-import type { OutboxEntry } from '../../services/outboxStore';
 import {
-    pendingFinancialOperationService,
-    type PendingFinancialOperation
-} from '../../services/pendingFinancialOperationService';
+    discardOutboxEntry,
+    getUnifiedPendingCenterItems,
+    resolveCurrentRuntimeScope,
+    retryOutboxEntry,
+    type UnifiedPendingBucket,
+    type UnifiedPendingCenterItem
+} from '../../services/outboxSyncService';
+import type { PendingCenterScope } from '../../services/pendingFinancialOperationService';
 
 interface POSTopBarProps {
-    session: { id: string } | null;
+    session: { id: string; branchId?: number; stationId?: string | null } | null;
     onLogout: () => void;
     onExit: () => void;
     showExit: boolean;
@@ -22,7 +26,7 @@ interface POSTopBarProps {
     onOpenDrawerReport?: () => void;
 }
 
-type OperationBucketKey = 'savedLocally' | 'syncing' | 'needsApproval' | 'uncertain' | 'needsReview';
+type OperationBucketKey = UnifiedPendingBucket;
 
 const OPERATION_TYPE_LABELS: Record<string, string> = {
     POS_ORDER: 'طلب نقطة بيع',
@@ -47,28 +51,74 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
     onOpenDrawerReport
 }) => {
     const { t } = useTranslation();
-    const { user } = useAuth();
+    const toast = useToast();
+    const { confirm, confirmationDialog } = useConfirmDialog();
+    const { user, hasPermission } = useAuth();
     const { apiUrl, runtimeConfig, isLoading: configLoading } = useAppConfig();
     const { pendingSyncCount, needsAttentionCount, retryFailedSync } = usePOS();
     const connectionSnapshot = useConnectionStatus(apiUrl, runtimeConfig.serverInstallationId, !configLoading && Boolean(apiUrl));
     const [time, setTime] = useState(new Date());
     const [showOutboxModal, setShowOutboxModal] = useState(false);
-    const [outboxEntries, setOutboxEntries] = useState<OutboxEntry[]>([]);
-    const [pendingOps, setPendingOps] = useState<PendingFinancialOperation[]>([]);
+    const [pendingItems, setPendingItems] = useState<UnifiedPendingCenterItem[]>([]);
+    const [storageError, setStorageError] = useState<string | null>(null);
+    const [busyItemId, setBusyItemId] = useState<string | null>(null);
+    const loadGenerationRef = useRef(0);
+
+    const canViewBranchOps = hasPermission(PERMISSIONS.POS_SESSION_ADMIN_CLOSE) || user?.role === 'ADMIN';
+    const scopeKey = `${apiUrl}|${runtimeConfig.serverInstallationId || ''}|${user?.id ?? ''}|${session?.branchId ?? user?.branch_id ?? ''}|${session?.id ?? ''}|${canViewBranchOps ? '1' : '0'}`;
 
     const loadPendingCenter = useCallback(async () => {
-        try {
-            const [entries, unresolvedOps] = await Promise.all([
-                getOutboxEntries(),
-                pendingFinancialOperationService.listUnresolved()
-            ]);
-            setOutboxEntries(entries.filter(e => e.status !== 'synced'));
-            setPendingOps(unresolvedOps);
-        } catch {
-            setOutboxEntries([]);
-            setPendingOps([]);
+        const generation = loadGenerationRef.current + 1;
+        loadGenerationRef.current = generation;
+
+        if (!user?.id || !apiUrl) {
+            setPendingItems([]);
+            setStorageError(null);
+            return;
         }
-    }, []);
+
+        try {
+            const runtimeScope = await resolveCurrentRuntimeScope(apiUrl, false);
+            if (loadGenerationRef.current !== generation) return;
+
+            const branchId = Number(runtimeScope?.branchId ?? session?.branchId ?? user.branch_id ?? 0);
+            const installationId = runtimeScope?.installationId || runtimeConfig.serverInstallationId || '';
+            const databaseEpoch = runtimeScope?.databaseEpoch || '';
+
+            if (!installationId || !databaseEpoch || databaseEpoch === 'unknown' || branchId <= 0) {
+                setPendingItems([]);
+                setStorageError(null);
+                return;
+            }
+
+            const scope: PendingCenterScope = {
+                installationId,
+                databaseEpoch,
+                userId: Number(user.id),
+                branchId,
+                stationId: runtimeScope?.stationId || session?.stationId || undefined,
+                sessionId: runtimeScope?.sessionId ?? session?.id ?? null
+            };
+
+            const unified = await getUnifiedPendingCenterItems(scope, {
+                includeBranchOperations: canViewBranchOps
+            });
+            if (loadGenerationRef.current !== generation) return;
+            setPendingItems(unified);
+            setStorageError(null);
+        } catch (err: any) {
+            if (loadGenerationRef.current !== generation) return;
+            setPendingItems([]);
+            setStorageError(err?.message || 'تعذر قراءة سجل العمليات المحلية من المتصفح.');
+        }
+    }, [apiUrl, canViewBranchOps, runtimeConfig.serverInstallationId, session?.branchId, session?.id, session?.stationId, user?.branch_id, user?.id]);
+
+    useEffect(() => {
+        loadGenerationRef.current += 1;
+        setPendingItems([]);
+        setStorageError(null);
+        void loadPendingCenter();
+    }, [scopeKey, loadPendingCenter]);
 
     useEffect(() => {
         void loadPendingCenter();
@@ -86,15 +136,12 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
     }, []);
 
     const isOnline = connectionSnapshot.state === 'CONNECTED';
-    const totalPendingCount = Math.max(pendingSyncCount + needsAttentionCount, outboxEntries.length) + pendingOps.length;
-    const hasCriticalAttention = needsAttentionCount > 0
-        || pendingOps.some(op => op.status === 'NEEDS_ATTENTION' || op.status === 'UNCERTAIN');
+    const totalPendingCount = pendingItems.length;
+    const hasCriticalAttention = Boolean(storageError)
+        || pendingItems.some(item => item.bucket === 'needsReview' || item.bucket === 'uncertain');
 
     const groupedOperations = useMemo(() => {
-        const buckets: Record<OperationBucketKey, Array<
-            | { kind: 'outbox'; entry: OutboxEntry }
-            | { kind: 'financial'; op: PendingFinancialOperation }
-        >> = {
+        const buckets: Record<OperationBucketKey, UnifiedPendingCenterItem[]> = {
             savedLocally: [],
             syncing: [],
             needsApproval: [],
@@ -102,32 +149,12 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
             needsReview: []
         };
 
-        for (const entry of outboxEntries) {
-            if (entry.status === 'needs-attention') {
-                buckets.needsReview.push({ kind: 'outbox', entry });
-            } else if (entry.status === 'syncing') {
-                buckets.syncing.push({ kind: 'outbox', entry });
-            } else {
-                buckets.savedLocally.push({ kind: 'outbox', entry });
-            }
-        }
-
-        for (const op of pendingOps) {
-            if (op.status === 'NEEDS_ATTENTION') {
-                buckets.needsReview.push({ kind: 'financial', op });
-            } else if (op.requiresApproval || op.errorCode === 'MANAGER_APPROVAL_REQUIRED') {
-                buckets.needsApproval.push({ kind: 'financial', op });
-            } else if (op.status === 'UNCERTAIN') {
-                buckets.uncertain.push({ kind: 'financial', op });
-            } else if (op.status === 'SUBMITTING') {
-                buckets.syncing.push({ kind: 'financial', op });
-            } else {
-                buckets.savedLocally.push({ kind: 'financial', op });
-            }
+        for (const item of pendingItems) {
+            buckets[item.bucket].push(item);
         }
 
         return buckets;
-    }, [outboxEntries, pendingOps]);
+    }, [pendingItems]);
 
     const bucketDefinitions: Array<{
         key: OperationBucketKey;
@@ -251,7 +278,11 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
                 )}
             >
                 <div className="pos-pending-center">
-                    {totalPendingCount === 0 ? (
+                    {storageError ? (
+                        <div className="pos-pending-center__error" role="alert">
+                            <strong>تعذر التحقق من العمليات المعلقة:</strong> {storageError}
+                        </div>
+                    ) : totalPendingCount === 0 ? (
                         <p>{t('pos.outboxEmpty', 'لا توجد طلبات بانتظار المزامنة.')}</p>
                     ) : (
                         bucketDefinitions.map((bucket) => {
@@ -267,62 +298,30 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
                                     </header>
                                     <div className="pos-pending-center__list">
                                         {items.map((item) => {
-                                            if (item.kind === 'outbox') {
-                                                const entry = item.entry;
-                                                return (
-                                                    <div key={`outbox-${entry.id}`} className="pos-pending-center__item">
-                                                        <div className="pos-pending-center__item-main">
-                                                            <strong>
-                                                                <bdi dir="ltr">#{entry.clientOrderUuid.slice(0, 8)}</bdi> — {t('pos.pendingCenter.offlineOrder', 'طلب محلي')}
-                                                            </strong>
-                                                            <span className="pos-pending-center__meta">
-                                                                <bdi dir="ltr">{new Date(entry.createdAt).toLocaleString()}</bdi>
-                                                            </span>
-                                                            {entry.error && <div className="pos-pending-center__error">{entry.error}</div>}
-                                                        </div>
-                                                        <div className="pos-pending-center__actions">
-                                                            {(entry.status === 'pending' || entry.status === 'failed') && (
-                                                                <Button
-                                                                    type="button"
-                                                                    size="sm"
-                                                                    variant="secondary"
-                                                                    onClick={async () => {
-                                                                        await retryOutboxEntry(entry.id);
-                                                                        await loadPendingCenter();
-                                                                    }}
-                                                                >
-                                                                    {t('common.retry', 'إعادة')}
-                                                                </Button>
-                                                            )}
-                                                            {(entry.status === 'needs-attention' || entry.status === 'failed') && (
-                                                                <Button
-                                                                    type="button"
-                                                                    size="sm"
-                                                                    variant="danger"
-                                                                    onClick={async () => {
-                                                                        await discardOutboxEntry(entry.id);
-                                                                        await loadPendingCenter();
-                                                                    }}
-                                                                >
-                                                                    {t('common.delete', 'تجاهل')}
-                                                                </Button>
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                );
-                                            }
-                                            const op = item.op;
-                                            const rawAmount = typeof op.payload?.amount === 'number'
+                                            const entry = item.outboxEntry;
+                                            const op = item.financialOp;
+                                            const titleLabel = op
+                                                ? (OPERATION_TYPE_LABELS[op.operationType] || op.operationType)
+                                                : t('pos.pendingCenter.offlineOrder', 'طلب محلي');
+                                            const timestamp = op?.updatedAt || op?.createdAt || entry?.createdAt || new Date().toISOString();
+                                            const rawAmount = typeof op?.payload?.amount === 'number'
                                                 ? op.payload.amount
                                                 : undefined;
+                                            const errorText = entry?.error || (
+                                                op?.errorCode === 'DATABASE_EPOCH_MISMATCH'
+                                                    ? t('pos.pendingCenter.epochMismatchHint', 'تغيرت نسخة قاعدة البيانات — راجع العملية قبل أي إعادة تنفيذ')
+                                                    : (op?.errorCode || entry?.errorCode)
+                                            );
+                                            const isBusy = busyItemId === item.compositeKey;
+
                                             return (
-                                                <div key={`fin-${op.operationId}`} className="pos-pending-center__item">
+                                                <div key={item.compositeKey} className="pos-pending-center__item">
                                                     <div className="pos-pending-center__item-main">
                                                         <strong>
-                                                            <bdi dir="ltr">#{op.operationId.slice(0, 8)}</bdi> — {OPERATION_TYPE_LABELS[op.operationType] || op.operationType}
+                                                            <bdi dir="ltr">#{item.operationId.slice(0, 8)}</bdi> — {titleLabel}
                                                         </strong>
                                                         <span className="pos-pending-center__meta">
-                                                            <bdi dir="ltr">{new Date(op.updatedAt || op.createdAt).toLocaleString()}</bdi>
+                                                            <bdi dir="ltr">{new Date(timestamp).toLocaleString()}</bdi>
                                                             {rawAmount !== undefined && (
                                                                 <>
                                                                     {' · '}
@@ -330,18 +329,68 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
                                                                 </>
                                                             )}
                                                         </span>
-                                                        {op.errorCode && (
-                                                            <div className="pos-pending-center__error">
-                                                                {op.errorCode === 'DATABASE_EPOCH_MISMATCH'
-                                                                    ? t('pos.pendingCenter.epochMismatchHint', 'تغيرت نسخة قاعدة البيانات — راجع العملية قبل أي إعادة تنفيذ')
-                                                                    : op.errorCode}
-                                                            </div>
+                                                        {errorText && <div className="pos-pending-center__error">{errorText}</div>}
+                                                        {!item.retryAllowed && item.retryBlockedReason && (
+                                                            <div className="pos-pending-center__meta">{item.retryBlockedReason}</div>
                                                         )}
                                                     </div>
                                                     <div className="pos-pending-center__actions">
-                                                        <StatusBadge variant={bucket.variant} size="sm">
-                                                            {bucket.title}
-                                                        </StatusBadge>
+                                                        {entry && item.retryAllowed && (
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                variant="secondary"
+                                                                isLoading={isBusy}
+                                                                disabled={Boolean(busyItemId)}
+                                                                onClick={async () => {
+                                                                    setBusyItemId(item.compositeKey);
+                                                                    try {
+                                                                        await retryOutboxEntry(entry.id);
+                                                                        await loadPendingCenter();
+                                                                    } catch (err: any) {
+                                                                        toast.error(err?.message || 'تعذر إعادة إرسال العملية.');
+                                                                    } finally {
+                                                                        setBusyItemId(null);
+                                                                    }
+                                                                }}
+                                                            >
+                                                                {t('common.retry', 'إعادة')}
+                                                            </Button>
+                                                        )}
+                                                        {entry && item.discardAllowed && (
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                variant="danger"
+                                                                isLoading={isBusy}
+                                                                disabled={Boolean(busyItemId)}
+                                                                onClick={async () => {
+                                                                    const approved = await confirm({
+                                                                        title: 'تأكيد إغلاق العملية',
+                                                                        message: item.discardReason || 'سيتم إغلاق هذا السجل من قائمة الانتظار مع تسجيل أثر التدقيق.',
+                                                                        confirmLabel: 'تأكيد الإغلاق',
+                                                                        cancelLabel: 'إلغاء'
+                                                                    });
+                                                                    if (!approved) return;
+                                                                    setBusyItemId(item.compositeKey);
+                                                                    try {
+                                                                        await discardOutboxEntry(entry.id);
+                                                                        await loadPendingCenter();
+                                                                    } catch (err: any) {
+                                                                        toast.error(err?.message || 'تعذر إغلاق العملية.');
+                                                                    } finally {
+                                                                        setBusyItemId(null);
+                                                                    }
+                                                                }}
+                                                            >
+                                                                {t('common.delete', 'إغلاق')}
+                                                            </Button>
+                                                        )}
+                                                        {!entry && (
+                                                            <StatusBadge variant={bucket.variant} size="sm">
+                                                                {bucket.title}
+                                                            </StatusBadge>
+                                                        )}
                                                     </div>
                                                 </div>
                                             );
@@ -353,6 +402,7 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
                     )}
                 </div>
             </Modal>
+            {confirmationDialog}
         </div>
     );
 };

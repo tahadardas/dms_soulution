@@ -31,7 +31,7 @@ type Ticket = {
     lines: TicketLine[];
 };
 
-type KDSConnectionState = 'LOADING' | 'LIVE' | 'STALE' | 'DISCONNECTED' | 'ERROR';
+type KDSConnectionState = 'LOADING' | 'RECONNECTING' | 'LIVE' | 'STALE' | 'DISCONNECTED' | 'ERROR';
 
 const waitMinutes = (createdAt: string) => {
     const diff = Date.now() - parseServerDate(createdAt).getTime();
@@ -52,6 +52,13 @@ const KDSPage: React.FC = () => {
     const hasLoadedRef = useRef(false);
     const sseWasDisconnectedRef = useRef(false);
     const coalescedRefreshRef = useRef<number | null>(null);
+    const loadGenerationRef = useRef(0);
+    const mutationGenerationRef = useRef(0);
+    const loadAbortRef = useRef<AbortController | null>(null);
+    const ticketLockRef = useRef<Set<string>>(new Set());
+    const highlightTimersRef = useRef<Map<string, number>>(new Map());
+    const statusFilterRef = useRef(statusFilter);
+    statusFilterRef.current = statusFilter;
     const [soundEnabled, setSoundEnabled] = useState(() => window.localStorage.getItem('dms_kds_sound_enabled') !== 'false');
     const [isFullscreen, setIsFullscreen] = useState(Boolean(document.fullscreenElement));
     const [newTicketIds, setNewTicketIds] = useState<string[]>([]);
@@ -92,35 +99,79 @@ const KDSPage: React.FC = () => {
         }
     }, [soundEnabled]);
 
-    const loadTickets = useCallback(async () => {
+    const scheduleRefreshRef = useRef<() => void>(() => {});
+
+    const loadTickets = useCallback(async (options: { isReconnect?: boolean } = {}) => {
+        loadAbortRef.current?.abort();
+        const controller = new AbortController();
+        loadAbortRef.current = controller;
+        const generation = loadGenerationRef.current + 1;
+        loadGenerationRef.current = generation;
+        const requestedFilter = statusFilter;
+
         if (!hasLoadedRef.current) setLoading(true);
+        else if (options.isReconnect) setConnectionState('RECONNECTING');
+
         try {
             const params = new URLSearchParams();
-            if (statusFilter) params.set('status', statusFilter);
-            const data = await api<{ items: Ticket[] }>(`/kds/tickets${params.toString() ? `?${params}` : ''}`);
+            if (requestedFilter) params.set('status', requestedFilter);
+            const data = await api<{ items: Ticket[] }>(
+                `/kds/tickets${params.toString() ? `?${params}` : ''}`,
+                { signal: controller.signal }
+            );
+            if (
+                controller.signal.aborted
+                || loadGenerationRef.current !== generation
+                || statusFilterRef.current !== requestedFilter
+            ) {
+                return;
+            }
+            if (generation < mutationGenerationRef.current) {
+                // Do not let a pre-mutation GET overwrite a newer local PATCH/serve state; trigger fresh sync.
+                scheduleRefreshRef.current();
+                return;
+            }
             setTickets(data.items || []);
             hasLoadedRef.current = true;
             setLastUpdatedAt(new Date());
             setLoadError('');
             setConnectionState('LIVE');
         } catch (err: any) {
+            if (controller.signal.aborted || err?.name === 'AbortError' || loadGenerationRef.current !== generation) {
+                return;
+            }
             const msg = err?.message || t('kds.errors.load', 'تعذر تحديث طلبات المطبخ');
             setLoadError(msg);
             setConnectionState(hasLoadedRef.current ? 'STALE' : 'ERROR');
         } finally {
-            setLoading(false);
+            if (!controller.signal.aborted && loadGenerationRef.current === generation) {
+                setLoading(false);
+            }
         }
     }, [api, statusFilter, t]);
 
     useEffect(() => {
+        // When filter changes, invalidate in-flight loads & highlight timers before fetching.
+        setTickets([]);
+        hasLoadedRef.current = false;
         void loadTickets();
         return () => {
+            loadAbortRef.current?.abort();
             if (coalescedRefreshRef.current !== null) {
                 window.clearTimeout(coalescedRefreshRef.current);
                 coalescedRefreshRef.current = null;
             }
         };
     }, [loadTickets]);
+
+    useEffect(() => {
+        return () => {
+            for (const timerId of highlightTimersRef.current.values()) {
+                window.clearTimeout(timerId);
+            }
+            highlightTimersRef.current.clear();
+        };
+    }, []);
 
     useEffect(() => {
         api<{ kdsWarningMinutes?: number; kdsCriticalMinutes?: number }>('/settings/pos')
@@ -149,6 +200,7 @@ const KDSPage: React.FC = () => {
             void loadTickets();
         }, 150);
     }, [loadTickets]);
+    scheduleRefreshRef.current = scheduleCoalescedRefresh;
 
     const handleRealtimeEvent = useCallback((event: { type: string; payload: Record<string, unknown> }) => {
         if (event.type === 'kitchen.ticket.created') {
@@ -156,7 +208,13 @@ const KDSPage: React.FC = () => {
             const ticketId = String(event.payload.ticketId || event.payload.id || '');
             if (ticketId) {
                 setNewTicketIds(previous => previous.includes(ticketId) ? previous : [...previous, ticketId]);
-                window.setTimeout(() => setNewTicketIds(previous => previous.filter(id => id !== ticketId)), 8_000);
+                const prevTimer = highlightTimersRef.current.get(ticketId);
+                if (prevTimer !== undefined) window.clearTimeout(prevTimer);
+                const timerId = window.setTimeout(() => {
+                    highlightTimersRef.current.delete(ticketId);
+                    setNewTicketIds(previous => previous.filter(id => id !== ticketId));
+                }, 8_000);
+                highlightTimersRef.current.set(ticketId, timerId);
             }
         }
         const ticketId = String(event.payload.ticketId || event.payload.id || '');
@@ -188,12 +246,14 @@ const KDSPage: React.FC = () => {
         } else if (state === 'CONNECTED') {
             const shouldResync = sseWasDisconnectedRef.current;
             sseWasDisconnectedRef.current = false;
-            setConnectionState('LIVE');
             if (shouldResync) {
-                void loadTickets();
+                setConnectionState('RECONNECTING');
+                void loadTickets({ isReconnect: true });
+            } else if (hasLoadedRef.current && !loadError) {
+                setConnectionState('LIVE');
             }
         }
-    }, [loadTickets]);
+    }, [loadError, loadTickets]);
 
     useRealtimeEvents('/kds/events', eventTypes, handleRealtimeEvent, {
         onConnectionChange: handleRealtimeConnectionChange
@@ -209,19 +269,27 @@ const KDSPage: React.FC = () => {
     };
 
     const updateTicket = async (ticketId: string, status: TicketStatus) => {
-        if (busyTicketIds[ticketId]) return;
+        if (ticketLockRef.current.has(ticketId) || busyTicketIds[ticketId]) return;
+        ticketLockRef.current.add(ticketId);
         setBusyTicketIds(prev => ({ ...prev, [ticketId]: true }));
         try {
             await api(`/kds/tickets/${ticketId}/status`, {
                 method: 'PATCH',
                 body: JSON.stringify({ status })
             });
-            setTickets(prev => prev.map(item => (item.id === ticketId ? { ...item, status } : item)));
+            mutationGenerationRef.current = loadGenerationRef.current + 1;
+            setTickets(prev => {
+                if (statusFilterRef.current && status !== statusFilterRef.current) {
+                    return prev.filter(item => item.id !== ticketId);
+                }
+                return prev.map(item => (item.id === ticketId ? { ...item, status } : item));
+            });
             setLastUpdatedAt(new Date());
             setConnectionState('LIVE');
         } catch (err: any) {
             toast.error(err?.message || t('kds.errors.update'));
         } finally {
+            ticketLockRef.current.delete(ticketId);
             setBusyTicketIds(prev => {
                 const next = { ...prev };
                 delete next[ticketId];
@@ -231,16 +299,19 @@ const KDSPage: React.FC = () => {
     };
 
     const serveTicket = async (ticketId: string) => {
-        if (busyTicketIds[ticketId]) return;
+        if (ticketLockRef.current.has(ticketId) || busyTicketIds[ticketId]) return;
+        ticketLockRef.current.add(ticketId);
         setBusyTicketIds(prev => ({ ...prev, [ticketId]: true }));
         try {
             await api(`/kds/tickets/${ticketId}/serve`, { method: 'POST' });
+            mutationGenerationRef.current = loadGenerationRef.current + 1;
             setTickets(prev => prev.filter(item => item.id !== ticketId));
             setLastUpdatedAt(new Date());
             setConnectionState('LIVE');
         } catch (err: any) {
             toast.error(err?.message || t('kds.errors.serve'));
         } finally {
+            ticketLockRef.current.delete(ticketId);
             setBusyTicketIds(prev => {
                 const next = { ...prev };
                 delete next[ticketId];
@@ -251,6 +322,7 @@ const KDSPage: React.FC = () => {
 
     const connectionLabels: Record<KDSConnectionState, string> = {
         LOADING: t('kds.connection.loading', 'جاري التحميل...'),
+        RECONNECTING: t('kds.connection.reconnecting', 'جاري استعادة الاتصال والتحديث...'),
         LIVE: t('kds.connection.live', 'متصل لحظياً'),
         STALE: t('kds.connection.stale', 'بيانات قديمة — تعذر التحديث'),
         DISCONNECTED: t('kds.connection.disconnected', 'انقطع الاتصال اللحظي'),

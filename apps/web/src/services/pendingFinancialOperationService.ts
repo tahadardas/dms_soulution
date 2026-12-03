@@ -75,6 +75,15 @@ export interface PendingFinancialOperation {
     requiresApproval?: boolean;
 }
 
+export interface PendingCenterScope {
+    installationId: string;
+    databaseEpoch: string;
+    userId: number;
+    branchId: number;
+    stationId?: string;
+    sessionId?: string | null;
+}
+
 export function hasActiveSubmissionLease(
     op: Pick<PendingFinancialOperation, 'status' | 'submissionOwnerId' | 'submissionLeaseUntil'>,
     nowMs = Date.now()
@@ -83,6 +92,25 @@ export function hasActiveSubmissionLease(
         op.status === 'SUBMITTING'
         && typeof op.submissionOwnerId === 'string'
         && op.submissionOwnerId.trim().length > 0
+        && typeof op.submissionLeaseUntil === 'number'
+        && Number.isFinite(op.submissionLeaseUntil)
+        && op.submissionLeaseUntil > nowMs
+    );
+}
+
+export function verifyOwnedActiveLease(
+    op: PendingFinancialOperation | null | undefined,
+    ownerId: string,
+    attemptId: string,
+    nowMs = Date.now()
+): op is PendingFinancialOperation {
+    if (!op) return false;
+    return (
+        op.status === 'SUBMITTING'
+        && typeof ownerId === 'string' && ownerId.trim().length > 0
+        && typeof attemptId === 'string' && attemptId.trim().length > 0
+        && op.submissionOwnerId === ownerId
+        && op.submissionAttemptId === attemptId
         && typeof op.submissionLeaseUntil === 'number'
         && Number.isFinite(op.submissionLeaseUntil)
         && op.submissionLeaseUntil > nowMs
@@ -330,7 +358,12 @@ async function runAtomicStateTransition(
     operationId: string,
     targetStatus: FinancialOperationStatus,
     buildNext: (current: PendingFinancialOperation, now: string) => PendingFinancialOperation,
-    options: { serverConfirmedRejection?: boolean; ownerId?: string; attemptId?: string } = {}
+    options: {
+        serverConfirmedRejection?: boolean;
+        reconciliationVerified?: boolean;
+        ownerId?: string;
+        attemptId?: string;
+    } = {}
 ): Promise<PendingFinancialOperation | null> {
     const db = await openOpsDatabaseOrThrow();
     const now = new Date().toISOString();
@@ -338,24 +371,32 @@ async function runAtomicStateTransition(
     const applyOnRecord = (current: PendingFinancialOperation | undefined): PendingFinancialOperation | null => {
         if (!current) return null;
         if (current.status === 'COMMITTED') {
-            if (targetStatus === 'COMMITTED') {
-                return current;
+            if (targetStatus === 'SUBMITTING') {
+                throw new Error('INVALID_OPERATION_TRANSITION:COMMITTED->SUBMITTING');
             }
             // Never allow late failure/rejection/uncertainty to overwrite a committed operation.
             return current;
         }
-        if (current.status === targetStatus && targetStatus === 'REJECTED') {
-            return current;
+        if (current.status === 'REJECTED') {
+            if (targetStatus === 'REJECTED' && options.serverConfirmedRejection) {
+                return current;
+            }
+            throw new Error(`INVALID_OPERATION_TRANSITION:REJECTED->${targetStatus}`);
         }
         if (targetStatus === 'SUBMITTING' && current.status === 'SUBMITTING' && hasActiveSubmissionLease(current)) {
             throw new Error('OPERATION_ALREADY_SUBMITTING');
         }
-        if (current.status === 'SUBMITTING' && targetStatus !== 'SUBMITTING' && hasActiveSubmissionLease(current)) {
-            if (options.ownerId && current.submissionOwnerId && current.submissionOwnerId !== options.ownerId) {
-                throw new Error('SUBMISSION_LEASE_MISMATCH');
-            }
-            if (options.attemptId && current.submissionAttemptId && current.submissionAttemptId !== options.attemptId) {
-                throw new Error('SUBMISSION_LEASE_MISMATCH');
+        if (current.status === 'SUBMITTING' && targetStatus !== 'SUBMITTING') {
+            const allowReconciliation = targetStatus === 'COMMITTED' && options.reconciliationVerified === true;
+            if (!allowReconciliation && (current.submissionOwnerId || current.submissionAttemptId)) {
+                if (
+                    !options.ownerId
+                    || !options.attemptId
+                    || options.ownerId !== current.submissionOwnerId
+                    || options.attemptId !== current.submissionAttemptId
+                ) {
+                    throw new Error('SUBMISSION_LEASE_MISMATCH');
+                }
             }
         }
         if (
@@ -702,7 +743,7 @@ export const pendingFinancialOperationService = {
     async markCommitted(
         operationId: string,
         result: unknown,
-        lease?: { ownerId?: string; attemptId?: string }
+        lease?: { ownerId?: string; attemptId?: string; reconciliationVerified?: boolean }
     ): Promise<PendingFinancialOperation | null> {
         return runAtomicStateTransition(operationId, 'COMMITTED', (current, now) => ({
             ...current,
@@ -892,21 +933,34 @@ export const pendingFinancialOperationService = {
     },
 
     async listUnresolved(): Promise<PendingFinancialOperation[]> {
-        const db = await openOpsDatabaseOrThrow();
-        if (!db) {
-            return Array.from(memoryTestStore.values())
-                .filter(op => op.status !== 'COMMITTED' && op.status !== 'REJECTED')
-                .map(op => ({ ...op }));
+        return this.listByStatuses(['DRAFT', 'SUBMITTING', 'UNCERTAIN', 'NEEDS_ATTENTION']);
+    },
+
+    async listUnresolvedScoped(
+        scope: PendingCenterScope | null | undefined,
+        options: { includeBranchOperations?: boolean } = {}
+    ): Promise<PendingFinancialOperation[]> {
+        if (
+            !scope
+            || !scope.installationId?.trim()
+            || !scope.databaseEpoch?.trim()
+            || scope.databaseEpoch === 'unknown'
+            || !Number.isInteger(Number(scope.userId))
+            || Number(scope.userId) <= 0
+            || !Number.isInteger(Number(scope.branchId))
+            || Number(scope.branchId) <= 0
+        ) {
+            return [];
         }
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(PENDING_OPS_STORE_NAME, 'readonly');
-            const store = tx.objectStore(PENDING_OPS_STORE_NAME);
-            const req = store.getAll();
-            req.onsuccess = () => {
-                const all = (req.result || []) as PendingFinancialOperation[];
-                resolve(all.filter(op => op.status !== 'COMMITTED' && op.status !== 'REJECTED'));
-            };
-            req.onerror = () => reject(req.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
+        const unresolved = await this.listByStatuses(['DRAFT', 'SUBMITTING', 'UNCERTAIN', 'NEEDS_ATTENTION']);
+        return unresolved.filter((op) => {
+            if (op.installationId !== scope.installationId) return false;
+            if (op.databaseEpoch !== scope.databaseEpoch) return false;
+            if (Number(op.branchId) !== Number(scope.branchId)) return false;
+            if (!options.includeBranchOperations && Number(op.userId) !== Number(scope.userId)) {
+                return false;
+            }
+            return true;
         });
     }
 };

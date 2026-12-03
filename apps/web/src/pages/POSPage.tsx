@@ -36,15 +36,19 @@ import { PrinterService } from '../services/printer.service';
 import { POSAddonManagementModal, ProductAddonPickerModal } from './pos-components/POSAddonModals';
 import {
     pendingFinancialOperationService,
+    getSubmissionRuntimeOwnerId,
+    verifyOwnedActiveLease,
     isUncertainSubmissionError,
     isDefinitePreCommitRejection,
     type PendingFinancialOperation
 } from '../services/pendingFinancialOperationService';
+import { generateOperationUuid } from '../lib/operationUuid';
 import {
     ensureServerIdentityInfo,
     requireVerifiedServerIdentity,
     resolveActiveApiBaseUrl
 } from '../services/outboxSyncService';
+import { compareServerPreviewTotal } from '../lib/posPricing';
 
 import '../styles/POSPage.css';
 import '../styles/pos/index.css';
@@ -52,7 +56,7 @@ import '../components/pos-layout/POSLayoutBuilder.css';
 
 export const POSPage: React.FC = () => {
     const {
-        session, stationConflict, cart, addToCart, submitOrder, openSession, closeSession, pendingSyncCount, needsAttentionCount,
+        session, stationConflict, cart, cartTotals, addToCart, submitOrder, openSession, closeSession, pendingSyncCount, needsAttentionCount,
         lastOrder, updateItemNote, setTable, setOrderType
     } = usePOS();
     const { formatCurrency } = useCurrencyFormatter();
@@ -330,6 +334,7 @@ export const POSPage: React.FC = () => {
         if (submitLockRef.current) return undefined;
         submitLockRef.current = true;
         setIsSubmitting(true);
+        const localPreviewTotal = cartTotals.finalTotal;
         try {
             const result = await submitOrder(approval, options);
             const requestedPrint = Boolean(
@@ -345,8 +350,19 @@ export const POSPage: React.FC = () => {
                 toast.warning(t('toast.pos.orderSavedPrintNotQueued', { orderNumber: result.orderNumber }));
             } else if (result?.orderNumber) {
                 toast.success(t('toast.pos.orderSubmitted', { orderNumber: result.orderNumber }));
-            } else {
+            } else if (result?.orderId || Array.isArray(result?.addedLineIds)) {
                 toast.success(t('toast.pos.orderSubmittedGeneric'));
+            }
+            if (!result?.offline && !Array.isArray(result?.addedLineIds) && result?.totalAmount !== undefined) {
+                const comparison = compareServerPreviewTotal(localPreviewTotal, result.totalAmount);
+                if (comparison.mismatched) {
+                    toast.warning(
+                        t(
+                            'toast.pos.serverTotalAdjusted',
+                            `تم اعتماد الإجمالي النهائي من الخادم (${formatCurrency(comparison.serverTotal)}) بدلاً من المعاينة (${formatCurrency(comparison.previewTotal)}).`
+                        )
+                    );
+                }
             }
             setCartDrawerOpen(false);
             // Per-type print failures never cancel the committed sale: surface each
@@ -401,12 +417,93 @@ export const POSPage: React.FC = () => {
     };
 
     const pendingOrderNoteRef = useRef<string | undefined>(undefined);
+    const printDecisionOpenRef = useRef(false);
+    const cartDrawerRef = useRef<HTMLDivElement>(null);
+    const mobileCartBtnRef = useRef<HTMLButtonElement>(null);
+    const prevCartDrawerOpenRef = useRef(false);
+    const topbarSectionRef = useRef<HTMLDivElement>(null);
+    const actionsSectionRef = useRef<HTMLDivElement>(null);
+    const productsSectionRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        const bgElements = [topbarSectionRef.current, actionsSectionRef.current, productsSectionRef.current];
+        for (const el of bgElements) {
+            if (!el) continue;
+            if (cartDrawerOpen) {
+                el.setAttribute('inert', '');
+            } else {
+                el.removeAttribute('inert');
+            }
+        }
+
+        if (!cartDrawerOpen) {
+            if (prevCartDrawerOpenRef.current) {
+                prevCartDrawerOpenRef.current = false;
+                requestAnimationFrame(() => mobileCartBtnRef.current?.focus());
+            }
+            return;
+        }
+        prevCartDrawerOpenRef.current = true;
+
+        const drawer = cartDrawerRef.current;
+        if (!drawer) return;
+
+        const focusFirst = () => {
+            const firstFocusable = drawer.querySelector<HTMLElement>(
+                'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+            );
+            firstFocusable?.focus();
+        };
+        const rafId = requestAnimationFrame(focusFirst);
+
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape' && !isSubmitting) {
+                event.preventDefault();
+                setCartDrawerOpen(false);
+                return;
+            }
+            if (event.key !== 'Tab') return;
+            const focusables = Array.from(
+                drawer.querySelectorAll<HTMLElement>(
+                    'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+                )
+            ).filter(el => el.offsetParent !== null);
+            if (focusables.length === 0) return;
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            const active = document.activeElement as HTMLElement | null;
+            if (event.shiftKey) {
+                if (!active || active === first || !drawer.contains(active)) {
+                    event.preventDefault();
+                    last.focus();
+                }
+            } else if (!active || active === last || !drawer.contains(active)) {
+                event.preventDefault();
+                first.focus();
+            }
+        };
+
+        document.addEventListener('keydown', handleKeyDown);
+        return () => {
+            cancelAnimationFrame(rafId);
+            document.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [cartDrawerOpen, isSubmitting]);
+
+    const cancelPrintDecision = () => {
+        if (isSubmitting) return;
+        printDecisionOpenRef.current = false;
+        submitLockRef.current = false;
+        pendingOrderNoteRef.current = undefined;
+        setShowPrintDecision(false);
+    };
 
     const handleSaveOrder = async (pendingOrderNote?: string) => {
-        if (submitLockRef.current || isSubmitting || cart.length === 0) return;
+        if (submitLockRef.current || printDecisionOpenRef.current || isSubmitting || showPrintDecision || cart.length === 0) return;
         submitLockRef.current = true;
         let freshReceipt: 'AUTO' | 'ASK' | 'NONE' = 'ASK';
         let kitchenIntent: 'PRINT' | 'NONE' = 'NONE';
+        let openedDecisionModal = false;
         try {
             if (pendingOrderNote?.trim()) pendingOrderNoteRef.current = pendingOrderNote.trim();
             const fresh = await refreshPrintSetting();
@@ -415,12 +512,16 @@ export const POSPage: React.FC = () => {
             // configured policy and is never asked about here.
             kitchenIntent = fresh.kitchen === 'AUTO' ? 'PRINT' : 'NONE';
             if (fresh.receipt === 'ASK') {
+                openedDecisionModal = true;
+                printDecisionOpenRef.current = true;
                 setPrintDecisionKitchen(kitchenIntent);
                 setShowPrintDecision(true);
                 return;
             }
         } finally {
-            submitLockRef.current = false;
+            if (!openedDecisionModal) {
+                submitLockRef.current = false;
+            }
         }
 
         await handleSubmitOrder(undefined, {
@@ -432,6 +533,9 @@ export const POSPage: React.FC = () => {
     };
 
     const handlePrintDecision = async (shouldPrintReceipt: boolean) => {
+        if (isSubmitting) return;
+        printDecisionOpenRef.current = false;
+        submitLockRef.current = false;
         setShowPrintDecision(false);
         await handleSubmitOrder(undefined, {
             receiptIntent: shouldPrintReceipt ? 'PRINT' : 'NONE',
@@ -719,6 +823,7 @@ export const POSPage: React.FC = () => {
         cashMovementLockRef.current = true;
         setIsSavingCashMovement(true);
         let operationId = activeCashMovementOp?.operationId;
+        let cashLease: { ownerId: string; attemptId: string } | undefined;
         try {
             const baseUrl = resolveActiveApiBaseUrl();
             const identity = await requireVerifiedServerIdentity(baseUrl, { requireLiveIdentity: true });
@@ -755,7 +860,7 @@ export const POSPage: React.FC = () => {
                         `/operations/${operationType}/${encodeURIComponent(operation.operationId)}`
                     );
                     if (lookup?.status === 'COMMITTED') {
-                        await pendingFinancialOperationService.markCommitted(operation.operationId, lookup);
+                        await pendingFinancialOperationService.markCommitted(operation.operationId, lookup, { reconciliationVerified: true });
                         setActiveCashMovementOp(null);
                         toast.success(cashMovementType === 'CASH_IN' ? t('toast.pos.cashInSaved') : t('toast.pos.cashOutSaved'));
                         setCashMovementType(null);
@@ -765,7 +870,7 @@ export const POSPage: React.FC = () => {
                         return;
                     }
                     if (lookup?.status === 'REJECTED') {
-                        await pendingFinancialOperationService.markRejected(operation.operationId, lookup.errorCode);
+                        await pendingFinancialOperationService.markRejected(operation.operationId, lookup.errorCode, { serverConfirmedRejection: true });
                         setActiveCashMovementOp(null);
                         toast.error(lookup.errorCode || t('errors.pos.cashMovementFailed'));
                         return;
@@ -776,7 +881,11 @@ export const POSPage: React.FC = () => {
             }
 
             const stablePayload = operation.status === 'UNCERTAIN' ? operation.payload : rawPayload;
-            await pendingFinancialOperationService.markSubmitting(operation.operationId);
+            cashLease = { ownerId: getSubmissionRuntimeOwnerId(), attemptId: generateOperationUuid() };
+            const leasedOp = await pendingFinancialOperationService.markSubmitting(operation.operationId, cashLease);
+            if (!verifyOwnedActiveLease(leasedOp, cashLease.ownerId, cashLease.attemptId)) {
+                throw new Error('SUBMISSION_LEASE_MISMATCH');
+            }
 
             const res = await api(cashMovementType === 'CASH_IN' ? '/pos/cash-in' : '/pos/cash-out', {
                 method: 'POST',
@@ -792,7 +901,7 @@ export const POSPage: React.FC = () => {
                     managerPassword: managerCreds?.managerPassword
                 })
             });
-            await pendingFinancialOperationService.markCommitted(operation.operationId, res);
+            await pendingFinancialOperationService.markCommitted(operation.operationId, res, cashLease);
             setActiveCashMovementOp(null);
             toast.success(cashMovementType === 'CASH_IN' ? t('toast.pos.cashInSaved') : t('toast.pos.cashOutSaved'));
             setCashMovementType(null);
@@ -810,7 +919,7 @@ export const POSPage: React.FC = () => {
                 || msg.includes('Manager approval');
             if (cashMovementType === 'CASH_OUT' && isManagerRequired) {
                 if (operationId) {
-                    const updated = await pendingFinancialOperationService.markUncertain(operationId, 'MANAGER_APPROVAL_REQUIRED', true);
+                    const updated = await pendingFinancialOperationService.markUncertain(operationId, 'MANAGER_APPROVAL_REQUIRED', true, cashLease);
                     if (updated) setActiveCashMovementOp(updated);
                 }
                 setApprovalConfig({
@@ -827,16 +936,16 @@ export const POSPage: React.FC = () => {
                 });
             } else if (isUncertainSubmissionError(err)) {
                 if (operationId) {
-                    const updated = await pendingFinancialOperationService.markUncertain(operationId, err?.code || 'OPERATION_UNCERTAIN');
+                    const updated = await pendingFinancialOperationService.markUncertain(operationId, err?.code || 'OPERATION_UNCERTAIN', undefined, cashLease);
                     if (updated) setActiveCashMovementOp(updated);
                 }
                 toast.uncertain(t('errors.api.codes.operationUncertain', 'لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.'));
             } else {
                 if (operationId && isDefinitePreCommitRejection(err)) {
-                    await pendingFinancialOperationService.markRejected(operationId, err?.code);
+                    await pendingFinancialOperationService.markRejected(operationId, err?.code, { serverConfirmedRejection: true, ...cashLease });
                     setActiveCashMovementOp(null);
                 } else if (operationId && (err?.code === 'DATABASE_EPOCH_MISMATCH' || err?.code === 'DATABASE_EPOCH_UNVERIFIED')) {
-                    const updated = await pendingFinancialOperationService.markNeedsAttention(operationId, err.code);
+                    const updated = await pendingFinancialOperationService.markNeedsAttention(operationId, err.code, cashLease);
                     if (updated) setActiveCashMovementOp(updated);
                 }
                 toast.error(msg || t('errors.pos.cashMovementFailed'));
@@ -895,6 +1004,7 @@ export const POSPage: React.FC = () => {
         session,
         formatCurrency,
         sessionStats,
+        cartTotals,
         cartProductIds,
         inventoryRevision,
         canReorderProducts
@@ -942,7 +1052,7 @@ export const POSPage: React.FC = () => {
                 />
             ) : (
                 <>
-            <div className="pos-workspace__topbar">
+            <div ref={topbarSectionRef} className="pos-workspace__topbar" aria-hidden={cartDrawerOpen || undefined}>
                 <POSTopBar
                     session={session}
                     onLogout={logout}
@@ -1009,7 +1119,7 @@ export const POSPage: React.FC = () => {
                 </div>
             )}
 
-            <div className="pos-workspace__actions">
+            <div ref={actionsSectionRef} className="pos-workspace__actions" aria-hidden={cartDrawerOpen || undefined}>
                 <POSQuickActions 
                     onOpenSales={() => setShowSalesDrawer(true)}
                     onOpenReturns={openReturns}
@@ -1029,7 +1139,7 @@ export const POSPage: React.FC = () => {
                 />
             </div>
 
-            <div className="pos-workspace__products">
+            <div ref={productsSectionRef} className="pos-workspace__products" aria-hidden={cartDrawerOpen || undefined}>
                 <OrderPad
                     onAdd={productOnAdd}
                     formatCurrency={formatCurrency}
@@ -1046,7 +1156,13 @@ export const POSPage: React.FC = () => {
                     onClick={() => setCartDrawerOpen(false)}
                 />
             )}
-            <div className={`pos-workspace__cart ${cartDrawerOpen ? 'pos-workspace__cart--open' : ''}`}>
+            <div
+                ref={cartDrawerRef}
+                role={cartDrawerOpen ? 'dialog' : undefined}
+                aria-modal={cartDrawerOpen ? true : undefined}
+                aria-label={cartDrawerOpen ? t('pos.currentOrder', 'الطلب الحالي') : undefined}
+                className={`pos-workspace__cart ${cartDrawerOpen ? 'pos-workspace__cart--open' : ''}`}
+            >
                 <div className="pos-cart-drawer-close">
                     <span>{t('pos.currentOrder', 'الطلب الحالي')}</span>
                     <button
@@ -1068,13 +1184,14 @@ export const POSPage: React.FC = () => {
             <div className="pos-mobile-cart-bar">
                 <div className="pos-mobile-cart-bar__summary">
                     <span className="pos-mobile-cart-bar__count">
-                        {cart.reduce((sum, item) => sum + Number(item.quantity || 0), 0)}
+                        {cartTotals.itemCount}
                     </span>
                     <span className="pos-mobile-cart-bar__total">
-                        <bdi dir="ltr">{formatCurrency(cart.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.quantity || 0), 0))}</bdi>
+                        <bdi dir="ltr">{formatCurrency(cartTotals.finalTotal)}</bdi>
                     </span>
                 </div>
                 <button
+                    ref={mobileCartBtnRef}
                     type="button"
                     className="pos-mobile-cart-bar__btn"
                     onClick={() => setCartDrawerOpen(prev => !prev)}
@@ -1128,7 +1245,7 @@ export const POSPage: React.FC = () => {
             />
             <Modal
                 isOpen={showPrintDecision}
-                onClose={() => { if (!isSubmitting) setShowPrintDecision(false); }}
+                onClose={cancelPrintDecision}
                 title={t('pos.printPrompt.title')}
                 size="sm"
                 closeOnOverlayClick={false}
@@ -1142,7 +1259,7 @@ export const POSPage: React.FC = () => {
                             type="button"
                             variant="ghost"
                             disabled={isSubmitting}
-                            onClick={() => setShowPrintDecision(false)}
+                            onClick={cancelPrintDecision}
                         >
                             {t('pos.printPrompt.cancelAndReturn', 'إلغاء والعودة إلى الطلب')}
                         </Button>

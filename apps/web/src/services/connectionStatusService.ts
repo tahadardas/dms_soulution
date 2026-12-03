@@ -27,6 +27,8 @@ class ConnectionStatusStore {
     private listeners = new Set<(snap: ConnectionSnapshot) => void>();
     private timer: number | undefined;
     private activeCount = 0;
+    private configGeneration = 0;
+    private abortController: AbortController | null = null;
     private config: { apiUrl: string; expectedInstallationId?: string | null; enabled: boolean } = {
         apiUrl: '',
         expectedInstallationId: null,
@@ -45,34 +47,63 @@ class ConnectionStatusStore {
     }
 
     configure(apiUrl: string, expectedInstallationId: string | null | undefined, enabled: boolean): void {
-        const changed =
+        const normalizedExpected = expectedInstallationId ?? null;
+        const targetChanged =
             this.config.apiUrl !== apiUrl
-            || (this.config.expectedInstallationId ?? null) !== (expectedInstallationId ?? null)
-            || this.config.enabled !== enabled;
+            || (this.config.expectedInstallationId ?? null) !== normalizedExpected;
+        const changed = targetChanged || this.config.enabled !== enabled;
+
+        if (!changed) return;
+
+        this.configGeneration += 1;
+        this.abortController?.abort();
+        this.abortController = null;
+        this.inFlight = null;
+
         this.config = {
             apiUrl,
-            expectedInstallationId: expectedInstallationId ?? null,
+            expectedInstallationId: normalizedExpected,
             enabled,
         };
-        if (changed && enabled && this.activeCount > 0) {
+
+        if (targetChanged) {
+            const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+            this.emit({
+                state: offline ? 'OFFLINE' : 'RECONNECTING',
+                lastCheckedAt: null,
+                lastSuccessAt: null,
+                installationId: null,
+            });
+        }
+
+        if (!enabled && this.timer && typeof window !== 'undefined') {
+            window.clearTimeout(this.timer);
+            this.timer = undefined;
+        }
+
+        if (enabled && this.activeCount > 0) {
             void this.checkNow();
         }
     }
 
     subscribe(listener: (snap: ConnectionSnapshot) => void): () => void {
         this.listeners.add(listener);
+        listener(this.snapshot);
         if (this.activeCount === 0 && typeof window !== 'undefined') {
             window.addEventListener('online', this.onlineHandler);
             window.addEventListener('offline', this.offlineHandler);
         }
         this.activeCount += 1;
-        if (this.config.enabled && !this.timer) {
+        if (this.config.enabled && !this.timer && !this.inFlight) {
             void this.checkNow();
         }
         return () => {
             this.listeners.delete(listener);
             this.activeCount = Math.max(0, this.activeCount - 1);
             if (this.activeCount === 0) {
+                this.abortController?.abort();
+                this.abortController = null;
+                this.inFlight = null;
                 if (this.timer && typeof window !== 'undefined') {
                     window.clearTimeout(this.timer);
                     this.timer = undefined;
@@ -91,35 +122,57 @@ class ConnectionStatusStore {
     }
 
     async checkNow(): Promise<void> {
-        if (!this.config.enabled || !this.config.apiUrl) return;
+        const captured = {
+            generation: this.configGeneration,
+            apiUrl: this.config.apiUrl,
+            expectedInstallationId: this.config.expectedInstallationId ?? null,
+            enabled: this.config.enabled,
+        };
+        if (!captured.enabled || !captured.apiUrl) return;
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-            this.emit({ ...this.snapshot, state: 'OFFLINE', lastCheckedAt: Date.now() });
-            this.scheduleNext();
+            if (this.configGeneration === captured.generation) {
+                this.emit({ ...this.snapshot, state: 'OFFLINE', lastCheckedAt: Date.now() });
+                this.scheduleNext(captured.generation);
+            }
             return;
         }
         if (this.inFlight) return this.inFlight;
+
+        const controller = new AbortController();
+        this.abortController = controller;
+
         this.inFlight = (async () => {
             try {
                 const info = await apiFetch<{ installationId?: string; maintenanceMode?: boolean }>(
-                    this.config.apiUrl,
+                    captured.apiUrl,
                     '/server-info',
-                    { timeoutMs: 4000, skipAuthRefresh: true }
+                    { timeoutMs: 4000, skipAuthRefresh: true, signal: controller.signal }
                 );
+                if (controller.signal.aborted || this.configGeneration !== captured.generation) {
+                    return;
+                }
                 const now = Date.now();
-                const expected = this.config.expectedInstallationId;
-                const mismatch = Boolean(expected && info?.installationId && info.installationId !== expected);
-                const nextState: ConnectionState = mismatch
+                const expected = captured.expectedInstallationId?.trim() || '';
+                const receivedId = info?.installationId?.trim() || '';
+                const missingRequiredIdentity = Boolean(expected && !receivedId);
+                const mismatch = Boolean(expected && receivedId && receivedId !== expected);
+
+                const nextState: ConnectionState = (mismatch || missingRequiredIdentity)
                     ? 'IDENTITY_MISMATCH'
                     : info?.maintenanceMode
                         ? 'MAINTENANCE'
                         : 'CONNECTED';
+
                 this.emit({
                     state: nextState,
                     lastCheckedAt: now,
-                    lastSuccessAt: nextState === 'CONNECTED' || nextState === 'MAINTENANCE' ? now : this.snapshot.lastSuccessAt,
-                    installationId: info?.installationId ?? this.snapshot.installationId,
+                    lastSuccessAt: nextState === 'CONNECTED' || nextState === 'MAINTENANCE' ? now : null,
+                    installationId: receivedId || null,
                 });
             } catch {
+                if (controller.signal.aborted || this.configGeneration !== captured.generation) {
+                    return;
+                }
                 const prev = this.snapshot.state;
                 const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
                 this.emit({
@@ -128,19 +181,33 @@ class ConnectionStatusStore {
                     lastCheckedAt: Date.now(),
                 });
             } finally {
-                this.inFlight = null;
-                this.scheduleNext();
+                if (this.abortController === controller) {
+                    this.abortController = null;
+                }
+                if (this.configGeneration === captured.generation) {
+                    this.inFlight = null;
+                    this.scheduleNext(captured.generation);
+                }
             }
         })();
         return this.inFlight;
     }
 
-    private scheduleNext(): void {
-        if (typeof window === 'undefined' || this.activeCount === 0 || !this.config.enabled) return;
+    private scheduleNext(generation: number): void {
+        if (
+            typeof window === 'undefined'
+            || this.activeCount === 0
+            || !this.config.enabled
+            || this.configGeneration !== generation
+        ) {
+            return;
+        }
         if (this.timer) window.clearTimeout(this.timer);
         this.timer = window.setTimeout(() => {
             this.timer = undefined;
-            void this.checkNow();
+            if (this.configGeneration === generation) {
+                void this.checkNow();
+            }
         }, POLL_INTERVAL_MS);
     }
 }
@@ -155,7 +222,8 @@ export const useConnectionStatus = (
     const [snapshot, setSnapshot] = useState<ConnectionSnapshot>(() => connectionStatusStore.getSnapshot());
 
     useEffect(() => {
-        connectionStatusStore.configure(apiUrl, expectedInstallationId, enabled);
+        if (!enabled) return;
+        connectionStatusStore.configure(apiUrl, expectedInstallationId, true);
     }, [apiUrl, expectedInstallationId, enabled]);
 
     useEffect(() => {

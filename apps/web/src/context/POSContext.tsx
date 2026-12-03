@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, useCallback, useRef, ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState, useCallback, useRef, ReactNode } from 'react';
 import { useApi } from '../hooks/useApi';
 import { useAuth } from './AuthContext';
 import { OrderType } from '../types/orders';
@@ -6,6 +6,11 @@ import { CreatePOSOrderSchema } from '@dms/shared';
 import { withQuery } from '../lib/query';
 import { NetworkError } from '../lib/api';
 import { generateOperationUuid } from '../lib/operationUuid';
+import {
+    calculateCartTotals,
+    getCartItemUnitPrice as getSharedCartItemUnitPrice,
+    type CartTotalsResult
+} from '../lib/posPricing';
 import {
     clearCustomerDerivedContacts,
     contactsFromCustomer,
@@ -31,6 +36,7 @@ import { closeSharedOutboxDB } from '../services/outboxStore';
 import {
     pendingFinancialOperationService,
     getSubmissionRuntimeOwnerId,
+    verifyOwnedActiveLease,
     isUncertainSubmissionError,
     isDefinitePreCommitRejection,
     type PendingFinancialOperation
@@ -72,12 +78,7 @@ export interface CartAddon extends ProductAddon {
     quantity: number;
 }
 
-export const getCartItemUnitPrice = (item: CartItem): number => (
-    Number(item.price || 0) + item.addons.reduce(
-        (sum, addon) => sum + Number(addon.price || 0) * Number(addon.quantity || 0),
-        0
-    )
-);
+export const getCartItemUnitPrice = getSharedCartItemUnitPrice;
 
 export interface POSSubmitOptions {
     printNow?: boolean;
@@ -150,6 +151,7 @@ interface POSContextType {
     setServiceCharge: (amount: number) => void;
     tipsAmount: number;
     setTipsAmount: (amount: number) => void;
+    cartTotals: CartTotalsResult;
     openSession: (openingCash: number) => Promise<void>;
     closeSession: (closingCash: number, options?: {
         notes?: string;
@@ -423,7 +425,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             return;
         }
 
-        const subtotal = cart.reduce((sum, item) => sum + getCartItemUnitPrice(item) * item.quantity, 0);
+        const subtotal = calculateCartTotals({ items: cart }).subtotal;
         if (subtotal <= 0) {
             // Still fetch applicable for display even with 0 subtotal (for min amount 0 rules)
         }
@@ -688,19 +690,47 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         }
     };
 
-    const queueOfflineOrder = async (
-        orderData: Record<string, unknown>,
-        operation: PendingFinancialOperation
-    ) => {
-        const hadApprovalCreds = Boolean(orderData.managerUsername || orderData.managerPassword || operation.requiresApproval);
-        const scope: OutboxScope = {
+    const buildImmutableOperationScope = async (
+        operation: PendingFinancialOperation,
+        requireSessionId: boolean,
+        lease?: { ownerId: string; attemptId: string }
+    ): Promise<OutboxScope> => {
+        const station = typeof operation.stationId === 'string' ? operation.stationId.trim() : '';
+        const opSessionId = typeof operation.sessionId === 'string' ? operation.sessionId.trim() : '';
+        const hasBaseScope = Boolean(
+            operation.installationId?.trim()
+            && operation.databaseEpoch?.trim()
+            && operation.databaseEpoch !== 'unknown'
+            && Number.isInteger(Number(operation.userId)) && Number(operation.userId) > 0
+            && Number.isInteger(Number(operation.branchId)) && Number(operation.branchId) > 0
+            && station.length > 0
+            && (!requireSessionId || opSessionId.length > 0)
+        );
+        if (!hasBaseScope) {
+            await pendingFinancialOperationService.markNeedsAttention(
+                operation.operationId,
+                'OUTBOX_SCOPE_UNVERIFIED',
+                lease
+            ).catch(() => undefined);
+            throw new Error('OUTBOX_SCOPE_UNVERIFIED');
+        }
+        return {
             installationId: operation.installationId,
             databaseEpoch: operation.databaseEpoch,
             branchId: operation.branchId,
             userId: operation.userId,
-            stationId: operation.stationId || stationId,
-            sessionId: operation.sessionId ?? session?.id
+            stationId: station,
+            sessionId: opSessionId || null
         };
+    };
+
+    const queueOfflineOrder = async (
+        orderData: Record<string, unknown>,
+        operation: PendingFinancialOperation,
+        lease?: { ownerId: string; attemptId: string }
+    ) => {
+        const hadApprovalCreds = Boolean(orderData.managerUsername || orderData.managerPassword || operation.requiresApproval);
+        const scope = await buildImmutableOperationScope(operation, true, lease);
         const clientOrderUuid = operation.operationId;
         await saveOrderOffline(orderData, clientOrderUuid, scope, {
             initialStatus: hadApprovalCreds ? 'needs-attention' : 'pending',
@@ -716,7 +746,8 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             await pendingFinancialOperationService.markUncertain(
                 clientOrderUuid,
                 hadApprovalCreds ? 'MANAGER_APPROVAL_REQUIRED' : 'OPERATION_UNCERTAIN',
-                hadApprovalCreds
+                hadApprovalCreds,
+                lease
             );
         }
         setLastOrder({
@@ -790,7 +821,10 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         const addLease = { ownerId: getSubmissionRuntimeOwnerId(), attemptId: generateOperationUuid() };
         let markedSubmitting = false;
         try {
-            await pendingFinancialOperationService.markSubmitting(clientOperationUuid, addLease);
+            const leasedOp = await pendingFinancialOperationService.markSubmitting(clientOperationUuid, addLease);
+            if (!verifyOwnedActiveLease(leasedOp, addLease.ownerId, addLease.attemptId)) {
+                throw new Error('SUBMISSION_LEASE_MISMATCH');
+            }
             markedSubmitting = true;
             const data = await api<any>(`/pos/orders/${orderId}/add-items`, {
                 method: 'POST',
@@ -830,14 +864,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
                 || (err && typeof err === 'object' && 'name' in err && (err as any).name === 'NetworkError');
             if (isNetworkError) {
                 setIsOnline(false);
-                const scope: OutboxScope = {
-                    installationId: operation.installationId,
-                    databaseEpoch: operation.databaseEpoch,
-                    branchId: operation.branchId,
-                    userId: operation.userId,
-                    stationId: operation.stationId || stationId,
-                    sessionId: operation.sessionId ?? session.id
-                };
+                const scope = await buildImmutableOperationScope(operation, true, addLease);
                 await saveAddItemsOffline(orderId, body as Record<string, unknown>, clientOperationUuid, scope, {
                     atomicWithOperation: true,
                     errorCode: 'OPERATION_UNCERTAIN'
@@ -1025,10 +1052,13 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
 
             hadUncertainAttemptBefore = Boolean(operation.hasUncertainAttempt || operation.status === 'UNCERTAIN');
             orderLease = { ownerId: getSubmissionRuntimeOwnerId(), attemptId: generateOperationUuid() };
-            await pendingFinancialOperationService.markSubmitting(clientOrderUuid, orderLease);
+            const leasedOp = await pendingFinancialOperationService.markSubmitting(clientOrderUuid, orderLease);
+            if (!verifyOwnedActiveLease(leasedOp, orderLease.ownerId, orderLease.attemptId)) {
+                throw new Error('SUBMISSION_LEASE_MISMATCH');
+            }
             if (deviceOffline) {
                 setIsOnline(false);
-                return await queueOfflineOrder(payloadToSend, operation);
+                return await queueOfflineOrder(payloadToSend, operation, orderLease);
             }
             const data = await api<any>('/pos/orders', {
                 method: 'POST',
@@ -1073,7 +1103,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
                                 clientOrderUuid: op.operationId,
                                 clientSubmittedAt: op.createdAt,
                                 ...(approval?.managerUsername || approval?.managerPassword ? { managerUsername: 'present' } : {})
-                            }, op);
+                            }, op, orderLease);
                         }
                     }
                     await pendingFinancialOperationService.markUncertain(
@@ -1116,11 +1146,22 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         }
     };
 
+    const cartTotals = useMemo(
+        () => calculateCartTotals({
+            items: cart,
+            discount,
+            serviceCharge,
+            tipsAmount
+        }),
+        [cart, discount, serviceCharge, tipsAmount]
+    );
+
     return (
         <POSContext.Provider value={{
             session,
             stationConflict,
             cart,
+            cartTotals,
             activeTable,
             activeTableId,
             notes,

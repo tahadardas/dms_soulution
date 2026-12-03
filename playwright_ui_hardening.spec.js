@@ -57,8 +57,14 @@ test.beforeAll(() => {
 test('Phase 27 & 28: Visual responsive viewports (1920..800), RTL/LTR, Dark/Light, and POS workflow hardening', async ({ page }) => {
     const consoleErrors = [];
     const pageErrors = [];
+    const server500Responses = [];
     page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
     page.on('pageerror', err => pageErrors.push(err.message));
+    page.on('response', res => {
+        if (res.status() >= 500) {
+            server500Responses.push(`${res.status()} ${res.url()}`);
+        }
+    });
 
     await login(page);
 
@@ -91,21 +97,41 @@ test('Phase 27 & 28: Visual responsive viewports (1920..800), RTL/LTR, Dark/Ligh
     await assertNoHorizontalOverflow(page, 'pos-1366-ar-light');
     await page.screenshot({ path: path.join(FINAL_DIR, 'pos-1366-ar-light.png') });
 
-    // Add first product & test 1024x768 + 800x600 sticky cart bar & drawer reachability
+    // Add first product & verify FIN-01 total consistency + UX-08 focus trap / Escape restore / 1280x720 footer visibility
     const firstTile = page.locator('.pos-product-tile').first();
     await expect(firstTile).toBeVisible();
     await firstTile.click();
 
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.waitForTimeout(150);
+    await assertNoHorizontalOverflow(page, 'pos-1280x720-ar-light');
+    await expect(page.locator('.pos-cart__footer')).toBeInViewport();
+    const desktopTotalText = (await page.locator('.pos-cart__total-row--final, .pos-cart__summary').last().innerText()).replace(/\s+/g, ' ').trim();
+
     await page.setViewportSize({ width: 1024, height: 768 });
     await assertNoHorizontalOverflow(page, 'pos-1024-ar-light');
+    const mobileBarText = (await page.locator('.pos-mobile-cart-bar').innerText()).replace(/\s+/g, ' ').trim();
+    const numericMatch = desktopTotalText.match(/[\d,]+(?:\.\d+)?/);
+    if (numericMatch) {
+        expect(mobileBarText, `Mobile cart bar (${mobileBarText}) must include cart total ${numericMatch[0]}`).toContain(numericMatch[0]);
+    }
+
     const mobileCartBtn = page.locator('.pos-mobile-cart-bar__btn');
     await expect(mobileCartBtn).toBeVisible();
     await mobileCartBtn.click();
-    await expect(page.locator('.pos-workspace__cart--open')).toBeVisible();
+    const openDrawer = page.locator('.pos-workspace__cart--open');
+    await expect(openDrawer).toBeVisible();
     await page.waitForTimeout(260);
     await page.screenshot({ path: path.join(FINAL_DIR, 'pos-1024-drawer-open.png') });
-    await page.locator('.pos-cart-drawer-close__btn').click();
-    await expect(page.locator('.pos-workspace__cart--open')).toHaveCount(0);
+
+    // UX-08: Focus trap inside open drawer & Escape closes restoring focus to mobileCartBtn
+    await page.keyboard.press('Tab');
+    const focusInsideDrawer = await page.evaluate(() => Boolean(document.activeElement?.closest('.pos-workspace__cart--open')));
+    expect(focusInsideDrawer).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(openDrawer).toHaveCount(0);
+    const focusRestored = await page.evaluate(() => document.activeElement?.classList.contains('pos-mobile-cart-bar__btn'));
+    expect(focusRestored).toBe(true);
 
     await page.setViewportSize({ width: 800, height: 600 });
     await page.waitForTimeout(250);
@@ -121,13 +147,56 @@ test('Phase 27 & 28: Visual responsive viewports (1920..800), RTL/LTR, Dark/Ligh
     await assertNoHorizontalOverflow(page, 'pos-1600-ar-dark');
     await page.screenshot({ path: path.join(FINAL_DIR, 'pos-1600-ar-dark.png') });
 
-    // 3. Purchase & Sales Invoice Editor: bounded lookup DOM check + screenshots
+    // 3. Purchase & Sales Invoice Editor: UX-02 floating lookup, FIN-03 invalid numeric block, FIN-02 paste preview, UX-01 unsaved guard
     await setSurface(page, { language: 'ar', theme: 'light' });
     await page.setViewportSize({ width: 1366, height: 768 });
     await page.goto('/sales-invoices/new');
     await expect(page.locator('.alameen-grid-table')).toBeVisible();
     const optionCount = await page.locator('.alameen-grid-table option').count();
     expect(optionCount, 'Grid should not render raw product <option> lists').toBe(0);
+
+    // UX-02: Grid product lookup opens floating portal inside document.body outside clipped wrapper, Escape closes
+    const gridLookupInput = page.locator('.alameen-grid-table .dms-lookup__input').first();
+    await gridLookupInput.click();
+    const floatingMenu = page.locator('body > .dms-lookup__menu--floating');
+    await expect(floatingMenu).toBeVisible();
+    await gridLookupInput.press('Escape');
+    await expect(floatingMenu).toHaveCount(0);
+
+    // FIN-03: Invalid numeric input flags aria-invalid and blocks silent coercion
+    const qtyInput = page.locator('.alameen-grid-table input[data-grid-col="qty"]').first();
+    await qtyInput.fill('500abc');
+    await qtyInput.blur();
+    await expect(qtyInput).toHaveAttribute('aria-invalid', 'true');
+    await qtyInput.fill('2');
+    await qtyInput.blur();
+    await expect(qtyInput).not.toHaveAttribute('aria-invalid', 'true');
+
+    // FIN-02: Synthetic TSV paste opens ExcelPastePreviewModal cleanly
+    await gridLookupInput.focus();
+    await page.evaluate(() => {
+        const active = document.activeElement;
+        if (!active) return;
+        const dt = new DataTransfer();
+        dt.setData('text/plain', 'UNKNOWN-PASTE-SKU\t2\t5abc\t0\t');
+        const evt = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+        active.dispatchEvent(evt);
+    });
+    const pasteModalTitle = page.getByText('معاينة لصق بيانات Excel');
+    await expect(pasteModalTitle).toBeVisible();
+    await page.getByRole('dialog').getByRole('button', { name: 'إلغاء', exact: true }).click();
+    await expect(pasteModalTitle).toHaveCount(0);
+
+    // UX-01: Unsaved changes guard blocks accidental navigation & allows discarding cleanly
+    await qtyInput.fill('3');
+    await qtyInput.blur();
+    await page.locator('a[href="/dashboard"], .dms-sidebar__link[href="/dashboard"]').first().click();
+    await expect(page.getByRole('button', { name: 'البقاء في الفاتورة' })).toBeVisible();
+    await page.getByRole('button', { name: 'تجاهل التعديلات' }).click();
+    await expect(page).toHaveURL(/\/dashboard$/);
+
+    await page.goto('/sales-invoices/new');
+    await expect(page.locator('.alameen-grid-table')).toBeVisible();
     await assertNoHorizontalOverflow(page, 'sales-invoice-1366');
     await page.screenshot({ path: path.join(FINAL_DIR, 'sales-invoice-1366-ar-light.png') });
 
@@ -145,10 +214,16 @@ test('Phase 27 & 28: Visual responsive viewports (1920..800), RTL/LTR, Dark/Ligh
     ]) {
         await page.goto(routeInfo.route);
         await page.waitForTimeout(300);
+        if (routeInfo.route === '/settings/backups') {
+            const bodyText = await page.locator('body').innerText();
+            expect(bodyText).not.toContain('settings.backups.');
+            expect(bodyText).not.toContain('toast.backups.');
+        }
         await assertNoHorizontalOverflow(page, routeInfo.name);
         await page.screenshot({ path: path.join(FINAL_DIR, `${routeInfo.name}.png`), fullPage: true });
     }
 
+    expect(server500Responses, `Server 5xx responses: ${server500Responses.join(' | ')}`).toEqual([]);
     expect(pageErrors, `Uncaught page errors: ${pageErrors.join(' | ')}`).toEqual([]);
     const unexpectedConsole = consoleErrors.filter(err => !err.includes('Failed to fetch') && !err.includes('ERR_CONNECTION_REFUSED'));
     expect(unexpectedConsole, `Console errors: ${unexpectedConsole.join(' | ')}`).toEqual([]);

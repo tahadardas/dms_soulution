@@ -500,3 +500,73 @@ test('1.4.24 RC-04: void computes recognized consumption from order_line_invento
 
     db.close();
 });
+
+test('1.4.25 FIN-09: rejects mixed-lineage double counting, cross-branch legacy movements, and invalid allocation returns', () => {
+    const { db, admin } = createDb();
+    db.prepare("INSERT OR IGNORE INTO branches (id, name) VALUES (2, 'Branch 2')").run();
+    const inventoryService = new InventoryService(db);
+    const posService = new POSService(db);
+
+    const itemA = createProduct(db, 'Item A', 'FIN09-A', 'FINISHED_GOOD', 0, 30);
+    const itemB = createProduct(db, 'Item B', 'FIN09-B', 'FINISHED_GOOD', 0, 40);
+    inventoryService.stockIn({ branchId: 1, productId: itemA, quantity: 10, unitCost: 8, referenceId: 'PO-FIN09-A' });
+    inventoryService.stockIn({ branchId: 1, productId: itemB, quantity: 10, unitCost: 12, referenceId: 'PO-FIN09-B' });
+
+    const session = posService.openSession({ userId: admin.id, branchId: 1, openingCash: 0, stationId: 'FIN09-ST' });
+
+    // 1) Mixed lineage: unallocated line + movement shared with another order -> fails closed rather than double-counting
+    const ordRef = posService.createOrder({
+        sessionId: session.id,
+        items: [{ productId: itemA, quantity: 2 }],
+        paymentMethod: 'CASH'
+    }, admin.id);
+    const ordMixed = posService.createOrder({
+        sessionId: session.id,
+        items: [{ productId: itemA, quantity: 1 }, { productId: itemB, quantity: 1 }],
+        paymentMethod: 'CASH'
+    }, admin.id);
+    const lineB = db.prepare('SELECT id FROM order_lines WHERE order_id = ? AND product_id = ?').get(ordMixed.orderId, itemB);
+    db.prepare('DELETE FROM order_line_inventory_allocations WHERE order_line_id = ?').run(lineB.id);
+    const movA = db.prepare('SELECT id FROM inventory_movements WHERE reference_id = ? AND product_id = ?').get(ordMixed.orderId, itemA);
+    const otherLine = db.prepare('SELECT id FROM order_lines WHERE order_id = ?').get(ordRef.orderId);
+    db.prepare('UPDATE order_line_inventory_allocations SET inventory_movement_id = ? WHERE order_line_id = ?').run(movA.id, otherLine.id);
+    assert.throws(
+        () => inventoryService.getRecognizedConsumptionForOrder(ordMixed.orderId),
+        (err) => err && err.code === 'INVENTORY_LINEAGE_REVIEW_REQUIRED'
+    );
+
+    // 2) Cross-branch legacy movement fails closed
+    const ordLegacy = posService.createOrder({
+        sessionId: session.id,
+        items: [{ productId: itemA, quantity: 1 }],
+        paymentMethod: 'CASH'
+    }, admin.id);
+    inventoryService.stockIn({ branchId: 2, productId: itemA, quantity: 5, unitCost: 8, referenceId: 'PO-FIN09-B2' });
+    inventoryService.stockOut({ branchId: 2, productId: itemA, quantity: 1, referenceId: ordLegacy.orderId });
+    db.prepare('DELETE FROM order_line_inventory_allocations WHERE order_line_id IN (SELECT id FROM order_lines WHERE order_id = ?)').run(ordLegacy.orderId);
+    assert.throws(
+        () => inventoryService.getRecognizedConsumptionForOrder(ordLegacy.orderId),
+        (err) => err && err.code === 'INVENTORY_LINEAGE_REVIEW_REQUIRED'
+    );
+
+    // 3) Mixed lineage with partial return movements on same referenceId fails closed
+    const ordMixedRet = posService.createOrder({
+        sessionId: session.id,
+        items: [{ productId: itemA, quantity: 1 }, { productId: itemB, quantity: 1 }],
+        paymentMethod: 'CASH'
+    }, admin.id);
+    const lineMixedB = db.prepare('SELECT id FROM order_lines WHERE order_id = ? AND product_id = ?').get(ordMixedRet.orderId, itemB);
+    db.prepare('DELETE FROM order_line_inventory_allocations WHERE order_line_id = ?').run(lineMixedB.id);
+    inventoryService.returnStock({ branchId: 1, productId: itemB, quantity: 1, unitCost: 12, referenceId: ordMixedRet.orderId });
+    assert.throws(
+        () => inventoryService.getRecognizedConsumptionForOrder(ordMixedRet.orderId),
+        (err) => err && err.code === 'INVENTORY_LINEAGE_REVIEW_REQUIRED'
+    );
+
+    // 4) FTS5 search safety with hyphenated SKUs and FTS operator syntax
+    assert.doesNotThrow(() => inventoryService.getProducts({ search: 'UNKNOWN-PASTE-SKU' }));
+    assert.doesNotThrow(() => inventoryService.getPOSProducts('c:1 AND "OR" --', 1, 20));
+    assert.doesNotThrow(() => inventoryService.listInventoryItems({ search: '---', branchId: 1 }));
+
+    db.close();
+});

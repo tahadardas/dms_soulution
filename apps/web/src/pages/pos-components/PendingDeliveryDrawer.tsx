@@ -14,10 +14,13 @@ import { POSActivityModal } from './POSActivityModal';
 import { POSOrderDetailsPanel } from './POSOrderDetailsPanel';
 import {
     pendingFinancialOperationService,
+    getSubmissionRuntimeOwnerId,
+    verifyOwnedActiveLease,
     isUncertainSubmissionError,
     isDefinitePreCommitRejection,
     type PendingFinancialOperation
 } from '../../services/pendingFinancialOperationService';
+import { generateOperationUuid } from '../../lib/operationUuid';
 import {
     requireVerifiedServerIdentity,
     resolveActiveApiBaseUrl
@@ -83,6 +86,7 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
         setIsCollecting(true);
         setError('');
         let operationId = pendingCollectOp?.operationId;
+        let deliveryLease: { ownerId: string; attemptId: string } | undefined;
         try {
             const identity = await requireVerifiedServerIdentity(resolveActiveApiBaseUrl(), { requireLiveIdentity: true });
             const rawPayload = {
@@ -117,7 +121,7 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
                         `/operations/POS_DELIVERY_COLLECTION/${encodeURIComponent(operation.operationId)}`
                     );
                     if (lookup?.status === 'COMMITTED') {
-                        await pendingFinancialOperationService.markCommitted(operation.operationId, lookup.result || lookup);
+                        await pendingFinancialOperationService.markCommitted(operation.operationId, lookup.result || lookup, { reconciliationVerified: true });
                         setPendingCollectOp(null);
                         toast.success(t('pos.pendingOrders.collectSuccess'));
                         setCollectingOrder(null);
@@ -127,7 +131,7 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
                         return;
                     }
                     if (lookup?.status === 'REJECTED') {
-                        await pendingFinancialOperationService.markRejected(operation.operationId, lookup.errorCode);
+                        await pendingFinancialOperationService.markRejected(operation.operationId, lookup.errorCode, { serverConfirmedRejection: true });
                         setPendingCollectOp(null);
                         setError(lookup.errorCode || t('pos.pendingOrders.collectFailed'));
                         return;
@@ -138,7 +142,11 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
             }
 
             const sendPayload = operation.status === 'UNCERTAIN' ? operation.payload : rawPayload;
-            await pendingFinancialOperationService.markSubmitting(operation.operationId);
+            deliveryLease = { ownerId: getSubmissionRuntimeOwnerId(), attemptId: generateOperationUuid() };
+            const leasedOp = await pendingFinancialOperationService.markSubmitting(operation.operationId, deliveryLease);
+            if (!verifyOwnedActiveLease(leasedOp, deliveryLease.ownerId, deliveryLease.attemptId)) {
+                throw new Error('SUBMISSION_LEASE_MISMATCH');
+            }
 
             const res = await api(`/pos/orders/${operation.resourceId || collectingOrder.id}/collect-delivery`, {
                 method: 'POST',
@@ -154,7 +162,7 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
                     clientOperationUuid: operation.operationId
                 })
             });
-            await pendingFinancialOperationService.markCommitted(operation.operationId, res);
+            await pendingFinancialOperationService.markCommitted(operation.operationId, res, deliveryLease);
             setPendingCollectOp(null);
             toast.success(t('pos.pendingOrders.collectSuccess'));
             setCollectingOrder(null);
@@ -163,15 +171,15 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
             onCompleted?.();
         } catch (err: any) {
             if (operationId && isUncertainSubmissionError(err)) {
-                const updated = await pendingFinancialOperationService.markUncertain(operationId, err?.code || 'OPERATION_UNCERTAIN');
+                const updated = await pendingFinancialOperationService.markUncertain(operationId, err?.code || 'OPERATION_UNCERTAIN', undefined, deliveryLease);
                 if (updated) setPendingCollectOp(updated);
                 setError(t('errors.api.codes.operationUncertain', 'لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.'));
             } else {
                 if (operationId && isDefinitePreCommitRejection(err)) {
-                    await pendingFinancialOperationService.markRejected(operationId, err?.code);
+                    await pendingFinancialOperationService.markRejected(operationId, err?.code, { serverConfirmedRejection: true, ...deliveryLease });
                     setPendingCollectOp(null);
                 } else if (operationId && (err?.code === 'DATABASE_EPOCH_MISMATCH' || err?.code === 'DATABASE_EPOCH_UNVERIFIED')) {
-                    const updated = await pendingFinancialOperationService.markNeedsAttention(operationId, err.code);
+                    const updated = await pendingFinancialOperationService.markNeedsAttention(operationId, err.code, deliveryLease);
                     if (updated) setPendingCollectOp(updated);
                 }
                 setError(err?.message || t('pos.pendingOrders.collectFailed'));

@@ -24,7 +24,7 @@ export const CartPanel: React.FC<CartPanelProps> = ({
 }) => {
     const { t } = useTranslation();
     const { 
-        cart, notes, removeFromCart, updateQuantity, addNote, removeNote, 
+        cart, cartTotals, notes, removeFromCart, updateQuantity, addNote, removeNote, 
         orderType, submitOrder,
         discount, setDiscount, serviceCharge, setServiceCharge, tipsAmount, setTipsAmount,
         paymentMethod, setPaymentMethod, customerId, couponCode, setCouponCode,
@@ -106,14 +106,13 @@ export const CartPanel: React.FC<CartPanelProps> = ({
         };
     }, [api, cartProductIdKey]);
 
-    const totalItems = cart.reduce((sum: number, item: CartItem) => sum + item.quantity * getCartItemUnitPrice(item), 0);
-    
-    let actualDiscount = 0;
-    if (discount.amount) {
-        actualDiscount = discount.type === 'PERCENTAGE' ? totalItems * (discount.amount / 100) : discount.amount;
-        if (actualDiscount > totalItems) actualDiscount = totalItems;
-    }
-    const finalTotal = totalItems - actualDiscount + (serviceCharge || 0) + (tipsAmount || 0);
+    const {
+        subtotal: totalItems,
+        discountAmount: actualDiscount,
+        serviceCharge: normalizedServiceCharge,
+        tipsAmount: normalizedTipsAmount,
+        finalTotal
+    } = cartTotals;
 
     const handleAddNote = () => {
         if (!noteInput.trim()) return;
@@ -456,16 +455,16 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                             <span>-{formatCurrency(actualDiscount)}</span>
                         </div>
                     )}
-                    {serviceCharge > 0 && (
+                    {normalizedServiceCharge > 0 && (
                         <div className="pos-cart__summary-row">
                             <span>{t('pos.serviceCharge', 'رسم الخدمة')}</span>
-                            <span>{formatCurrency(serviceCharge)}</span>
+                            <span>{formatCurrency(normalizedServiceCharge)}</span>
                         </div>
                     )}
-                    {tipsAmount > 0 && (
+                    {normalizedTipsAmount > 0 && (
                         <div className="pos-cart__summary-row">
                             <span>{t('pos.tips', 'الإكرامية')}</span>
-                            <span>{formatCurrency(tipsAmount)}</span>
+                            <span>{formatCurrency(normalizedTipsAmount)}</span>
                         </div>
                     )}
                     <div className="pos-cart__summary-divider" />

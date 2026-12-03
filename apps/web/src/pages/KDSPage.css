@@ -197,6 +197,18 @@
     flex: 1;
 }
 
+.kds-connection-pill--reconnecting {
+    background: var(--color-warning-bg, #fef3c7);
+    color: #92400e;
+    border-color: #f59e0b;
+}
+
+.dark .kds-connection-pill--reconnecting {
+    background: #78350f;
+    color: #fef3c7;
+    border-color: #d97706;
+}
+
 .kds-ticket__wait {
     font-variant-numeric: tabular-nums;
     font-weight: 800;

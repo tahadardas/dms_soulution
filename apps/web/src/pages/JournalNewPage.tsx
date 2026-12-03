@@ -36,6 +36,7 @@ export const JournalNewPage: React.FC = () => {
     const [unbalancedReason, setUnbalancedReason] = useState('');
     const [isLoading, setIsLoading] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
+    const [hasNumericErrors, setHasNumericErrors] = useState(false);
     const [error, setError] = useState('');
 
     const loadAccounts = useCallback(async () => {
@@ -91,6 +92,10 @@ export const JournalNewPage: React.FC = () => {
 
     const handleSave = async () => {
         setError('');
+        if (hasNumericErrors) {
+            setError(t('errors.journals.invalidNumericValue', 'يوجد حقول رقمية غير صالحة في سطور القيد. يرجى مراجعتها قبل الحفظ.'));
+            return;
+        }
         if (!description.trim()) {
             setError(t('errors.journals.descriptionRequired'));
             return;
@@ -149,7 +154,7 @@ export const JournalNewPage: React.FC = () => {
                         perm={PERMISSIONS.ACC_CREATE_JOURNAL}
                         tooltip={t('errors.journals.createDenied')}
                     >
-                        <Button variant="primary" onClick={handleSave} isLoading={isSaving}>
+                        <Button variant="primary" onClick={handleSave} isLoading={isSaving} disabled={hasNumericErrors}>
                             {t('journals.actions.saveDraft')}
                         </Button>
                     </PermissionGate>
@@ -213,7 +218,7 @@ export const JournalNewPage: React.FC = () => {
                     <CardTitle>{t('journals.entry.linesTitle')}</CardTitle>
                 </CardHeader>
                 <CardContent>
-                    <JournalLinesEditor accounts={accounts} lines={lines} onChange={setLines} />
+                    <JournalLinesEditor accounts={accounts} lines={lines} onChange={setLines} onNumericErrorChange={setHasNumericErrors} />
                 </CardContent>
             </Card>
         </div>

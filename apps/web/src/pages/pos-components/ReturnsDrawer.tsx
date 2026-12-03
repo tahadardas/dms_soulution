@@ -14,10 +14,13 @@ import { POSActivityModal } from './POSActivityModal';
 import { ManagerApprovalModal } from '../../components/ManagerApprovalModal';
 import {
     pendingFinancialOperationService,
+    getSubmissionRuntimeOwnerId,
+    verifyOwnedActiveLease,
     isUncertainSubmissionError,
     isDefinitePreCommitRejection,
     type PendingFinancialOperation
 } from '../../services/pendingFinancialOperationService';
+import { generateOperationUuid } from '../../lib/operationUuid';
 import {
     ensureServerIdentityInfo,
     requireVerifiedServerIdentity,
@@ -260,7 +263,7 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
                         `/operations/POS_RETURN/${encodeURIComponent(operation.operationId)}`
                     );
                     if (lookup?.status === 'COMMITTED') {
-                        await pendingFinancialOperationService.markCommitted(operation.operationId, lookup.result || lookup);
+                        await pendingFinancialOperationService.markCommitted(operation.operationId, lookup.result || lookup, { reconciliationVerified: true });
                         setPendingReturnOp(null);
                         setApprovalModal({ isOpen: false, description: '', error: '' });
                         toast.success(t('toast.pos.returnProcessed'));
@@ -271,7 +274,7 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
                         return;
                     }
                     if (lookup?.status === 'REJECTED') {
-                        await pendingFinancialOperationService.markRejected(operation.operationId, lookup.errorCode);
+                        await pendingFinancialOperationService.markRejected(operation.operationId, lookup.errorCode, { serverConfirmedRejection: true });
                         setPendingReturnOp(null);
                         setFormError(lookup.errorCode || t('errors.pos.returnFailed'));
                         return;
@@ -284,38 +287,81 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
             const sendPayload = (operation.status === 'UNCERTAIN' || operation.requiresApproval)
                 ? operation.payload
                 : rawPayload;
-            await pendingFinancialOperationService.markSubmitting(operation.operationId);
-
-            const result = await api<{
-                printJobs?: Array<{ id: string; type: string }>;
-                printErrors?: Array<{ type: string; message: string }>;
-            }>('/pos/returns', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-DMS-Database-Epoch': operation.databaseEpoch,
-                    'X-DMS-Installation-Id': operation.installationId
-                },
-                body: JSON.stringify({
-                    ...sendPayload,
-                    clientOperationUuid: operation.operationId,
-                    managerUsername: managerCreds?.managerUsername,
-                    managerPassword: managerCreds?.managerPassword
-                })
-            });
-            await pendingFinancialOperationService.markCommitted(operation.operationId, result);
-            setPendingReturnOp(null);
-            setApprovalModal({ isOpen: false, description: '', error: '' });
-            toast.success(t('toast.pos.returnProcessed'));
-            if (Array.isArray(result.printErrors) && result.printErrors.length > 0) {
-                toast.warning(t('toast.pos.returnProcessedPrintFailed', {
-                    reason: result.printErrors[0]?.message || t('errors.pos.receiptPrintFailed')
-                }));
+            const returnLease = { ownerId: getSubmissionRuntimeOwnerId(), attemptId: generateOperationUuid() };
+            const leasedOp = await pendingFinancialOperationService.markSubmitting(operation.operationId, returnLease);
+            if (!verifyOwnedActiveLease(leasedOp, returnLease.ownerId, returnLease.attemptId)) {
+                throw new Error('SUBMISSION_LEASE_MISMATCH');
             }
-            clearDraft({ force: true });
-            setView('history');
-            await loadReturns();
-            onCompleted?.();
+
+            try {
+                const result = await api<{
+                    printJobs?: Array<{ id: string; type: string }>;
+                    printErrors?: Array<{ type: string; message: string }>;
+                }>('/pos/returns', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-DMS-Database-Epoch': operation.databaseEpoch,
+                        'X-DMS-Installation-Id': operation.installationId
+                    },
+                    body: JSON.stringify({
+                        ...sendPayload,
+                        clientOperationUuid: operation.operationId,
+                        managerUsername: managerCreds?.managerUsername,
+                        managerPassword: managerCreds?.managerPassword
+                    })
+                });
+                await pendingFinancialOperationService.markCommitted(operation.operationId, result, returnLease);
+                setPendingReturnOp(null);
+                setApprovalModal({ isOpen: false, description: '', error: '' });
+                toast.success(t('toast.pos.returnProcessed'));
+                if (Array.isArray(result.printErrors) && result.printErrors.length > 0) {
+                    toast.warning(t('toast.pos.returnProcessedPrintFailed', {
+                        reason: result.printErrors[0]?.message || t('errors.pos.receiptPrintFailed')
+                    }));
+                }
+                clearDraft({ force: true });
+                setView('history');
+                await loadReturns();
+                onCompleted?.();
+            } catch (postErr: any) {
+                const msg = postErr?.message || '';
+                const isManagerRequired = postErr?.code === 'MANAGER_APPROVAL_REQUIRED'
+                    || postErr?.data?.code === 'MANAGER_APPROVAL_REQUIRED'
+                    || msg.includes('يتطلب موافقة مدير')
+                    || msg.includes('تتطلب موافقة مدير')
+                    || msg.includes('موافقة مدير')
+                    || msg.includes('manager approval')
+                    || msg.includes('Manager approval');
+                if (isManagerRequired) {
+                    const updated = await pendingFinancialOperationService.markUncertain(operation.operationId, 'MANAGER_APPROVAL_REQUIRED', true, returnLease);
+                    if (updated) setPendingReturnOp(updated);
+                    setApprovalModal({
+                        isOpen: true,
+                        description: msg,
+                        error: ''
+                    });
+                    return;
+                }
+                if (isUncertainSubmissionError(postErr)) {
+                    const updated = await pendingFinancialOperationService.markUncertain(operation.operationId, postErr?.code || 'OPERATION_UNCERTAIN', undefined, returnLease);
+                    if (updated) setPendingReturnOp(updated);
+                    setFormError(t('errors.api.codes.operationUncertain', 'لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.'));
+                    return;
+                }
+                if (isDefinitePreCommitRejection(postErr)) {
+                    await pendingFinancialOperationService.markRejected(operation.operationId, postErr?.code, { serverConfirmedRejection: true, ...returnLease });
+                    setPendingReturnOp(null);
+                } else if (postErr?.code === 'DATABASE_EPOCH_MISMATCH' || postErr?.code === 'DATABASE_EPOCH_UNVERIFIED') {
+                    const updated = await pendingFinancialOperationService.markNeedsAttention(operation.operationId, postErr.code, returnLease);
+                    if (updated) setPendingReturnOp(updated);
+                }
+                if (approvalModal.isOpen) {
+                    setApprovalModal(prev => ({ ...prev, error: msg || t('errors.pos.returnFailed') }));
+                }
+                setFormError(msg || t('errors.pos.returnFailed'));
+                return;
+            }
         } catch (err: any) {
             const msg = err?.message || '';
             const isManagerRequired = err?.code === 'MANAGER_APPROVAL_REQUIRED'

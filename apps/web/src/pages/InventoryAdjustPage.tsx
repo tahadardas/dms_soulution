@@ -9,10 +9,13 @@ import { useTranslation } from 'react-i18next';
 import { useAuth } from '../context/AuthContext';
 import {
     pendingFinancialOperationService,
+    getSubmissionRuntimeOwnerId,
+    verifyOwnedActiveLease,
     isUncertainSubmissionError,
     isDefinitePreCommitRejection,
     type PendingFinancialOperation
 } from '../services/pendingFinancialOperationService';
+import { generateOperationUuid } from '../lib/operationUuid';
 import {
     ensureServerIdentityInfo,
     requireVerifiedServerIdentity,
@@ -127,12 +130,12 @@ export const InventoryAdjustPage: React.FC = () => {
                 `/operations/INVENTORY_ADJUST/${encodeURIComponent(pendingOp.operationId)}`
             );
             if (lookup?.status === 'COMMITTED') {
-                await pendingFinancialOperationService.markCommitted(pendingOp.operationId, lookup);
+                await pendingFinancialOperationService.markCommitted(pendingOp.operationId, lookup, { reconciliationVerified: true });
                 setPendingOp(null);
                 toast.success(t('toast.inventory.adjustSaved'));
                 loadRecent();
             } else if (lookup?.status === 'REJECTED') {
-                await pendingFinancialOperationService.markRejected(pendingOp.operationId, lookup.errorCode);
+                await pendingFinancialOperationService.markRejected(pendingOp.operationId, lookup.errorCode, { serverConfirmedRejection: true });
                 setPendingOp(null);
                 setError(t('errors.api.codes.operationUncertain', 'تم رفض العملية السابقة على الخادم، يمكنك البدء بعملية جديدة.'));
             } else {
@@ -175,6 +178,7 @@ export const InventoryAdjustPage: React.FC = () => {
         submitLockRef.current = true;
         setIsSaving(true);
         let activeOpId = pendingOp?.operationId;
+        let adjustLease: { ownerId: string; attemptId: string } | undefined;
         try {
             const baseUrl = resolveActiveApiBaseUrl();
             const identity = await requireVerifiedServerIdentity(baseUrl, { requireLiveIdentity: true });
@@ -195,7 +199,11 @@ export const InventoryAdjustPage: React.FC = () => {
             }
             setPendingOp(operation);
             const sendPayload = operation.status === 'UNCERTAIN' ? operation.payload : payload;
-            await pendingFinancialOperationService.markSubmitting(operation.operationId);
+            adjustLease = { ownerId: getSubmissionRuntimeOwnerId(), attemptId: generateOperationUuid() };
+            const leasedOp = await pendingFinancialOperationService.markSubmitting(operation.operationId, adjustLease);
+            if (!verifyOwnedActiveLease(leasedOp, adjustLease.ownerId, adjustLease.attemptId)) {
+                throw new Error('SUBMISSION_LEASE_MISMATCH');
+            }
 
             const res = await api('/inventory/movements', {
                 method: 'POST',
@@ -209,7 +217,7 @@ export const InventoryAdjustPage: React.FC = () => {
                     clientOperationUuid: operation.operationId
                 })
             });
-            await pendingFinancialOperationService.markCommitted(operation.operationId, res);
+            await pendingFinancialOperationService.markCommitted(operation.operationId, res, adjustLease);
             setPendingOp(null);
             toast.success(t('toast.inventory.adjustSaved'));
             setQuantity('1');
@@ -220,7 +228,7 @@ export const InventoryAdjustPage: React.FC = () => {
             loadRecent();
         } catch (err: any) {
             if (activeOpId && isUncertainSubmissionError(err)) {
-                const updated = await pendingFinancialOperationService.markUncertain(activeOpId, err?.code || 'OPERATION_UNCERTAIN');
+                const updated = await pendingFinancialOperationService.markUncertain(activeOpId, err?.code || 'OPERATION_UNCERTAIN', undefined, adjustLease);
                 if (updated) setPendingOp(updated);
                 const message = t('errors.api.codes.operationUncertain', 'لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.');
                 setError(message);
@@ -228,10 +236,10 @@ export const InventoryAdjustPage: React.FC = () => {
             } else {
                 const code = err?.code;
                 if (activeOpId && isDefinitePreCommitRejection(err)) {
-                    await pendingFinancialOperationService.markRejected(activeOpId, code);
+                    await pendingFinancialOperationService.markRejected(activeOpId, code, { serverConfirmedRejection: true, ...adjustLease });
                     setPendingOp(null);
                 } else if (activeOpId && (code === 'DATABASE_EPOCH_MISMATCH' || code === 'DATABASE_EPOCH_UNVERIFIED')) {
-                    const updated = await pendingFinancialOperationService.markNeedsAttention(activeOpId, code);
+                    const updated = await pendingFinancialOperationService.markNeedsAttention(activeOpId, code, adjustLease);
                     if (updated) setPendingOp(updated);
                 }
                 const message = err?.message || t('errors.inventory.adjustSaveFailed');

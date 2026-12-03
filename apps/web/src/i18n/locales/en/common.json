@@ -549,6 +549,7 @@
       "createFailed": "Failed to create the backup.",
       "restoreFailed": "Failed to restore the backup.",
       "deleteFailed": "Failed to delete the backup.",
+      "importFailed": "Failed to import and verify the backup.",
       "configSaveFailed": "Failed to save backup settings."
     },
     "invoices": {
@@ -784,6 +785,7 @@
       "createDenied": "You do not have permission to create journals.",
       "descriptionRequired": "Description required.",
       "draftSaveFailed": "Failed to save draft.",
+      "invalidNumericValue": "One or more journal numeric fields are invalid. Please review before saving.",
       "loadFailed": "Failed to load journals.",
       "minimumLines": "Minimum lines required.",
       "postDenied": "You do not have permission to post journals.",
@@ -3183,6 +3185,7 @@
       "verification": "Verification",
       "verified": "Verified",
       "unverified": "Unverified",
+      "importVerify": "Import & Verify",
       "empty": "No backups saved yet."
     },
     "unsavedChanges": "Unsaved changes"
@@ -3192,6 +3195,7 @@
       "configSaved": "Backup settings saved.",
       "created": "Backup created.",
       "deleted": "Backup deleted.",
+      "imported": "Backup imported and integrity verified.",
       "restored": "Backup restored successfully.",
       "restoredRestarting": "Backup restored; the application is restarting."
     },
@@ -3225,6 +3229,7 @@
     "pos": {
       "orderSubmitted": "Order {{orderNumber}} submitted.",
       "orderSubmittedGeneric": "Order submitted.",
+      "serverTotalAdjusted": "Server-calculated total ({{total}}) was applied to confirm the order.",
       "orderSavedAndPrintQueued": "Order {{orderNumber}} was saved and sent to the printer.",
       "orderSavedPrintNotQueued": "Order {{orderNumber}} was saved, but no print job was created. Check the printer assignment.",
       "orderSavedOfflinePrintPending": "The order was saved offline and will sync when the connection returns.",
@@ -3347,6 +3352,7 @@
     },
     "connection": {
       "loading": "Loading...",
+      "reconnecting": "Reconnecting and refreshing...",
       "live": "Live",
       "stale": "Stale data — refresh failed",
       "disconnected": "Realtime disconnected",

@@ -798,3 +798,118 @@ test('1.4.24 RC-03: historical reversal resolves from original journals when sna
 
     db.close();
 });
+
+test('1.4.25 FIN-08: historical account resolution isolates branch journals, ignores unrelated un-paired accounts, allows service-only return snapshots, and rejects ambiguous revenue', async () => {
+    const { db, admin } = createDb();
+    const { AccountingService } = require('../src/services/accountingService');
+    const accountingService = new AccountingService(db);
+    db.prepare("INSERT OR IGNORE INTO branches (id, name) VALUES (2, 'Second Branch')").run();
+    const posService = new POSService(db);
+
+    const salesAltId = Number(db.prepare(
+        "INSERT INTO accounts (code, name, type) VALUES ('4198', 'Alt Sales', 'REVENUE')"
+    ).run().lastInsertRowid);
+    const salesMainId = Number(db.prepare("SELECT id FROM accounts WHERE code = '4100'").get().id);
+    const cashId = Number(db.prepare("SELECT id FROM accounts WHERE code = '1010'").get().id);
+
+    const drink = makeProduct(db, 'Service Drink', 'FIN08-SVC', 10000);
+    seedProductStock(db, drink, 5, 1);
+
+    const svcId = Number(db.prepare(
+        "INSERT INTO products (name, sku, type, price, cost, stock_quantity, min_stock_level) VALUES ('Delivery Fee Svc', 'FIN08-FEE', 'SERVICE', 5000, 0, 0, 0)"
+    ).run().lastInsertRowid);
+
+    const session = openSession(posService, admin);
+    const accRow = db.prepare("SELECT value FROM settings WHERE key = 'accounting'").get();
+    const accCfg = accRow ? JSON.parse(accRow.value) : {};
+
+    // 1) Cross-branch journal entry must NEVER be picked for branch 1 order reversal
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('accounting', ?)").run(JSON.stringify({ ...accCfg, postingPolicy: 'MANUAL' }));
+    const crossBranchOrd = posService.createOrder({
+        sessionId: session.id,
+        items: [{ productId: drink, quantity: 1 }],
+        paymentMethod: 'CASH'
+    }, admin.id);
+    db.prepare('UPDATE orders SET account_snapshot_json = NULL, journal_entry_id = NULL WHERE id = ?').run(crossBranchOrd.orderId);
+    const crossBranchJe = accountingService.createJournalEntry({
+        date: '2026-06-01',
+        description: 'Branch 2 posted sale colliding source_id',
+        source_type: 'POS_SALES',
+        source_id: crossBranchOrd.orderId,
+        branch_id: 2,
+        lines: [
+            { account_id: cashId, debit: 10000, credit: 0 },
+            { account_id: salesMainId, debit: 0, credit: 10000 }
+        ]
+    });
+    accountingService.postEntry(crossBranchJe.id);
+    db.prepare('UPDATE orders SET journal_entry_id = ? WHERE id = ?').run(crossBranchJe.id, crossBranchOrd.orderId);
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('accounting', ?)").run(JSON.stringify(accCfg));
+
+    const [cbLine] = orderLinesOf(db, crossBranchOrd.orderId);
+    await assert.rejects(
+        () => posService.createReturn({
+            orderId: crossBranchOrd.orderId,
+            reason: 'Cross branch mismatch',
+            sessionId: session.id,
+            items: [{ orderLineId: cbLine.id, quantity: 1 }]
+        }, admin.id),
+        (err) => err && err.code === 'HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED'
+    );
+
+    // 2) Ambiguous multiple REVENUE accounts on original journal -> fails closed with HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('accounting', ?)").run(JSON.stringify({ ...accCfg, postingPolicy: 'MANUAL' }));
+    const ambigOrd = posService.createOrder({
+        sessionId: session.id,
+        items: [{ productId: drink, quantity: 1 }],
+        paymentMethod: 'CASH'
+    }, admin.id);
+    db.prepare('UPDATE orders SET account_snapshot_json = NULL, journal_entry_id = NULL WHERE id = ?').run(ambigOrd.orderId);
+    const ambigJe = accountingService.createJournalEntry({
+        date: '2026-06-01',
+        description: 'Ambiguous dual-revenue sale',
+        source_type: 'POS_SALES',
+        source_id: ambigOrd.orderId,
+        branch_id: 1,
+        lines: [
+            { account_id: cashId, debit: 10000, credit: 0 },
+            { account_id: salesMainId, debit: 0, credit: 6000 },
+            { account_id: salesAltId, debit: 0, credit: 4000 }
+        ]
+    });
+    accountingService.postEntry(ambigJe.id);
+    db.prepare('UPDATE orders SET journal_entry_id = ? WHERE id = ?').run(ambigJe.id, ambigOrd.orderId);
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('accounting', ?)").run(JSON.stringify(accCfg));
+
+    const [ambigLine] = orderLinesOf(db, ambigOrd.orderId);
+    await assert.rejects(
+        () => posService.createReturn({
+            orderId: ambigOrd.orderId,
+            reason: 'Ambiguous revenue account',
+            sessionId: session.id,
+            items: [{ orderLineId: ambigLine.id, quantity: 1 }]
+        }, admin.id),
+        (err) => err && err.code === 'HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED'
+    );
+
+    // 3) Snapshot with salesId present but null inventoryId/cogsId succeeds cleanly for service-only return
+    const svcOrd = posService.createOrder({
+        sessionId: session.id,
+        items: [{ productId: svcId, quantity: 1 }],
+        paymentMethod: 'CASH'
+    }, admin.id);
+    db.prepare('UPDATE orders SET account_snapshot_json = ? WHERE id = ?').run(
+        JSON.stringify({ salesId: salesMainId, inventoryId: null, cogsId: null }),
+        svcOrd.orderId
+    );
+    const [svcLine] = orderLinesOf(db, svcOrd.orderId);
+    const svcRet = await posService.createReturn({
+        orderId: svcOrd.orderId,
+        reason: 'Service refund without inventory accounts',
+        sessionId: session.id,
+        items: [{ orderLineId: svcLine.id, quantity: 1 }]
+    }, admin.id);
+    assert.equal(svcRet.totalRefund, 5000);
+
+    db.close();
+});

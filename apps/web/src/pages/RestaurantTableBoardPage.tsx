@@ -15,10 +15,13 @@ import { useRealtimeEvents, RealtimeEvent } from '../hooks/useRealtimeEvents';
 import { useAuth } from '../context/AuthContext';
 import {
     pendingFinancialOperationService,
+    getSubmissionRuntimeOwnerId,
+    verifyOwnedActiveLease,
     isUncertainSubmissionError,
     isDefinitePreCommitRejection,
     type PendingFinancialOperation
 } from '../services/pendingFinancialOperationService';
+import { generateOperationUuid } from '../lib/operationUuid';
 import {
     requireVerifiedServerIdentity,
     resolveActiveApiBaseUrl
@@ -441,12 +444,12 @@ export const RestaurantTableBoardPage: React.FC = () => {
                             `/operations/POS_TABLE_SETTLEMENT/${encodeURIComponent(operation.operationId)}`
                         );
                         if (lookup?.status === 'COMMITTED') {
-                            await pendingFinancialOperationService.markCommitted(operation.operationId, lookup.result || lookup);
+                            await pendingFinancialOperationService.markCommitted(operation.operationId, lookup.result || lookup, { reconciliationVerified: true });
                             setPendingSettleOp(null);
                             return;
                         }
                         if (lookup?.status === 'REJECTED') {
-                            await pendingFinancialOperationService.markRejected(operation.operationId, lookup.errorCode);
+                            await pendingFinancialOperationService.markRejected(operation.operationId, lookup.errorCode, { serverConfirmedRejection: true });
                             setPendingSettleOp(null);
                             throw new Error(lookup.errorCode || 'تم رفض العملية على الخادم.');
                         }
@@ -458,7 +461,11 @@ export const RestaurantTableBoardPage: React.FC = () => {
                 }
 
                 const sendPayload = operation.status === 'UNCERTAIN' ? operation.payload : rawPayload;
-                await pendingFinancialOperationService.markSubmitting(operation.operationId);
+                const settleLease = { ownerId: getSubmissionRuntimeOwnerId(), attemptId: generateOperationUuid() };
+                const leasedOp = await pendingFinancialOperationService.markSubmitting(operation.operationId, settleLease);
+                if (!verifyOwnedActiveLease(leasedOp, settleLease.ownerId, settleLease.attemptId)) {
+                    throw new Error('SUBMISSION_LEASE_MISMATCH');
+                }
 
                 try {
                     const res = await api(`/pos/orders/${settleOrderId}/settle`, {
@@ -476,17 +483,17 @@ export const RestaurantTableBoardPage: React.FC = () => {
                             clientOperationUuid: operation.operationId
                         })
                     });
-                    await pendingFinancialOperationService.markCommitted(operation.operationId, res);
+                    await pendingFinancialOperationService.markCommitted(operation.operationId, res, settleLease);
                     setPendingSettleOp(null);
                 } catch (err: any) {
                     if (activeOpId && isUncertainSubmissionError(err)) {
-                        const updated = await pendingFinancialOperationService.markUncertain(activeOpId, err?.code || 'OPERATION_UNCERTAIN');
+                        const updated = await pendingFinancialOperationService.markUncertain(activeOpId, err?.code || 'OPERATION_UNCERTAIN', undefined, settleLease);
                         if (updated) setPendingSettleOp(updated);
                     } else if (activeOpId && isDefinitePreCommitRejection(err)) {
-                        await pendingFinancialOperationService.markRejected(activeOpId, err?.code);
+                        await pendingFinancialOperationService.markRejected(activeOpId, err?.code, { serverConfirmedRejection: true, ...settleLease });
                         setPendingSettleOp(null);
                     } else if (activeOpId && (err?.code === 'DATABASE_EPOCH_MISMATCH' || err?.code === 'DATABASE_EPOCH_UNVERIFIED')) {
-                        const updated = await pendingFinancialOperationService.markNeedsAttention(activeOpId, err.code);
+                        const updated = await pendingFinancialOperationService.markNeedsAttention(activeOpId, err.code, settleLease);
                         if (updated) setPendingSettleOp(updated);
                     }
                     throw err;

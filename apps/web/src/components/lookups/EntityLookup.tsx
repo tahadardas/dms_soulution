@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import './EntityLookup.css';
 
@@ -25,6 +26,17 @@ interface EntityLookupProps {
     className?: string;
 }
 
+const LOCAL_PAGE_SIZE = 40;
+
+interface FloatingMenuStyle {
+    top?: number;
+    bottom?: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+    dir: 'rtl' | 'ltr';
+}
+
 export const EntityLookup: React.FC<EntityLookupProps> = ({
     value,
     displayLabel = '',
@@ -43,16 +55,28 @@ export const EntityLookup: React.FC<EntityLookupProps> = ({
     const { t } = useTranslation();
     const listboxId = useId();
     const rootRef = useRef<HTMLDivElement>(null);
+    const menuRef = useRef<HTMLDivElement>(null);
     const localInputRef = useRef<HTMLInputElement | null>(null);
+    const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+    const fetchSeqRef = useRef(0);
+    const settledSeqRef = useRef(0);
+
     const [open, setOpen] = useState(false);
     const [query, setQuery] = useState(displayLabel);
     const [isEditing, setIsEditing] = useState(false);
-    const [options, setOptions] = useState<LookupOption[]>(() => initialOptions.slice(0, 40));
+    const [options, setOptions] = useState<LookupOption[]>(() => initialOptions.slice(0, LOCAL_PAGE_SIZE));
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
     const [page, setPage] = useState(1);
     const [hasMore, setHasMore] = useState(false);
     const [activeIndex, setActiveIndex] = useState(-1);
+    const [menuStyle, setMenuStyle] = useState<FloatingMenuStyle | null>(null);
+
+    const effectiveDir: 'rtl' | 'ltr' = useMemo(() => {
+        const containerDir = rootRef.current?.closest('[dir]')?.getAttribute('dir')
+            || (typeof document !== 'undefined' ? document.documentElement.dir : 'ltr');
+        return containerDir === 'rtl' ? 'rtl' : 'ltr';
+    }, [open]);
 
     useEffect(() => {
         if (!isEditing) {
@@ -60,64 +84,133 @@ export const EntityLookup: React.FC<EntityLookupProps> = ({
         }
     }, [displayLabel, isEditing]);
 
+    // Local pagination (page * LOCAL_PAGE_SIZE) when no async fetchOptions is supplied.
     useEffect(() => {
-        if (!fetchOptions) {
-            const trimmed = isEditing ? query.trim().toLowerCase() : '';
-            const filtered = trimmed
-                ? initialOptions.filter(opt =>
-                    opt.label.toLowerCase().includes(trimmed)
-                    || (opt.sublabel && opt.sublabel.toLowerCase().includes(trimmed))
-                )
-                : initialOptions;
-            setOptions(filtered.slice(0, 40));
-            setHasMore(filtered.length > 40);
-        }
-    }, [fetchOptions, initialOptions, isEditing, query]);
+        if (fetchOptions) return;
+        const trimmed = isEditing ? query.trim().toLowerCase() : '';
+        const filtered = trimmed
+            ? initialOptions.filter(opt =>
+                opt.label.toLowerCase().includes(trimmed)
+                || (opt.sublabel && opt.sublabel.toLowerCase().includes(trimmed))
+            )
+            : initialOptions;
+        const limit = page * LOCAL_PAGE_SIZE;
+        setOptions(filtered.slice(0, limit));
+        setHasMore(filtered.length > limit);
+        setActiveIndex(filtered.length > 0 ? 0 : -1);
+    }, [fetchOptions, initialOptions, isEditing, page, query]);
 
+    // Async server search with AbortController & monotonic sequence guard.
     useEffect(() => {
         if (!open || !fetchOptions) return;
         const controller = new AbortController();
         const searchTerm = isEditing ? query.trim() : '';
+        const seq = fetchSeqRef.current + 1;
+        fetchSeqRef.current = seq;
+        setLoading(true);
+        setError('');
+
         const timer = window.setTimeout(async () => {
-            setLoading(true);
-            setError('');
             try {
                 const res = await fetchOptions(searchTerm, page, controller.signal);
-                if (controller.signal.aborted) return;
+                if (controller.signal.aborted || fetchSeqRef.current !== seq) return;
+                settledSeqRef.current = seq;
                 setOptions(prev => (page === 1 ? res.options : [...prev, ...res.options]));
                 setHasMore(Boolean(res.hasMore));
-                setActiveIndex(res.options.length > 0 && page === 1 ? 0 : -1);
+                if (page === 1) {
+                    setActiveIndex(res.options.length > 0 ? 0 : -1);
+                }
             } catch (err: any) {
-                if (!controller.signal.aborted && err?.name !== 'AbortError') {
+                if (!controller.signal.aborted && err?.name !== 'AbortError' && fetchSeqRef.current === seq) {
                     setError(err?.message || t('common.loadError', 'تعذر تحميل النتائج'));
                 }
             } finally {
-                if (!controller.signal.aborted) setLoading(false);
+                if (!controller.signal.aborted && fetchSeqRef.current === seq) {
+                    setLoading(false);
+                }
             }
         }, searchTerm ? 180 : 0);
+
         return () => {
             controller.abort();
             window.clearTimeout(timer);
         };
     }, [fetchOptions, isEditing, open, page, query, t]);
 
+    // Outside click listener attached ONLY while open (zero cost for closed lookups).
     useEffect(() => {
+        if (!open) return;
         const handleOutside = (event: MouseEvent) => {
-            if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
-                setOpen(false);
-                setIsEditing(false);
-                setQuery(displayLabel);
+            const target = event.target as Node;
+            if (rootRef.current?.contains(target) || menuRef.current?.contains(target)) {
+                return;
             }
+            setOpen(false);
+            setIsEditing(false);
+            setQuery(displayLabel);
         };
         document.addEventListener('mousedown', handleOutside);
         return () => document.removeEventListener('mousedown', handleOutside);
-    }, [displayLabel]);
+    }, [displayLabel, open]);
+
+    const updateFloatingPosition = useCallback(() => {
+        if (!rootRef.current) return;
+        const rect = rootRef.current.getBoundingClientRect();
+        const viewportW = window.innerWidth;
+        const viewportH = window.innerHeight;
+        const margin = 8;
+        const desiredWidth = Math.min(Math.max(rect.width, 260), Math.min(420, viewportW - margin * 2));
+        const spaceBelow = viewportH - rect.bottom - margin;
+        const spaceAbove = rect.top - margin;
+        const openAbove = spaceBelow < 180 && spaceAbove > spaceBelow;
+        const maxHeight = Math.max(120, Math.min(260, openAbove ? spaceAbove : spaceBelow));
+
+        let left = effectiveDir === 'rtl' ? rect.right - desiredWidth : rect.left;
+        left = Math.max(margin, Math.min(left, viewportW - desiredWidth - margin));
+
+        setMenuStyle({
+            top: openAbove ? undefined : rect.bottom + 2,
+            bottom: openAbove ? viewportH - rect.top + 2 : undefined,
+            left,
+            width: desiredWidth,
+            maxHeight,
+            dir: effectiveDir
+        });
+    }, [effectiveDir]);
+
+    useLayoutEffect(() => {
+        if (!open) {
+            setMenuStyle(null);
+            return;
+        }
+        updateFloatingPosition();
+        const handleReposition = () => updateFloatingPosition();
+        window.addEventListener('resize', handleReposition);
+        window.addEventListener('scroll', handleReposition, true);
+        return () => {
+            window.removeEventListener('resize', handleReposition);
+            window.removeEventListener('scroll', handleReposition, true);
+        };
+    }, [open, updateFloatingPosition, options.length]);
+
+    useEffect(() => {
+        if (!open || activeIndex < 0) return;
+        optionRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest' });
+    }, [activeIndex, open]);
 
     const assignRef = useCallback((el: HTMLInputElement | null) => {
         localInputRef.current = el;
         if (typeof inputRef === 'function') inputRef(el);
-        else if (inputRef && 'current' in inputRef) (inputRef as React.MutableRefObject<HTMLInputElement | null>).current = el;
+        else if (inputRef && 'current' in inputRef) {
+            (inputRef as React.MutableRefObject<HTMLInputElement | null>).current = el;
+        }
     }, [inputRef]);
+
+    const closeWithoutSelection = useCallback(() => {
+        setOpen(false);
+        setIsEditing(false);
+        setQuery(displayLabel);
+    }, [displayLabel]);
 
     const handleChoose = (opt: LookupOption) => {
         setIsEditing(false);
@@ -127,10 +220,19 @@ export const EntityLookup: React.FC<EntityLookupProps> = ({
     };
 
     const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+        if (event.nativeEvent.isComposing) return;
+
+        if (event.key === 'Tab') {
+            if (open) {
+                closeWithoutSelection();
+            }
+            return;
+        }
+
         if (open) {
             if (event.key === 'ArrowDown') {
                 event.preventDefault();
-                setActiveIndex(prev => Math.min(prev + 1, options.length - 1));
+                setActiveIndex(prev => (options.length === 0 ? -1 : Math.min(prev + 1, options.length - 1)));
                 return;
             }
             if (event.key === 'ArrowUp') {
@@ -138,16 +240,25 @@ export const EntityLookup: React.FC<EntityLookupProps> = ({
                 setActiveIndex(prev => Math.max(prev - 1, 0));
                 return;
             }
-            if (event.key === 'Enter' && activeIndex >= 0 && options[activeIndex]) {
-                event.preventDefault();
-                handleChoose(options[activeIndex]);
+            if (event.key === 'Enter') {
+                const searchStillInFlight = Boolean(fetchOptions) && (loading || fetchSeqRef.current !== settledSeqRef.current);
+                if (searchStillInFlight) {
+                    event.preventDefault();
+                    return;
+                }
+                if (activeIndex >= 0 && options[activeIndex]) {
+                    event.preventDefault();
+                    handleChoose(options[activeIndex]);
+                    return;
+                }
+                closeWithoutSelection();
+                onCellKeyDown?.(event);
                 return;
             }
             if (event.key === 'Escape') {
                 event.preventDefault();
-                setOpen(false);
-                setIsEditing(false);
-                setQuery(displayLabel);
+                event.stopPropagation();
+                closeWithoutSelection();
                 return;
             }
         } else if (event.key === 'ArrowDown' && event.altKey) {
@@ -156,8 +267,76 @@ export const EntityLookup: React.FC<EntityLookupProps> = ({
             setOpen(true);
             return;
         }
+
         onCellKeyDown?.(event);
     };
+
+    const activeDescendantId = open && activeIndex >= 0 && options[activeIndex]
+        ? `${listboxId}-opt-${activeIndex}`
+        : undefined;
+
+    const menuNode = open && !disabled && menuStyle && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+                ref={menuRef}
+                id={listboxId}
+                role="listbox"
+                dir={menuStyle.dir}
+                className="dms-lookup__menu dms-lookup__menu--floating"
+                style={{
+                    position: 'fixed',
+                    top: menuStyle.top !== undefined ? `${menuStyle.top}px` : undefined,
+                    bottom: menuStyle.bottom !== undefined ? `${menuStyle.bottom}px` : undefined,
+                    left: `${menuStyle.left}px`,
+                    width: `${menuStyle.width}px`,
+                    maxHeight: `${menuStyle.maxHeight}px`
+                }}
+            >
+                {loading && options.length === 0 && (
+                    <div className="dms-lookup__status" role="status">{t('common.loading', 'جاري البحث...')}</div>
+                )}
+                {error && (
+                    <div className="dms-lookup__status dms-lookup__status--error" role="alert">{error}</div>
+                )}
+                {!loading && !error && options.length === 0 && (
+                    <div className="dms-lookup__status" role="status">{t('common.noResults', 'لا توجد نتائج مطابقة')}</div>
+                )}
+                {options.map((opt, idx) => {
+                    const isSelected = String(opt.id) === String(value);
+                    const isActive = idx === activeIndex;
+                    return (
+                        <button
+                            key={opt.id}
+                            ref={(el) => {
+                                optionRefs.current[idx] = el;
+                            }}
+                            id={`${listboxId}-opt-${idx}`}
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            className={`dms-lookup__option ${isActive ? 'is-active' : ''} ${isSelected ? 'is-selected' : ''}`}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => handleChoose(opt)}
+                        >
+                            <span className="dms-lookup__option-label">{opt.label}</span>
+                            {opt.sublabel && <span className="dms-lookup__option-sub">{opt.sublabel}</span>}
+                        </button>
+                    );
+                })}
+                {hasMore && !loading && (
+                    <button
+                        type="button"
+                        className="dms-lookup__more"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => setPage(prev => prev + 1)}
+                    >
+                        {t('common.loadMore', 'تحميل المزيد')}
+                    </button>
+                )}
+            </div>,
+            document.body
+        )
+        : null;
 
     return (
         <div
@@ -169,10 +348,11 @@ export const EntityLookup: React.FC<EntityLookupProps> = ({
                     ref={assignRef}
                     type="text"
                     role="combobox"
+                    aria-autocomplete="list"
                     aria-label={ariaLabel || placeholder}
                     aria-expanded={open}
                     aria-controls={open ? listboxId : undefined}
-                    aria-activedescendant={open && activeIndex >= 0 ? `${listboxId}-opt-${activeIndex}` : undefined}
+                    aria-activedescendant={activeDescendantId}
                     autoComplete="off"
                     className="dms-lookup__input"
                     value={isEditing ? query : (displayLabel || '')}
@@ -209,48 +389,7 @@ export const EntityLookup: React.FC<EntityLookupProps> = ({
                     </button>
                 )}
             </div>
-            {open && !disabled && (
-                <div id={listboxId} role="listbox" className="dms-lookup__menu">
-                    {loading && options.length === 0 && (
-                        <div className="dms-lookup__status" role="status">{t('common.loading', 'جاري البحث...')}</div>
-                    )}
-                    {error && (
-                        <div className="dms-lookup__status dms-lookup__status--error" role="alert">{error}</div>
-                    )}
-                    {!loading && !error && options.length === 0 && (
-                        <div className="dms-lookup__status" role="status">{t('common.noResults', 'لا توجد نتائج مطابقة')}</div>
-                    )}
-                    {options.map((opt, idx) => {
-                        const isSelected = String(opt.id) === String(value);
-                        const isActive = idx === activeIndex;
-                        return (
-                            <button
-                                key={opt.id}
-                                id={`${listboxId}-opt-${idx}`}
-                                type="button"
-                                role="option"
-                                aria-selected={isSelected}
-                                className={`dms-lookup__option ${isActive ? 'is-active' : ''} ${isSelected ? 'is-selected' : ''}`}
-                                onMouseDown={(event) => event.preventDefault()}
-                                onClick={() => handleChoose(opt)}
-                            >
-                                <span className="dms-lookup__option-label">{opt.label}</span>
-                                {opt.sublabel && <span className="dms-lookup__option-sub">{opt.sublabel}</span>}
-                            </button>
-                        );
-                    })}
-                    {hasMore && !loading && (
-                        <button
-                            type="button"
-                            className="dms-lookup__more"
-                            onMouseDown={(event) => event.preventDefault()}
-                            onClick={() => setPage(prev => prev + 1)}
-                        >
-                            {t('common.loadMore', 'تحميل المزيد')}
-                        </button>
-                    )}
-                </div>
-            )}
+            {menuNode}
         </div>
     );
 };

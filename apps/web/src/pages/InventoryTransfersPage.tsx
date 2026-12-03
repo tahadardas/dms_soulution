@@ -9,10 +9,13 @@ import { useTranslation } from 'react-i18next';
 import { useAuth } from '../context/AuthContext';
 import {
     pendingFinancialOperationService,
+    getSubmissionRuntimeOwnerId,
+    verifyOwnedActiveLease,
     isUncertainSubmissionError,
     isDefinitePreCommitRejection,
     type PendingFinancialOperation
 } from '../services/pendingFinancialOperationService';
+import { generateOperationUuid } from '../lib/operationUuid';
 import {
     ensureServerIdentityInfo,
     requireVerifiedServerIdentity,
@@ -110,12 +113,12 @@ export const InventoryTransfersPage: React.FC = () => {
                 `/operations/INVENTORY_TRANSFER/${encodeURIComponent(pendingOp.operationId)}`
             );
             if (lookup?.status === 'COMMITTED') {
-                await pendingFinancialOperationService.markCommitted(pendingOp.operationId, lookup);
+                await pendingFinancialOperationService.markCommitted(pendingOp.operationId, lookup, { reconciliationVerified: true });
                 setPendingOp(null);
                 toast.success(t('toast.inventory.transferCreated'));
                 loadRecent();
             } else if (lookup?.status === 'REJECTED') {
-                await pendingFinancialOperationService.markRejected(pendingOp.operationId, lookup.errorCode);
+                await pendingFinancialOperationService.markRejected(pendingOp.operationId, lookup.errorCode, { serverConfirmedRejection: true });
                 setPendingOp(null);
                 setError(t('errors.api.codes.operationUncertain', 'تم رفض التحويل السابق على الخادم، يمكنك البدء بعملية جديدة.'));
             } else {
@@ -161,6 +164,7 @@ export const InventoryTransfersPage: React.FC = () => {
         submitLockRef.current = true;
         setIsSaving(true);
         let activeOpId = pendingOp?.operationId;
+        let transferLease: { ownerId: string; attemptId: string } | undefined;
         try {
             const baseUrl = resolveActiveApiBaseUrl();
             const identity = await requireVerifiedServerIdentity(baseUrl, { requireLiveIdentity: true });
@@ -181,7 +185,11 @@ export const InventoryTransfersPage: React.FC = () => {
             }
             setPendingOp(operation);
             const sendPayload = operation.status === 'UNCERTAIN' ? operation.payload : payload;
-            await pendingFinancialOperationService.markSubmitting(operation.operationId);
+            transferLease = { ownerId: getSubmissionRuntimeOwnerId(), attemptId: generateOperationUuid() };
+            const leasedOp = await pendingFinancialOperationService.markSubmitting(operation.operationId, transferLease);
+            if (!verifyOwnedActiveLease(leasedOp, transferLease.ownerId, transferLease.attemptId)) {
+                throw new Error('SUBMISSION_LEASE_MISMATCH');
+            }
 
             const res = await api('/inventory/transfers', {
                 method: 'POST',
@@ -195,7 +203,7 @@ export const InventoryTransfersPage: React.FC = () => {
                     clientOperationUuid: operation.operationId
                 })
             });
-            await pendingFinancialOperationService.markCommitted(operation.operationId, res);
+            await pendingFinancialOperationService.markCommitted(operation.operationId, res, transferLease);
             setPendingOp(null);
             toast.success(t('toast.inventory.transferCreated'));
             setQuantity('1');
@@ -205,7 +213,7 @@ export const InventoryTransfersPage: React.FC = () => {
             loadRecent();
         } catch (err: any) {
             if (activeOpId && isUncertainSubmissionError(err)) {
-                const updated = await pendingFinancialOperationService.markUncertain(activeOpId, err?.code || 'OPERATION_UNCERTAIN');
+                const updated = await pendingFinancialOperationService.markUncertain(activeOpId, err?.code || 'OPERATION_UNCERTAIN', undefined, transferLease);
                 if (updated) setPendingOp(updated);
                 const message = t('errors.api.codes.operationUncertain', 'لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.');
                 setError(message);
@@ -213,10 +221,10 @@ export const InventoryTransfersPage: React.FC = () => {
             } else {
                 const code = err?.code;
                 if (activeOpId && isDefinitePreCommitRejection(err)) {
-                    await pendingFinancialOperationService.markRejected(activeOpId, code);
+                    await pendingFinancialOperationService.markRejected(activeOpId, code, { serverConfirmedRejection: true, ...transferLease });
                     setPendingOp(null);
                 } else if (activeOpId && (code === 'DATABASE_EPOCH_MISMATCH' || code === 'DATABASE_EPOCH_UNVERIFIED')) {
-                    const updated = await pendingFinancialOperationService.markNeedsAttention(activeOpId, code);
+                    const updated = await pendingFinancialOperationService.markNeedsAttention(activeOpId, code, transferLease);
                     if (updated) setPendingOp(updated);
                 }
                 const message = err?.message || t('errors.inventory.transferCreateFailed');

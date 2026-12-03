@@ -301,8 +301,11 @@ export const outboxStore = {
             const store = tx.objectStore(STORE_NAME);
             const getReq = store.get(id);
             getReq.onsuccess = () => {
-                const entry = getReq.result;
+                const entry = getReq.result as OutboxEntry | undefined;
                 if (entry) {
+                    if (entry.status === 'synced' && updates.status && updates.status !== 'synced') {
+                        return;
+                    }
                     Object.assign(entry, updates);
                     store.put(entry);
                 }
@@ -380,32 +383,84 @@ export const outboxStore = {
         const now = new Date().toISOString();
         return new Promise((resolve, reject) => {
             const tx = db.transaction(stores, 'readwrite');
-            tx.objectStore(STORE_NAME).put(entry);
-            if (stores.includes(PENDING_OPS_STORE_NAME)) {
-                const ops = tx.objectStore(PENDING_OPS_STORE_NAME);
-                const getOpReq = ops.get(entry.clientOrderUuid);
-                getOpReq.onsuccess = () => {
-                    const op = getOpReq.result as Record<string, any> | undefined;
-                    if (
-                        op
-                        && op.status !== 'COMMITTED'
-                        && op.status !== 'REJECTED'
-                        && op.status !== 'NEEDS_ATTENTION'
-                    ) {
-                        ops.put({
-                            ...op,
-                            status: 'UNCERTAIN',
-                            hasUncertainAttempt: true,
-                            errorCode,
-                            requiresApproval: requiresApproval !== undefined ? requiresApproval : op.requiresApproval,
-                            submissionOwnerId: undefined,
-                            submissionLeaseUntil: undefined,
-                            submissionAttemptId: undefined,
-                            updatedAt: now
+            const outbox = tx.objectStore(STORE_NAME);
+            const ops = stores.includes(PENDING_OPS_STORE_NAME)
+                ? tx.objectStore(PENDING_OPS_STORE_NAME)
+                : null;
+
+            let existingEntry: OutboxEntry | undefined;
+            let existingOp: Record<string, any> | undefined;
+            let pendingReads = ops ? 2 : 1;
+
+            const tryApply = () => {
+                pendingReads -= 1;
+                if (pendingReads > 0) return;
+
+                if (existingEntry?.status === 'synced' || existingOp?.status === 'COMMITTED') {
+                    // Never allow a committed or synced entry to revert to pending/uncertain.
+                    if (existingEntry && existingEntry.status !== 'synced') {
+                        outbox.put({
+                            ...existingEntry,
+                            status: 'synced',
+                            syncedAt: existingEntry.syncedAt || now,
+                            serverResult: existingEntry.serverResult || existingOp?.result,
+                            error: undefined,
+                            errorCode: undefined
                         });
                     }
+                    return;
+                }
+
+                if (existingOp?.status === 'REJECTED') {
+                    outbox.put({
+                        ...(existingEntry || entry),
+                        status: 'needs-attention',
+                        errorCode: existingOp.errorCode || 'REJECTED'
+                    });
+                    return;
+                }
+
+                if (existingOp?.status === 'NEEDS_ATTENTION') {
+                    outbox.put({
+                        ...(existingEntry || entry),
+                        status: 'needs-attention',
+                        errorCode: existingOp.errorCode || entry.errorCode || 'OPERATION_UNCERTAIN'
+                    });
+                    return;
+                }
+
+                outbox.put(entry);
+                if (ops && existingOp) {
+                    ops.put({
+                        ...existingOp,
+                        status: 'UNCERTAIN',
+                        hasUncertainAttempt: true,
+                        errorCode,
+                        requiresApproval: requiresApproval !== undefined ? requiresApproval : existingOp.requiresApproval,
+                        submissionOwnerId: undefined,
+                        submissionLeaseUntil: undefined,
+                        submissionAttemptId: undefined,
+                        updatedAt: now
+                    });
+                }
+            };
+
+            const getEntryReq = outbox.get(entry.id);
+            getEntryReq.onsuccess = () => {
+                existingEntry = getEntryReq.result as OutboxEntry | undefined;
+                tryApply();
+            };
+            getEntryReq.onerror = () => reject(getEntryReq.error || new Error('IndexedDB save read failed'));
+
+            if (ops) {
+                const getOpReq = ops.get(entry.clientOrderUuid);
+                getOpReq.onsuccess = () => {
+                    existingOp = getOpReq.result as Record<string, any> | undefined;
+                    tryApply();
                 };
+                getOpReq.onerror = () => reject(getOpReq.error || new Error('IndexedDB op read failed'));
             }
+
             tx.oncomplete = () => resolve();
             tx.onerror = () => reject(tx.error || new Error('IndexedDB save failed'));
             tx.onabort = () => reject(tx.error || new Error('IndexedDB save aborted'));
@@ -423,29 +478,58 @@ export const outboxStore = {
         const now = new Date().toISOString();
         return new Promise((resolve, reject) => {
             const tx = db.transaction(stores, 'readwrite');
-            tx.objectStore(STORE_NAME).put({
-                ...entry,
-                status: 'needs-attention',
-                errorCode
-            });
-            if (stores.includes(PENDING_OPS_STORE_NAME)) {
-                const ops = tx.objectStore(PENDING_OPS_STORE_NAME);
+            const outbox = tx.objectStore(STORE_NAME);
+            const ops = stores.includes(PENDING_OPS_STORE_NAME)
+                ? tx.objectStore(PENDING_OPS_STORE_NAME)
+                : null;
+
+            let existingEntry: OutboxEntry | undefined;
+            let existingOp: Record<string, any> | undefined;
+            let pendingReads = ops ? 2 : 1;
+
+            const tryApply = () => {
+                pendingReads -= 1;
+                if (pendingReads > 0) return;
+
+                if (existingEntry?.status === 'synced' || existingOp?.status === 'COMMITTED') {
+                    return;
+                }
+
+                outbox.put({
+                    ...entry,
+                    status: 'needs-attention',
+                    errorCode
+                });
+
+                if (ops && existingOp && existingOp.status !== 'COMMITTED' && existingOp.status !== 'REJECTED') {
+                    ops.put({
+                        ...existingOp,
+                        status: 'NEEDS_ATTENTION',
+                        errorCode,
+                        submissionOwnerId: undefined,
+                        submissionLeaseUntil: undefined,
+                        submissionAttemptId: undefined,
+                        updatedAt: now
+                    });
+                }
+            };
+
+            const getEntryReq = outbox.get(entry.id);
+            getEntryReq.onsuccess = () => {
+                existingEntry = getEntryReq.result as OutboxEntry | undefined;
+                tryApply();
+            };
+            getEntryReq.onerror = () => reject(getEntryReq.error || new Error('IndexedDB attention read failed'));
+
+            if (ops) {
                 const getOpReq = ops.get(entry.clientOrderUuid);
                 getOpReq.onsuccess = () => {
-                    const op = getOpReq.result as Record<string, any> | undefined;
-                    if (op && op.status !== 'COMMITTED' && op.status !== 'REJECTED') {
-                        ops.put({
-                            ...op,
-                            status: 'NEEDS_ATTENTION',
-                            errorCode,
-                            submissionOwnerId: undefined,
-                            submissionLeaseUntil: undefined,
-                            submissionAttemptId: undefined,
-                            updatedAt: now
-                        });
-                    }
+                    existingOp = getOpReq.result as Record<string, any> | undefined;
+                    tryApply();
                 };
+                getOpReq.onerror = () => reject(getOpReq.error || new Error('IndexedDB op read failed'));
             }
+
             tx.oncomplete = () => resolve();
             tx.onerror = () => reject(tx.error || new Error('IndexedDB save failed'));
             tx.onabort = () => reject(tx.error || new Error('IndexedDB save aborted'));
