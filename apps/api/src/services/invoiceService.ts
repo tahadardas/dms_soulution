@@ -140,6 +140,37 @@ export class InvoiceService {
         };
     }
 
+    private paymentIntent(data: {
+        account_id: number;
+        amount: number;
+        date: string;
+        payment_method: string;
+        reference_number?: string;
+        notes?: string;
+    }) {
+        return {
+            accountId: Number(data.account_id),
+            amount: Number(data.amount),
+            date: String(data.date),
+            paymentMethod: String(data.payment_method),
+            referenceNumber: data.reference_number || null,
+            notes: data.notes || null
+        };
+    }
+
+    private executeInvoiceOperation<T extends object>(
+        operationType: string,
+        invoice: { branch_id: number } | null,
+        userId: number | undefined,
+        clientOperationUuid: string | undefined,
+        intent: unknown,
+        run: () => { resourceId: string; response: T }
+    ) {
+        if (!invoice) throw new Error('Invoice not found');
+        const opScope = { operationType, userId: Number(userId || 0), branchId: Number(invoice.branch_id) };
+        return this.operationIdempotency.executeOnce(opScope, clientOperationUuid, intent, operationType, run);
+    }
+
     private requirePositiveAmount(value: number, fieldName: string): number {
         if (!Number.isFinite(value) || value <= 0) {
             throw new Error(`${fieldName} must be greater than zero`);
@@ -538,6 +569,25 @@ export class InvoiceService {
         supplier_id: number;
         branch_id: number;
         account_id: number; // Source (Cash/Bank)
+        amount: number;
+        date: string;
+        payment_method: string;
+        reference_number?: string;
+        notes?: string;
+        clientOperationUuid?: string;
+    }, userId?: number) {
+        const opScope = { operationType: 'SUPPLIER_PAYMENT', userId: Number(userId || 0), branchId: Number(data.branch_id) };
+        const intent = { supplierId: Number(data.supplier_id), ...this.paymentIntent(data) };
+        return this.operationIdempotency.executeOnce(opScope, data.clientOperationUuid, intent, 'SUPPLIER_PAYMENT', () => {
+            const response = this.createSupplierPayment(data, userId);
+            return { resourceId: response.payment_id, response };
+        });
+    }
+
+    private createSupplierPayment(data: {
+        supplier_id: number;
+        branch_id: number;
+        account_id: number;
         amount: number;
         date: string;
         payment_method: string;
@@ -1638,6 +1688,22 @@ export class InvoiceService {
         payment_method: string;
         reference_number?: string;
         notes?: string;
+        clientOperationUuid?: string;
+    }, userId?: number) {
+        const intent = { invoiceId: id, ...this.paymentIntent(data) };
+        return this.executeInvoiceOperation('SALES_INVOICE_PAYMENT', this.getSalesInvoice(id), userId, data.clientOperationUuid, intent, () => {
+            const response = this.createSalesInvoicePayment(id, data, userId);
+            return { resourceId: response.receipt_id, response };
+        });
+    }
+
+    private createSalesInvoicePayment(id: string, data: {
+        account_id: number;
+        amount: number;
+        date: string;
+        payment_method: string;
+        reference_number?: string;
+        notes?: string;
     }, userId?: number) {
         return this.db.transaction(() => {
             const invoice = this.getSalesInvoice(id);
@@ -1682,7 +1748,15 @@ export class InvoiceService {
         })();
     }
 
-    reversePostedPurchaseInvoice(id: string, userId?: number, reversalReason = 'Purchase invoice reversal') {
+    reversePostedPurchaseInvoice(id: string, userId?: number, reversalReason = 'Purchase invoice reversal', clientOperationUuid?: string) {
+        const intent = { invoiceId: id, reason: reversalReason };
+        return this.executeInvoiceOperation('PURCHASE_INVOICE_RETURN', this.getPurchaseInvoice(id), userId, clientOperationUuid, intent, () => ({
+            resourceId: id,
+            response: this.applyPurchaseInvoiceReversal(id, userId, reversalReason)
+        }));
+    }
+
+    private applyPurchaseInvoiceReversal(id: string, userId: number | undefined, reversalReason: string) {
         return this.db.transaction(() => {
             const invoice = this.getPurchaseInvoice(id);
             if (!invoice) throw new Error('Invoice not found');
@@ -1750,7 +1824,15 @@ export class InvoiceService {
         })();
     }
 
-    reversePostedSalesInvoice(id: string, userId?: number, reversalReason = 'Sales invoice reversal') {
+    reversePostedSalesInvoice(id: string, userId?: number, reversalReason = 'Sales invoice reversal', clientOperationUuid?: string) {
+        const intent = { invoiceId: id, reason: reversalReason };
+        return this.executeInvoiceOperation('SALES_INVOICE_RETURN', this.getSalesInvoice(id), userId, clientOperationUuid, intent, () => ({
+            resourceId: id,
+            response: this.applySalesInvoiceReversal(id, userId, reversalReason)
+        }));
+    }
+
+    private applySalesInvoiceReversal(id: string, userId: number | undefined, reversalReason: string) {
         return this.db.transaction(() => {
             const invoice = this.getSalesInvoice(id);
             if (!invoice) throw new Error('Invoice not found');

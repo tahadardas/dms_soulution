@@ -43,7 +43,13 @@ const OPERATION_ALLOWLIST: Record<FinancialOperationType, readonly string[]> = {
     SALES_INVOICE_CREATE: ['customer_id', 'branch_id', 'date', 'notes', 'discount_amount', 'lines'],
     SALES_INVOICE_POST: ['invoiceId'],
     PURCHASE_INVOICE_CREATE: ['supplier_id', 'branch_id', 'invoice_number', 'date', 'notes', 'discount_amount', 'landed_cost_amount', 'lines'],
-    PURCHASE_INVOICE_POST: ['invoiceId']
+    PURCHASE_INVOICE_POST: ['invoiceId'],
+    SALES_INVOICE_PAYMENT: ['invoiceId', 'account_id', 'amount', 'date', 'payment_method', 'reference_number', 'notes'],
+    SALES_INVOICE_RETURN: ['invoiceId', 'reason'],
+    PURCHASE_INVOICE_RETURN: ['invoiceId', 'reason'],
+    SUPPLIER_PAYMENT: ['supplier_id', 'branch_id', 'account_id', 'amount', 'date', 'payment_method', 'reference_number', 'notes'],
+    JOURNAL_POST: ['entryId'],
+    INVENTORY_SETTLE: ['product_id', 'branch_id', 'actualQuantity', 'reason']
 };
 
 export function sanitizeFinancialOperationPayload(

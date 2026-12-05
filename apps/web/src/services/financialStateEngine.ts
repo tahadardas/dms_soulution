@@ -17,7 +17,13 @@ export type FinancialOperationType =
     | 'SALES_INVOICE_CREATE'
     | 'SALES_INVOICE_POST'
     | 'PURCHASE_INVOICE_CREATE'
-    | 'PURCHASE_INVOICE_POST';
+    | 'PURCHASE_INVOICE_POST'
+    | 'SALES_INVOICE_PAYMENT'
+    | 'SALES_INVOICE_RETURN'
+    | 'PURCHASE_INVOICE_RETURN'
+    | 'SUPPLIER_PAYMENT'
+    | 'JOURNAL_POST'
+    | 'INVENTORY_SETTLE';
 
 export type FinancialOperationStatus =
     | 'DRAFT'

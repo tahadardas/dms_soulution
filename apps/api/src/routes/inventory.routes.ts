@@ -840,7 +840,8 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
                 actualQuantity,
                 reason: String(body.reason),
                 date: toOptionalString(body.date),
-                createdBy: user?.userId ?? null
+                createdBy: user?.userId ?? null,
+                clientOperationUuid: toOptionalString(body.clientOperationUuid)
             });
         } catch (error: unknown) {
             return sendScopedError(reply, error);

@@ -1751,6 +1751,31 @@ export class InventoryService {
         reason: string;
         date?: string;
         createdBy?: number | null;
+        clientOperationUuid?: string;
+    }) {
+        // The request states an absolute count, so replaying it later would erase newer movements.
+        const branchId = this.resolveBranchId(input.branchId);
+        const opScope = { operationType: 'INVENTORY_SETTLE', userId: Number(input.createdBy || 0), branchId };
+        const intent = {
+            branchId,
+            productId: Number(input.productId),
+            actualQuantity: Number(input.actualQuantity),
+            reason: String(input.reason || '').trim(),
+            date: input.date ?? null
+        };
+        return this.operationIdempotency.executeOnce(opScope, input.clientOperationUuid, intent, 'INVENTORY_SETTLE', () => {
+            const response = this.applySettlement(input);
+            return { resourceId: response.movementId ?? `SETTLE-NOOP-${input.clientOperationUuid}`, response };
+        });
+    }
+
+    private applySettlement(input: {
+        productId: number;
+        branchId?: string | number | null;
+        actualQuantity: number;
+        reason: string;
+        date?: string;
+        createdBy?: number | null;
     }) {
         return this.runAtomic(() => {
             const branchId = this.resolveBranchId(input.branchId);

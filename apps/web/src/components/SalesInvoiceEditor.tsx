@@ -9,6 +9,7 @@ import {
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../hooks/useApi';
+import { useFinancialSubmission } from '../hooks/useFinancialSubmission';
 import { useCurrencyFormatter } from '../hooks/useCurrencyFormatter';
 import { toLocalDateInputValue } from '../utils/format';
 import { Branch } from '../types/inventory';
@@ -111,6 +112,7 @@ export const SalesInvoiceEditor: React.FC = () => {
     const navigate = useNavigate();
     const { t } = useTranslation();
     const toast = useToast();
+    const submitFinancial = useFinancialSubmission();
     const { formatCurrency } = useCurrencyFormatter();
 
     const [form, setForm, formRef] = useSnapshotState<SalesInvoiceFormState>(emptyForm);
@@ -658,18 +660,22 @@ export const SalesInvoiceEditor: React.FC = () => {
         }
         setSavingAction('payment');
         try {
-            await api(`/sales-invoices/${invoice.id}/payments`, {
-                method: 'POST',
-                body: JSON.stringify({
+            const outcome = await submitFinancial({
+                operationType: 'SALES_INVOICE_PAYMENT',
+                resourceId: String(invoice.id),
+                branchId: invoice.branch_id,
+                payload: {
+                    invoiceId: String(invoice.id),
                     amount: payment.amount,
                     date: payment.date,
                     account_id: payment.account_id ? Number(payment.account_id) : undefined,
                     payment_method: payment.payment_method,
                     reference_number: payment.reference_number || undefined,
                     notes: payment.notes || undefined
-                })
+                }
             });
-            toast.success('تم تسجيل الدفعة النقدية بنجاح.');
+            if (outcome.status === 'PREVIOUS_CONFIRMED') toast.info(outcome.message);
+            else toast.success('تم تسجيل الدفعة النقدية بنجاح.');
             setPaymentOpen(false);
             load();
         } catch (err: any) {
@@ -687,18 +693,14 @@ export const SalesInvoiceEditor: React.FC = () => {
         }
         setSavingAction('return');
         try {
-            await api(`/sales-invoices/${invoice.id}/returns`, {
-                method: 'POST',
-                body: JSON.stringify({
-                    reason: returnReason,
-                    lines: (invoice.lines || []).map(line => ({
-                        product_id: line.product_id,
-                        quantity: line.quantity,
-                        unit_price: line.unit_price
-                    }))
-                })
+            const outcome = await submitFinancial({
+                operationType: 'SALES_INVOICE_RETURN',
+                resourceId: String(invoice.id),
+                branchId: invoice.branch_id,
+                payload: { invoiceId: String(invoice.id), reason: returnReason.trim() }
             });
-            toast.success('تم إنشاء مرتجع المبيعات بنجاح.');
+            if (outcome.status === 'PREVIOUS_CONFIRMED') toast.info(outcome.message);
+            else toast.success('تم إنشاء مرتجع المبيعات بنجاح.');
             setReturnOpen(false);
             load();
         } catch (err: any) {

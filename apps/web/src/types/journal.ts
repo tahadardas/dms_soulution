@@ -59,6 +59,7 @@ export interface JournalEntry {
     posted_at?: string | null;
     source_type?: string | null;
     source_id?: string | null;
+    branch_id?: number | null;
     reversed_of?: string | null;
     total_debit?: number;
     total_credit?: number;

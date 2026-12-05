@@ -38,7 +38,17 @@ const OPERATION_TYPE_LABELS: Record<string, string> = {
     POS_DELIVERY_COLLECTION: 'تحصيل طلب توصيل',
     POS_VOID: 'إلغاء طلب',
     INVENTORY_ADJUST: 'تسوية مخزون',
-    INVENTORY_TRANSFER: 'تحويل مخزون'
+    INVENTORY_TRANSFER: 'تحويل مخزون',
+    INVENTORY_SETTLE: 'جرد وتسوية مخزون',
+    SALES_INVOICE_CREATE: 'إنشاء فاتورة مبيعات',
+    SALES_INVOICE_POST: 'ترحيل فاتورة مبيعات',
+    SALES_INVOICE_PAYMENT: 'دفعة فاتورة مبيعات',
+    SALES_INVOICE_RETURN: 'مرتجع فاتورة مبيعات',
+    PURCHASE_INVOICE_CREATE: 'إنشاء فاتورة شراء',
+    PURCHASE_INVOICE_POST: 'ترحيل فاتورة شراء',
+    PURCHASE_INVOICE_RETURN: 'مرتجع فاتورة شراء',
+    SUPPLIER_PAYMENT: 'دفعة لمورد',
+    JOURNAL_POST: 'ترحيل قيد محاسبي'
 };
 
 export const POSTopBar: React.FC<POSTopBarProps> = ({

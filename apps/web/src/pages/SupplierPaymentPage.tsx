@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Button, Card, CardContent, CardHeader, CardTitle, PageHeader, Input, Select, useToast } from '@dms/ui';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useApi } from '../hooks/useApi';
+import { useFinancialSubmission } from '../hooks/useFinancialSubmission';
 import { useTranslation } from 'react-i18next';
 import { toLocalDateInputValue } from '../utils/format';
 import { BackButton } from '../components/BackButton';
@@ -18,7 +19,8 @@ export const SupplierPaymentPage: React.FC = () => {
     const api = useApi();
     const navigate = useNavigate();
     const { t } = useTranslation();
-    const { success, error: showError } = useToast();
+    const { success, info, error: showError } = useToast();
+    const submitFinancial = useFinancialSubmission();
     const [isSaving, setIsSaving] = useState(false);
     
     const [suppliers, setSuppliers] = useState<Supplier[]>([]);
@@ -77,17 +79,20 @@ export const SupplierPaymentPage: React.FC = () => {
 
         setIsSaving(true);
         try {
-            await api(`/suppliers/${formData.supplier_id}/payments`, {
-                method: 'POST',
-                body: JSON.stringify({
+            const outcome = await submitFinancial({
+                operationType: 'SUPPLIER_PAYMENT',
+                resourceId: formData.supplier_id,
+                branchId: Number(formData.branch_id),
+                payload: {
                     ...formData,
                     supplier_id: Number(formData.supplier_id),
                     branch_id: Number(formData.branch_id),
                     account_id: Number(formData.account_id),
                     amount: Number(formData.amount)
-                })
+                }
             });
-            success(t('suppliers.payment.messages.recorded'));
+            if (outcome.status === 'PREVIOUS_CONFIRMED') info(outcome.message);
+            else success(t('suppliers.payment.messages.recorded'));
             navigate(returnTo || `/suppliers/${formData.supplier_id}/statement`);
         } catch (err: any) {
             showError(err?.message || t('suppliers.payment.errors.save'));

@@ -97,6 +97,10 @@ const JournalEntryUpdateBodySchema = z.object({
     lines: z.array(JournalLineBodySchema).min(2)
 }).strict();
 
+const JournalPostSchema = z.object({
+    clientOperationUuid: z.string().uuid().optional()
+}).passthrough();
+
 export async function accountingRoutes(fastify: FastifyInstance) {
     const db = getDB();
     const accountingService = new AccountingService(db);
@@ -280,8 +284,9 @@ export async function accountingRoutes(fastify: FastifyInstance) {
             const existing = db.prepare('SELECT id, branch_id FROM journal_entries WHERE id = ?').get(id) as { id: string; branch_id: number | null } | undefined;
             if (!existing) return reply.status(404).send({ error: 'Entry not found' });
             accessScope.assertBranchAccess(user.userId, existing.branch_id);
-            accountingService.postEntry(id, user.userId);
-            return { success: true };
+            const body = parseBody(JournalPostSchema, request.body ?? {}, reply);
+            if (!body) return;
+            return accountingService.postEntryAsOperation(id, user.userId, body.clientOperationUuid);
         } catch (error: any) {
             return handleRouteError(reply, error);
         }

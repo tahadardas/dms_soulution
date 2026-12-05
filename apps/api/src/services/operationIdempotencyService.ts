@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'crypto';
 import type { Database } from 'better-sqlite3';
 import { AppError } from '../errors/errorContract';
+import { getOrCreateDatabaseEpoch } from '../db/databaseEpoch';
 
 export type OperationLookupStatus = 'COMMITTED' | 'PENDING' | 'REJECTED' | 'NOT_FOUND';
 
@@ -44,6 +45,22 @@ export function canonicalizePayload(value: unknown): string {
 
 export function hashOperationPayload(payload: unknown): string {
     return createHash('sha256').update(canonicalizePayload(payload)).digest('hex');
+}
+
+/**
+ * Binds an operation to its installation and database epoch, so a restored or foreign database can
+ * never replay a stored result.
+ */
+export function hashBoundOperationPayload(db: Database, operationType: string, intent: unknown): string {
+    const identity = db.prepare(
+        'SELECT installation_id FROM server_identity WHERE singleton_id = 1'
+    ).get() as { installation_id?: string } | undefined;
+    return hashOperationPayload({
+        installationId: identity?.installation_id ?? null,
+        databaseEpoch: getOrCreateDatabaseEpoch(),
+        operationType,
+        intent
+    });
 }
 
 export class OperationIdempotencyService {
@@ -121,6 +138,28 @@ export class OperationIdempotencyService {
             if (mv) return { userId: mv.user_id ?? null, branchId: mv.branch_id ?? null, sessionId: null };
         }
         return { userId: null, branchId: null, sessionId: null };
+    }
+
+    /**
+     * Runs a mutation at most once per operation id. The result is stored in the same transaction
+     * as its effects, so a request whose answer was lost replays that result instead of acting again.
+     */
+    executeOnce<T extends object>(
+        scope: OperationScope,
+        key: string | undefined,
+        intent: unknown,
+        resourceType: string,
+        run: () => { resourceId: string; response: T }
+    ): T & { replayed?: boolean } {
+        return this.db.transaction((): T & { replayed?: boolean } => {
+            if (!key) return run().response;
+            const payloadHash = hashBoundOperationPayload(this.db, scope.operationType, intent);
+            const replay = this.lookup<T>(scope, key, payloadHash);
+            if (replay.hit) return { ...replay.response, replayed: true };
+            const { resourceId, response } = run();
+            this.save(scope, key, payloadHash, resourceType, resourceId, response);
+            return response;
+        })();
     }
 
     lookup<T>(

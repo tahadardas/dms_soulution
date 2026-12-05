@@ -13,6 +13,7 @@ import { InsightService } from './insightService';
 import { CurrencyService } from './currencyService';
 import { normalizePagination, paginationMeta } from '../utils/pagination';
 import { AppError } from '../errors/errorContract';
+import { OperationIdempotencyService } from './operationIdempotencyService';
 
 const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -719,6 +720,17 @@ export class AccountingService {
         if (info.changes !== 1) {
             throw new Error('Unable to cancel unposted journal entry');
         }
+    }
+
+    /** Posts on behalf of a tracked client operation; a replay of that operation reports success again. */
+    postEntryAsOperation(id: string, userId: number, clientOperationUuid?: string) {
+        const entry = this.db.prepare('SELECT branch_id FROM journal_entries WHERE id = ?').get(id) as { branch_id: number | null } | undefined;
+        if (!entry) throw new Error('Entry not found');
+        const opScope = { operationType: 'JOURNAL_POST', userId, branchId: Number(entry.branch_id ?? 0) };
+        return new OperationIdempotencyService(this.db).executeOnce(opScope, clientOperationUuid, { entryId: id }, 'JOURNAL_ENTRY', () => {
+            this.postEntry(id, userId);
+            return { resourceId: id, response: { success: true } };
+        });
     }
 
     postEntry(id: string, userId?: number): void {

@@ -9,6 +9,7 @@ import {
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../hooks/useApi';
+import { useFinancialSubmission } from '../hooks/useFinancialSubmission';
 import { useCurrencyFormatter } from '../hooks/useCurrencyFormatter';
 import { toLocalDateInputValue } from '../utils/format';
 import { Branch } from '../types/inventory';
@@ -107,6 +108,7 @@ export const PurchaseInvoiceEditor: React.FC = () => {
     const navigate = useNavigate();
     const { t } = useTranslation();
     const toast = useToast();
+    const submitFinancial = useFinancialSubmission();
     const { formatCurrency } = useCurrencyFormatter();
 
     const [form, setForm, formRef] = useSnapshotState<PurchaseInvoiceFormState>(emptyForm);
@@ -703,13 +705,16 @@ export const PurchaseInvoiceEditor: React.FC = () => {
         }
         setSavingAction('return');
         try {
-            await api(`/purchase-invoices/${invoice.id}/return`, {
-                method: 'POST',
-                body: JSON.stringify({ reason })
+            const outcome = await submitFinancial({
+                operationType: 'PURCHASE_INVOICE_RETURN',
+                resourceId: String(invoice.id),
+                branchId: invoice.branch_id,
+                payload: { invoiceId: String(invoice.id), reason }
             });
             setReturnOpen(false);
             setReturnReason('');
-            toast.success(t('invoices.purchase.messages.returned', 'تم إنشاء سند مرتجع الشراء بنجاح.'));
+            if (outcome.status === 'PREVIOUS_CONFIRMED') toast.info(outcome.message);
+            else toast.success(t('invoices.purchase.messages.returned', 'تم إنشاء سند مرتجع الشراء بنجاح.'));
             await load();
         } catch (error: any) {
             toast.error(error?.message || t('invoices.purchase.errors.return', 'تعذر إتمام الإرجاع.'));

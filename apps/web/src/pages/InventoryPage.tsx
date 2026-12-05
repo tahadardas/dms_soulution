@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { BackButton } from '../components/BackButton';
 import PermissionGate from '../components/PermissionGate';
 import { useApi } from '../hooks/useApi';
+import { useFinancialSubmission } from '../hooks/useFinancialSubmission';
 import { useCan } from '../hooks/useCan';
 import { PERMISSIONS } from '../lib/permissions';
 import { Category } from '../types/products';
@@ -18,6 +19,7 @@ export const InventoryPage: React.FC = () => {
     const api = useApi();
     const navigate = useNavigate();
     const toast = useToast();
+    const submitFinancial = useFinancialSubmission();
     const { confirm, confirmationDialog } = useConfirmDialog();
     const canViewCategories = useCan(PERMISSIONS.PRD_VIEW);
     const canAdjust = useCan(PERMISSIONS.INV_ADJUST);
@@ -214,19 +216,21 @@ export const InventoryPage: React.FC = () => {
 
         setSettleSaving(true);
         try {
-            await api('/inventory/settle', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
+            const outcome = await submitFinancial({
+                operationType: 'INVENTORY_SETTLE',
+                resourceId: `${settleProduct.id}:${settleProduct.branch_id ?? ''}`,
+                branchId: settleProduct.branch_id ?? undefined,
+                payload: {
                     product_id: settleProduct.id,
-                    branch_id: settleProduct.branch_id,
+                    branch_id: settleProduct.branch_id ?? undefined,
                     actualQuantity: settlement.actualQuantity,
-                    reason: settleReason.trim(),
-                }),
+                    reason: settleReason.trim()
+                }
             });
             setSettleOpen(false);
             setSettleProduct(null);
-            toast.success(t('inventory.settle.success'));
+            if (outcome.status === 'PREVIOUS_CONFIRMED') toast.info(outcome.message);
+            else toast.success(t('inventory.settle.success'));
             loadItems();
             loadAlerts();
         } catch (err: any) {

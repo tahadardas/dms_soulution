@@ -6,6 +6,7 @@ import JournalLinesEditor from '../components/journals/JournalLinesEditor';
 import { NumericEditSessionContext, useNumericEditSession, useSnapshotState } from '../components/invoices/numericEditSession';
 import PermissionGate from '../components/PermissionGate';
 import { useApi } from '../hooks/useApi';
+import { useFinancialSubmission } from '../hooks/useFinancialSubmission';
 import { PERMISSIONS } from '../lib/permissions';
 import { Account } from '../types/accounting';
 import { JournalEntry, JournalLine } from '../types/journal';
@@ -32,6 +33,7 @@ export const JournalDetailPage: React.FC = () => {
     const { id } = useParams<{ id: string }>();
     const api = useApi();
     const toast = useToast();
+    const submitFinancial = useFinancialSubmission();
     const navigate = useNavigate();
     const [searchParams] = useSearchParams();
     const { t, i18n } = useTranslation();
@@ -199,8 +201,14 @@ export const JournalDetailPage: React.FC = () => {
         }
         setIsSaving(true);
         try {
-            await api(`/accounting/entries/${id}/post`, { method: 'POST' });
-            toast.success(t('toast.journals.posted'));
+            const outcome = await submitFinancial({
+                operationType: 'JOURNAL_POST',
+                resourceId: id,
+                branchId: entry?.branch_id ?? null,
+                payload: { entryId: id }
+            });
+            if (outcome.status === 'PREVIOUS_CONFIRMED') toast.info(outcome.message);
+            else toast.success(t('toast.journals.posted'));
             setShowPostConfirm(false);
             loadEntry();
         } catch (err: any) {

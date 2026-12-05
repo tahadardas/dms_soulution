@@ -48,7 +48,8 @@ const PartyPaymentSchema = z.object({
     date: z.string().min(1),
     payment_method: z.string().min(1),
     reference_number: optionalTextSchema,
-    notes: optionalTextSchema
+    notes: optionalTextSchema,
+    clientOperationUuid: z.string().uuid().optional()
 }).passthrough();
 
 const InvoicePaymentSchema = z.object({
@@ -57,7 +58,8 @@ const InvoicePaymentSchema = z.object({
     date: z.string().min(1),
     payment_method: z.string().min(1),
     reference_number: optionalTextSchema,
-    notes: optionalTextSchema
+    notes: optionalTextSchema,
+    clientOperationUuid: z.string().uuid().optional()
 }).passthrough();
 
 const InvoiceLineSchema = z.object({
@@ -99,7 +101,8 @@ const InvoicePostSchema = z.object({
 }).passthrough();
 
 const ReversalReasonSchema = z.object({
-    reason: z.string().trim().min(3)
+    reason: z.string().trim().min(3),
+    clientOperationUuid: z.string().uuid().optional()
 }).passthrough();
 
 export async function invoiceRoutes(fastify: FastifyInstance) {
@@ -406,7 +409,7 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
             const existing = service.getPurchaseInvoice(id) as any;
             if (!existing) return sendAppError(reply, new Error('Invoice not found'), 404);
             accessScope.assertBranchAccess(userId, existing.branch_id);
-            return service.reversePostedPurchaseInvoice(id, userId, body?.reason);
+            return service.reversePostedPurchaseInvoice(id, userId, body.reason, body.clientOperationUuid);
         } catch (err: any) {
             return sendAppError(reply, err, 400);
         }
@@ -523,7 +526,7 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
             const existing = service.getSalesInvoice(id) as any;
             if (!existing) return sendAppError(reply, new Error('Invoice not found'), 404);
             accessScope.assertBranchAccess(userId, existing.branch_id);
-            return service.reversePostedSalesInvoice(id, userId, body?.reason);
+            return service.reversePostedSalesInvoice(id, userId, body.reason, body.clientOperationUuid);
         } catch (err: unknown) {
             return sendAppError(reply, err, 400);
         }
