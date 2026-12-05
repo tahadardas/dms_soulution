@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { usePOS, CartItem, getCartItemUnitPrice } from '../../context/POSContext';
 import { useCurrencyFormatter } from '../../hooks/useCurrencyFormatter';
 import PermissionGate from '../../components/PermissionGate';
@@ -8,6 +9,83 @@ import { OrderTypeSelector } from './OrderTypeSelector';
 import { DeliveryPanel } from './DeliveryPanel';
 import { CustomerSelector } from './CustomerSelector';
 import { useApi } from '../../hooks/useApi';
+
+interface CartLineActions {
+    updateQuantity: (lineKey: string, delta: number) => void;
+    removeFromCart: (lineKey: string) => void;
+    editNote: (item: CartItem) => void;
+}
+
+/** Memoised so editing the discount, notes or one line does not repaint every other line. */
+const CartLine = React.memo(({ item, actions, formatCurrency, t }: {
+    item: CartItem;
+    actions: CartLineActions;
+    formatCurrency: (value: number) => string;
+    t: TFunction;
+}) => (
+    <div className="pos-cart-item" role="listitem">
+        <div className="pos-cart-item__info">
+            <span className="pos-cart-item__name" dir="auto" title={item.name}>
+                {item.name}
+            </span>
+            {item.addons.length > 0 && (
+                <span className="pos-cart-item__addons">
+                    {item.addons.map(addon => (
+                        <small key={addon.id} dir="auto">+ {addon.quantity} × {addon.name} ({formatCurrency(addon.price)})</small>
+                    ))}
+                </span>
+            )}
+            {item.note && (
+                <span className="pos-cart-item__notes">
+                    <strong>{t('pos.lineNote')}:</strong>{' '}
+                    <span dir="auto">{item.note}</span>
+                </span>
+            )}
+            <span className="pos-cart-item__unit-price">{formatCurrency(getCartItemUnitPrice(item))}</span>
+        </div>
+        <div className="pos-cart-item__actions">
+            <button
+                type="button"
+                className="pos-cart-item__qty-btn pos-cart-item__qty-btn--danger"
+                aria-label={t('pos.decreaseItemQuantity', { name: item.name, defaultValue: `Decrease quantity for ${item.name}` })}
+                onClick={() => actions.updateQuantity(item.lineKey, -1)}
+            >
+                −
+            </button>
+            <span className="pos-cart-item__qty-value"><bdi>{item.quantity}</bdi></span>
+            <button
+                type="button"
+                className="pos-cart-item__qty-btn"
+                aria-label={t('pos.increaseItemQuantity', { name: item.name, defaultValue: `Increase quantity for ${item.name}` })}
+                onClick={() => actions.updateQuantity(item.lineKey, 1)}
+            >
+                +
+            </button>
+            <button
+                type="button"
+                className="pos-cart-item__note-btn"
+                onClick={() => actions.editNote(item)}
+                title={item.note ? t('pos.editItemNote', 'تعديل ملاحظة الصنف') : t('pos.addItemNote', 'إضافة ملاحظة للصنف')}
+                aria-label={t('pos.editItemNoteNamed', { name: item.name, defaultValue: `Edit note for ${item.name}` })}
+            >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="16" height="16" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                <span>{t('pos.noteShort', 'ملاحظة')}</span>
+            </button>
+            <div className="pos-cart-item__line-total" dir="ltr">
+                {formatCurrency(item.quantity * getCartItemUnitPrice(item))}
+            </div>
+            <button
+                type="button"
+                className="pos-cart-item__qty-btn pos-cart-item__qty-btn--danger pos-cart-item__remove-btn"
+                aria-label={t('pos.removeItemNamed', { name: item.name, defaultValue: `Remove ${item.name}` })}
+                onClick={() => actions.removeFromCart(item.lineKey)}
+            >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="16" height="16" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+            </button>
+        </div>
+    </div>
+));
+CartLine.displayName = 'CartLine';
 
 interface CartPanelProps {
     onEditItemNote: (item: CartItem) => void;
@@ -30,6 +108,13 @@ export const CartPanel: React.FC<CartPanelProps> = ({
         paymentMethod, setPaymentMethod, customerId, couponCode, setCouponCode,
         applicableDiscounts, bestDiscount, clearCustomerDiscount, selectCustomerDiscount
     } = usePOS();
+    const lineHandlersRef = React.useRef({ updateQuantity, removeFromCart, onEditItemNote });
+    lineHandlersRef.current = { updateQuantity, removeFromCart, onEditItemNote };
+    const lineActions = React.useMemo<CartLineActions>(() => ({
+        updateQuantity: (lineKey, delta) => lineHandlersRef.current.updateQuantity(lineKey, delta),
+        removeFromCart: (lineKey) => lineHandlersRef.current.removeFromCart(lineKey),
+        editNote: (item) => lineHandlersRef.current.onEditItemNote(item)
+    }), []);
     const { formatCurrency } = useCurrencyFormatter();
     const [noteInput, setNoteInput] = useState('');
     const [pricingExpanded, setPricingExpanded] = useState(false);
@@ -168,67 +253,7 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                     </div>
                 ) : (
                     cart.map((item: CartItem) => (
-                        <div key={item.lineKey} className="pos-cart-item" role="listitem">
-                            <div className="pos-cart-item__info">
-                                <span className="pos-cart-item__name" dir="auto" title={item.name}>
-                                    {item.name}
-                                </span>
-                                {item.addons.length > 0 && (
-                                    <span className="pos-cart-item__addons">
-                                        {item.addons.map(addon => (
-                                            <small key={addon.id} dir="auto">+ {addon.quantity} × {addon.name} ({formatCurrency(addon.price)})</small>
-                                        ))}
-                                    </span>
-                                )}
-                                {item.note && (
-                                    <span className="pos-cart-item__notes">
-                                        <strong>{t('pos.lineNote')}:</strong>{' '}
-                                        <span dir="auto">{item.note}</span>
-                                    </span>
-                                )}
-                                <span className="pos-cart-item__unit-price">{formatCurrency(getCartItemUnitPrice(item))}</span>
-                            </div>
-                            <div className="pos-cart-item__actions">
-                                <button
-                                    type="button"
-                                    className="pos-cart-item__qty-btn pos-cart-item__qty-btn--danger"
-                                    aria-label={t('pos.decreaseItemQuantity', { name: item.name, defaultValue: `Decrease quantity for ${item.name}` })}
-                                    onClick={() => updateQuantity(item.lineKey, -1)}
-                                >
-                                    −
-                                </button>
-                                <span className="pos-cart-item__qty-value"><bdi>{item.quantity}</bdi></span>
-                                <button
-                                    type="button"
-                                    className="pos-cart-item__qty-btn"
-                                    aria-label={t('pos.increaseItemQuantity', { name: item.name, defaultValue: `Increase quantity for ${item.name}` })}
-                                    onClick={() => updateQuantity(item.lineKey, 1)}
-                                >
-                                    +
-                                </button>
-                                <button
-                                    type="button"
-                                    className="pos-cart-item__note-btn"
-                                    onClick={() => onEditItemNote(item)}
-                                    title={item.note ? t('pos.editItemNote', 'تعديل ملاحظة الصنف') : t('pos.addItemNote', 'إضافة ملاحظة للصنف')}
-                                    aria-label={t('pos.editItemNoteNamed', { name: item.name, defaultValue: `Edit note for ${item.name}` })}
-                                >
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="16" height="16" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-                                    <span>{t('pos.noteShort', 'ملاحظة')}</span>
-                                </button>
-                                <div className="pos-cart-item__line-total" dir="ltr">
-                                    {formatCurrency(item.quantity * getCartItemUnitPrice(item))}
-                                </div>
-                                <button
-                                    type="button"
-                                    className="pos-cart-item__qty-btn pos-cart-item__qty-btn--danger pos-cart-item__remove-btn"
-                                    aria-label={t('pos.removeItemNamed', { name: item.name, defaultValue: `Remove ${item.name}` })}
-                                    onClick={() => removeFromCart(item.lineKey)}
-                                >
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" width="16" height="16" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                                </button>
-                            </div>
-                        </div>
+                        <CartLine key={item.lineKey} item={item} actions={lineActions} formatCurrency={formatCurrency} t={t} />
                     ))
                 )}
 

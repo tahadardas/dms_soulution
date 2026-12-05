@@ -44,6 +44,10 @@ export const JournalLinesEditor: React.FC<JournalLinesEditorProps> = ({
     const { t } = useTranslation();
     const invalidFieldsRef = useRef<Map<string, string>>(new Map());
 
+    // Several raw cells can be committed within one tick, before the parent re-renders.
+    const linesRef = useRef(lines);
+    linesRef.current = lines;
+
     const handleNumericValidityChange = useCallback((fieldKey: string, errorMessage: string | null) => {
         if (!fieldKey) return;
         if (errorMessage) invalidFieldsRef.current.set(fieldKey, errorMessage);
@@ -66,24 +70,25 @@ export const JournalLinesEditor: React.FC<JournalLinesEditorProps> = ({
     );
 
     const updateLine = (index: number, updates: Partial<JournalLine>) => {
-        const next = [...lines];
+        const next = [...linesRef.current];
         const updatedLine: JournalLine = { ...next[index], ...updates };
         if (!updatedLine.id) {
             const stableKey = getStableJournalLineKey(next[index]);
             lineKeyRegistry.set(updatedLine, stableKey);
         }
         next[index] = updatedLine;
+        linesRef.current = next;
         onChange(next);
     };
 
     const handleDebitCommit = (index: number, debit: number) => {
         const safeDebit = Math.max(0, debit);
-        updateLine(index, { debit: safeDebit, credit: safeDebit > 0 ? 0 : lines[index].credit });
+        updateLine(index, { debit: safeDebit, credit: safeDebit > 0 ? 0 : linesRef.current[index].credit });
     };
 
     const handleCreditCommit = (index: number, credit: number) => {
         const safeCredit = Math.max(0, credit);
-        updateLine(index, { credit: safeCredit, debit: safeCredit > 0 ? 0 : lines[index].debit });
+        updateLine(index, { credit: safeCredit, debit: safeCredit > 0 ? 0 : linesRef.current[index].debit });
     };
 
     return (
@@ -107,6 +112,7 @@ export const JournalLinesEditor: React.FC<JournalLinesEditorProps> = ({
                         <div className="dms-field">
                             <label className="dms-label">{t('journals.editor.debit')}</label>
                             <BufferedNumericInput
+                                kind="amount"
                                 className="dms-input"
                                 fieldKey={`${rowKey}-debit`}
                                 ariaLabel={t('journals.editor.debit')}
@@ -121,6 +127,7 @@ export const JournalLinesEditor: React.FC<JournalLinesEditorProps> = ({
                         <div className="dms-field">
                             <label className="dms-label">{t('journals.editor.credit')}</label>
                             <BufferedNumericInput
+                                kind="amount"
                                 className="dms-input"
                                 fieldKey={`${rowKey}-credit`}
                                 ariaLabel={t('journals.editor.credit')}

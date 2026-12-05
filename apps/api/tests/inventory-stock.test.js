@@ -570,3 +570,53 @@ test('1.4.25 FIN-09: rejects mixed-lineage double counting, cross-branch legacy 
 
     db.close();
 });
+
+test('1.4.26 FIX-08: exact product match counts the whole catalog and never picks among duplicates', () => {
+    const { db } = createDb();
+    const inventory = new InventoryService(db);
+    const unique = createProduct(db, 'Match Unique Sauce', 'MATCH-UNIQUE', 'FINISHED_GOOD', 1, 2);
+    createProduct(db, 'Match Twin Bread', 'MATCH-TWIN-A', 'FINISHED_GOOD', 1, 2);
+    for (let i = 0; i < 60; i += 1) createProduct(db, `Match Twin Bread ${i}`, `MATCH-FILL-${i}`, 'FINISHED_GOOD', 1, 2);
+    createProduct(db, 'Match Twin Bread', 'MATCH-TWIN-B', 'FINISHED_GOOD', 1, 2);
+    const inactive = createProduct(db, 'Match Retired', 'MATCH-RETIRED', 'FINISHED_GOOD', 1, 2);
+    db.prepare('UPDATE products SET is_active = 0 WHERE id = ?').run(inactive);
+
+    assert.deepEqual(
+        [inventory.matchProductExact('  match unique sauce ').status, inventory.matchProductExact('match-unique').matchType],
+        ['MATCHED', 'SKU']
+    );
+    assert.equal(inventory.matchProductExact('Match Unique Sauce').candidates[0].id, unique);
+    const twins = inventory.matchProductExact('Match Twin Bread');
+    assert.equal(twins.status, 'AMBIGUOUS');
+    assert.equal(twins.matchCount, 2);
+    assert.equal(inventory.matchProductExact('Match Retired').status, 'NOT_FOUND');
+    assert.equal(inventory.matchProductExact('MATCH-RETIRED').status, 'NOT_FOUND');
+    assert.equal(inventory.matchProductExact('Match Unique Sauce', { type: 'RAW_MATERIAL' }).status, 'NOT_FOUND');
+    db.close();
+});
+
+test('1.4.26 FIX-04: splitting a line with more returned than allocated is refused without changes', () => {
+    const { db, admin } = createDb();
+    const inventory = new InventoryService(db);
+    const posService = new POSService(db);
+    const productId = createProduct(db, 'Lineage Bottle', 'LINEAGE-1', 'FINISHED_GOOD', 0, 25);
+    inventory.stockIn({ branchId: 1, productId, quantity: 4, unitCost: 10, referenceId: 'PO-LINEAGE' });
+    const session = posService.openSession({ userId: admin.id, branchId: 1, openingCash: 0, stationId: 'LINEAGE-ST' });
+    const order = posService.createOrder({
+        sessionId: session.id, orderType: 'TAKEAWAY', paymentMode: 'PAY_NOW', paymentMethod: 'CASH',
+        items: [{ productId, quantity: 2 }]
+    }, admin.id);
+    const line = db.prepare('SELECT id FROM order_lines WHERE order_id = ?').get(order.orderId);
+    // The schema forbids this today; it stands in for rows written before the constraint existed
+    db.pragma('ignore_check_constraints = ON');
+    db.prepare('UPDATE order_line_inventory_allocations SET returned_quantity = allocated_quantity + 1 WHERE order_line_id = ?').run(line.id);
+    db.pragma('ignore_check_constraints = OFF');
+    const read = () => db.prepare('SELECT order_line_id, allocated_quantity, returned_quantity FROM order_line_inventory_allocations ORDER BY id').all();
+    const before = read();
+    assert.throws(
+        () => db.transaction(() => inventory.splitOrderLineAllocations(line.id, line.id + 1000, 1, 2))(),
+        (err) => err && err.code === 'INVENTORY_LINEAGE_REVIEW_REQUIRED'
+    );
+    assert.deepEqual(read(), before);
+    db.close();
+});

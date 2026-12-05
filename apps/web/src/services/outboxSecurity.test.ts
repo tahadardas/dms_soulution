@@ -416,11 +416,23 @@ describe('Offline outbox security & scope isolation', () => {
             pendingFinancialOperationService.markRejected(op1.operation.operationId, 'TIMEOUT')
         ).rejects.toThrow(/INVALID_OPERATION_TRANSITION/);
 
-        const confirmedReject = await pendingFinancialOperationService.markRejected(
-            op1.operation.operationId,
-            'VALIDATION_ERROR',
-            { serverConfirmedRejection: true }
-        );
+        // A caller-supplied flag is not evidence; only a server lookup with matching identity settles it
+        await expect(
+            pendingFinancialOperationService.markRejected(op1.operation.operationId, 'VALIDATION_ERROR', { serverConfirmedRejection: true })
+        ).rejects.toThrow(/REQUIRES_SERVER_CONFIRMATION/);
+        const rejectionLookup = {
+            status: 'REJECTED',
+            operationId: op1.operation.operationId,
+            operationType: 'POS_ORDER',
+            installationId: sharedScope.installationId,
+            databaseEpoch: sharedScope.databaseEpoch,
+            branchId: sharedScope.branchId,
+            errorCode: 'VALIDATION_ERROR'
+        };
+        await expect(
+            pendingFinancialOperationService.applyServerLookup(op1.operation.operationId, { ...rejectionLookup, databaseEpoch: 'epoch-other' })
+        ).rejects.toThrow(/RECONCILIATION_EVIDENCE_MISMATCH/);
+        const confirmedReject = await pendingFinancialOperationService.applyServerLookup(op1.operation.operationId, rejectionLookup);
         expect(confirmedReject?.status).toBe('REJECTED');
 
         // LOG-02: recoverPendingFinancialOperations handles orphaned SUBMITTING/UNCERTAIN ops cleanly in memory/IDB-less test env
@@ -492,11 +504,19 @@ describe('Offline outbox security & scope isolation', () => {
             payload: { sessionId: 'SESS-X', amount: 10, reason: 'No scope', method: 'CASH' }
         });
         await pendingFinancialOperationService.markSubmitting(missingScopeOp.operation.operationId, { leaseTtlMs: -1 });
-        await pendingFinancialOperationService.markCommitted(
-            opRes.operation.operationId,
-            { ok: true },
-            { ownerId: 'owner-1', attemptId: 'att-1' }
-        );
+        // The expired attempt can no longer declare success on its own; server evidence settles it
+        await expect(
+            pendingFinancialOperationService.markCommitted(opRes.operation.operationId, { ok: true }, { ownerId: 'owner-1', attemptId: 'att-1' })
+        ).rejects.toThrow(/COMMITTED_REQUIRES_SERVER_EVIDENCE/);
+        await pendingFinancialOperationService.applyServerLookup(opRes.operation.operationId, {
+            status: 'COMMITTED',
+            operationId: opRes.operation.operationId,
+            operationType: 'POS_CASH_IN',
+            installationId: 'inst-lease',
+            databaseEpoch: 'epoch-lease-1',
+            branchId: 1,
+            result: { ok: true }
+        });
         // Transition afterExpiry op out so only missingScopeOp or handle both cleanly
         const recScope = await recoverPendingFinancialOperations({
             installationId: 'inst-lease',
@@ -548,7 +568,7 @@ describe('Offline outbox security & scope isolation', () => {
             branchId: 1
         };
 
-        // FIN-06: Transition out of SUBMITTING without lease throws SUBMISSION_LEASE_MISMATCH; explicit reconciliationVerified recovers COMMITTED
+        // FIN-06: Transition out of SUBMITTING without lease throws SUBMISSION_LEASE_MISMATCH; matching server evidence recovers COMMITTED
         const prepared = await pendingFinancialOperationService.prepareOperation({
             operationType: 'POS_ORDER',
             ...scopeA,
@@ -568,11 +588,15 @@ describe('Offline outbox security & scope isolation', () => {
             pendingFinancialOperationService.markUncertain(prepared.operation.operationId, 'TIMEOUT')
         ).rejects.toThrow(/SUBMISSION_LEASE_MISMATCH/);
 
-        const reconciled = await pendingFinancialOperationService.markCommitted(
-            prepared.operation.operationId,
-            { orderId: 'ORD-X' },
-            { reconciliationVerified: true }
-        );
+        const reconciled = await pendingFinancialOperationService.applyServerLookup(prepared.operation.operationId, {
+            status: 'COMMITTED',
+            operationId: prepared.operation.operationId,
+            operationType: 'POS_ORDER',
+            installationId: scopeA.installationId,
+            databaseEpoch: scopeA.databaseEpoch,
+            branchId: scopeA.branchId,
+            result: { orderId: 'ORD-X' }
+        });
         expect(reconciled?.status).toBe('COMMITTED');
 
         // FIN-05: Terminal REJECTED stays terminal (never reopens via markUncertain / markNeedsAttention / markSubmitting)
@@ -623,7 +647,10 @@ describe('Offline outbox security & scope isolation', () => {
         expect(managerItems).toHaveLength(2);
 
         const wrongEpochItems = await getUnifiedPendingCenterItems({ ...scopeA, databaseEpoch: 'epoch-other' });
-        expect(wrongEpochItems).toHaveLength(0);
+        expect(wrongEpochItems).toHaveLength(1);
+        expect(wrongEpochItems[0]).toMatchObject({ bucket: 'restoreBlocked', retryAllowed: false, discardAllowed: false });
+        expect(wrongEpochItems[0].financialOp).toBeUndefined();
+        expect(wrongEpochItems[0].outboxEntry).toBeUndefined();
 
         // UX-06: Action gating blocks retries for missing op, epoch mismatch, scope mismatch, approval needed, and active lease
         const fakeEntry: OutboxEntry = {

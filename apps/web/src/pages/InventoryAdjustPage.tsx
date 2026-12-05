@@ -19,7 +19,8 @@ import { generateOperationUuid } from '../lib/operationUuid';
 import {
     ensureServerIdentityInfo,
     requireVerifiedServerIdentity,
-    resolveActiveApiBaseUrl
+    resolveActiveApiBaseUrl,
+    dispatchOwnedFinancialOperation
 } from '../services/outboxSyncService';
 import '../styles/InventoryAdjustPage.css';
 
@@ -130,12 +131,12 @@ export const InventoryAdjustPage: React.FC = () => {
                 `/operations/INVENTORY_ADJUST/${encodeURIComponent(pendingOp.operationId)}`
             );
             if (lookup?.status === 'COMMITTED') {
-                await pendingFinancialOperationService.markCommitted(pendingOp.operationId, lookup, { reconciliationVerified: true });
+                await pendingFinancialOperationService.applyServerLookup(pendingOp.operationId, lookup);
                 setPendingOp(null);
                 toast.success(t('toast.inventory.adjustSaved'));
                 loadRecent();
             } else if (lookup?.status === 'REJECTED') {
-                await pendingFinancialOperationService.markRejected(pendingOp.operationId, lookup.errorCode, { serverConfirmedRejection: true });
+                await pendingFinancialOperationService.applyServerLookup(pendingOp.operationId, lookup);
                 setPendingOp(null);
                 setError(t('errors.api.codes.operationUncertain', 'تم رفض العملية السابقة على الخادم، يمكنك البدء بعملية جديدة.'));
             } else {
@@ -205,19 +206,15 @@ export const InventoryAdjustPage: React.FC = () => {
                 throw new Error('SUBMISSION_LEASE_MISMATCH');
             }
 
-            const res = await api('/inventory/movements', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-DMS-Database-Epoch': operation.databaseEpoch,
-                    'X-DMS-Installation-Id': operation.installationId
-                },
-                body: JSON.stringify({
+            await dispatchOwnedFinancialOperation({
+                operationId: operation.operationId,
+                lease: adjustLease,
+                path: '/inventory/movements',
+                body: {
                     ...sendPayload,
                     clientOperationUuid: operation.operationId
-                })
+                }
             });
-            await pendingFinancialOperationService.markCommitted(operation.operationId, res, adjustLease);
             setPendingOp(null);
             toast.success(t('toast.inventory.adjustSaved'));
             setQuantity('1');

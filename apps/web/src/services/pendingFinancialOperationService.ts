@@ -5,26 +5,22 @@ import {
     openOutboxDB,
     PENDING_OPS_STORE_NAME
 } from './outboxStore';
+import { canonicalizeFinancialPayload, fingerprintFinancialPayload, sanitizeFinancialOperationPayload } from './financialPayload';
+import {
+    applyFinancialTransition,
+    buildServerLookupProof,
+    hasActiveSubmissionLease,
+    verifyOwnedActiveLease,
+    type FinancialOperationStatus,
+    type FinancialOperationType,
+    type ServerOperationLookup,
+    type ServerReconciliationProof,
+    type TransitionRequest
+} from './financialStateEngine';
 
-export type FinancialOperationType =
-    | 'POS_ORDER'
-    | 'POS_ADD_ITEMS'
-    | 'POS_CASH_IN'
-    | 'POS_CASH_OUT'
-    | 'POS_RETURN'
-    | 'POS_TABLE_SETTLEMENT'
-    | 'POS_DELIVERY_COLLECTION'
-    | 'POS_VOID'
-    | 'INVENTORY_ADJUST'
-    | 'INVENTORY_TRANSFER';
-
-export type FinancialOperationStatus =
-    | 'DRAFT'
-    | 'SUBMITTING'
-    | 'UNCERTAIN'
-    | 'COMMITTED'
-    | 'REJECTED'
-    | 'NEEDS_ATTENTION';
+export { canonicalizeFinancialPayload, fingerprintFinancialPayload, sanitizeFinancialOperationPayload };
+export { hasActiveSubmissionLease, verifyOwnedActiveLease };
+export type { FinancialOperationStatus, FinancialOperationType, ServerOperationLookup, ServerReconciliationProof };
 
 export interface FinancialOperationContext {
     operationType: FinancialOperationType;
@@ -70,6 +66,8 @@ export interface PendingFinancialOperation {
     submissionOwnerId?: string;
     submissionLeaseUntil?: number;
     submissionAttemptId?: string;
+    /** Attempt that last held the lease; a different attempt can no longer record a failure. */
+    lastAttemptId?: string;
     result?: unknown;
     errorCode?: string;
     requiresApproval?: boolean;
@@ -84,140 +82,13 @@ export interface PendingCenterScope {
     sessionId?: string | null;
 }
 
-export function hasActiveSubmissionLease(
-    op: Pick<PendingFinancialOperation, 'status' | 'submissionOwnerId' | 'submissionLeaseUntil'>,
-    nowMs = Date.now()
-): boolean {
-    return (
-        op.status === 'SUBMITTING'
-        && typeof op.submissionOwnerId === 'string'
-        && op.submissionOwnerId.trim().length > 0
-        && typeof op.submissionLeaseUntil === 'number'
-        && Number.isFinite(op.submissionLeaseUntil)
-        && op.submissionLeaseUntil > nowMs
-    );
-}
-
-export function verifyOwnedActiveLease(
-    op: PendingFinancialOperation | null | undefined,
-    ownerId: string,
-    attemptId: string,
-    nowMs = Date.now()
-): op is PendingFinancialOperation {
-    if (!op) return false;
-    return (
-        op.status === 'SUBMITTING'
-        && typeof ownerId === 'string' && ownerId.trim().length > 0
-        && typeof attemptId === 'string' && attemptId.trim().length > 0
-        && op.submissionOwnerId === ownerId
-        && op.submissionAttemptId === attemptId
-        && typeof op.submissionLeaseUntil === 'number'
-        && Number.isFinite(op.submissionLeaseUntil)
-        && op.submissionLeaseUntil > nowMs
-    );
-}
-
-const ALLOWED_TRANSITIONS: Record<FinancialOperationStatus, FinancialOperationStatus[]> = {
-    DRAFT: ['SUBMITTING', 'NEEDS_ATTENTION', 'REJECTED'],
-    SUBMITTING: ['COMMITTED', 'UNCERTAIN', 'NEEDS_ATTENTION', 'REJECTED'],
-    UNCERTAIN: ['SUBMITTING', 'COMMITTED', 'NEEDS_ATTENTION', 'REJECTED'],
-    NEEDS_ATTENTION: ['COMMITTED', 'REJECTED'],
-    COMMITTED: [],
-    REJECTED: []
-};
-
-const FORBIDDEN_CREDENTIAL_KEYS = new Set([
-    'managerpassword',
-    'managerusername',
-    'password',
-    'currentpassword',
-    'newpassword',
-    'accesstoken',
-    'refreshtoken',
-    'token',
-    'authorization',
-    'recoverycode',
-    'clientsubmittedat',
-    'clientorderuuid',
-    'clientoperationuuid'
-]);
-
-const OPERATION_ALLOWLIST: Record<FinancialOperationType, readonly string[]> = {
-    POS_ORDER: [
-        'sessionId', 'items', 'tableId', 'tableNumber', 'notes', 'orderType',
-        'paymentMode', 'paymentMethod', 'customerId', 'customerName', 'customerPhone',
-        'deliveryPersonName', 'deliveryPhone', 'deliveryCourierPhone', 'deliveryAddress',
-        'deliveryNotes', 'deliveryCourierId', 'deliveryCourierOneTime',
-        'deliveryCommissionAmount', 'deliveryCommissionType',
-        'discountAmount', 'discountType', 'discountRuleId', 'couponCode',
-        'discountReason', 'serviceCharge', 'tipsAmount',
-        'receiptIntent', 'kitchenIntent', 'printNow', 'printTypes'
-    ],
-    POS_ADD_ITEMS: ['orderId', 'items', 'notes', 'sessionId'],
-    POS_CASH_IN: ['sessionId', 'amount', 'reason', 'method'],
-    POS_CASH_OUT: ['sessionId', 'amount', 'reason', 'method'],
-    POS_RETURN: ['orderId', 'sessionId', 'reason', 'items'],
-    POS_TABLE_SETTLEMENT: ['orderId', 'sessionId', 'paymentMethod', 'amount', 'customerId', 'notes'],
-    POS_DELIVERY_COLLECTION: ['orderId', 'sessionId', 'paymentMethod', 'amount', 'notes'],
-    POS_VOID: ['orderId', 'sessionId', 'reason'],
-    INVENTORY_ADJUST: ['type', 'branch_id', 'branchId', 'product_id', 'productId', 'quantity', 'quantityDelta', 'unit_cost', 'unitCost', 'reason', 'reference_id', 'referenceId', 'description'],
-    INVENTORY_TRANSFER: ['from_branch_id', 'fromBranchId', 'to_branch_id', 'toBranchId', 'product_id', 'productId', 'quantity', 'items', 'reason', 'reference_id', 'referenceId', 'description']
-};
-
-export function sanitizeFinancialOperationPayload(
-    operationType: FinancialOperationType,
-    rawPayload: Record<string, unknown>
-): Record<string, unknown> {
-    const allowed = new Set(OPERATION_ALLOWLIST[operationType] || []);
-    const clean: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(rawPayload || {})) {
-        if (value === undefined) continue;
-        if (FORBIDDEN_CREDENTIAL_KEYS.has(key.toLowerCase())) continue;
-        if (allowed.size > 0 && !allowed.has(key)) continue;
-        clean[key] = stripNestedSecrets(value);
-    }
-    return clean;
-}
-
-function stripNestedSecrets(value: unknown): unknown {
-    if (value === null || value === undefined || typeof value !== 'object') return value;
-    if (Array.isArray(value)) return value.map(item => stripNestedSecrets(item));
-    const result: Record<string, unknown> = {};
-    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-        if (val === undefined) continue;
-        if (FORBIDDEN_CREDENTIAL_KEYS.has(key.toLowerCase())) continue;
-        result[key] = stripNestedSecrets(val);
-    }
-    return result;
-}
-
-export function canonicalizeFinancialPayload(value: unknown): string {
-    if (value === null || value === undefined || typeof value !== 'object') {
-        return JSON.stringify(value ?? null);
-    }
-    if (Array.isArray(value)) {
-        return '[' + value.map(v => canonicalizeFinancialPayload(v)).join(',') + ']';
-    }
-    const entries = Object.entries(value as Record<string, unknown>)
-        .filter(([, v]) => v !== undefined)
-        .sort(([a], [b]) => a.localeCompare(b));
-    return '{' + entries.map(([k, v]) => JSON.stringify(k) + ':' + canonicalizeFinancialPayload(v)).join(',') + '}';
-}
-
-export function fingerprintFinancialPayload(
-    operationType: FinancialOperationType,
-    rawPayload: Record<string, unknown>
-): string {
-    return canonicalizeFinancialPayload(sanitizeFinancialOperationPayload(operationType, rawPayload));
-}
-
 export function isUncertainSubmissionError(err: unknown): boolean {
     if (!err) return false;
     if (err instanceof NetworkError) return true;
     if (err instanceof Error && err.name === 'NetworkError') return true;
     const anyErr = err as { code?: string; status?: number };
     const code = String(anyErr.code || '').toUpperCase();
-    if (['NETWORK_ERROR', 'TIMEOUT', 'NETWORK_UNAVAILABLE', 'SERVER_UNREACHABLE', 'OPERATION_UNCERTAIN'].includes(code)) {
+    if (['NETWORK_ERROR', 'TIMEOUT', 'NETWORK_UNAVAILABLE', 'SERVER_UNREACHABLE', 'OPERATION_UNCERTAIN', 'DISPATCH_REFUSED'].includes(code)) {
         return true;
     }
     const status = err instanceof ApiError ? err.status : Number(anyErr.status || 0);
@@ -356,66 +227,16 @@ async function idbGet(operationId: string): Promise<PendingFinancialOperation | 
 
 async function runAtomicStateTransition(
     operationId: string,
-    targetStatus: FinancialOperationStatus,
-    buildNext: (current: PendingFinancialOperation, now: string) => PendingFinancialOperation,
-    options: {
-        serverConfirmedRejection?: boolean;
-        reconciliationVerified?: boolean;
-        ownerId?: string;
-        attemptId?: string;
-    } = {}
+    request: TransitionRequest,
+    buildPatch: (current: PendingFinancialOperation) => Partial<PendingFinancialOperation>
 ): Promise<PendingFinancialOperation | null> {
     const db = await openOpsDatabaseOrThrow();
     const now = new Date().toISOString();
 
     const applyOnRecord = (current: PendingFinancialOperation | undefined): PendingFinancialOperation | null => {
         if (!current) return null;
-        if (current.status === 'COMMITTED') {
-            if (targetStatus === 'SUBMITTING') {
-                throw new Error('INVALID_OPERATION_TRANSITION:COMMITTED->SUBMITTING');
-            }
-            // Never allow late failure/rejection/uncertainty to overwrite a committed operation.
-            return current;
-        }
-        if (current.status === 'REJECTED') {
-            if (targetStatus === 'REJECTED' && options.serverConfirmedRejection) {
-                return current;
-            }
-            throw new Error(`INVALID_OPERATION_TRANSITION:REJECTED->${targetStatus}`);
-        }
-        if (targetStatus === 'SUBMITTING' && current.status === 'SUBMITTING' && hasActiveSubmissionLease(current)) {
-            throw new Error('OPERATION_ALREADY_SUBMITTING');
-        }
-        if (current.status === 'SUBMITTING' && targetStatus !== 'SUBMITTING') {
-            const allowReconciliation = targetStatus === 'COMMITTED' && options.reconciliationVerified === true;
-            if (!allowReconciliation && (current.submissionOwnerId || current.submissionAttemptId)) {
-                if (
-                    !options.ownerId
-                    || !options.attemptId
-                    || options.ownerId !== current.submissionOwnerId
-                    || options.attemptId !== current.submissionAttemptId
-                ) {
-                    throw new Error('SUBMISSION_LEASE_MISMATCH');
-                }
-            }
-        }
-        if (
-            targetStatus === 'REJECTED'
-            && (current.status === 'UNCERTAIN' || current.hasUncertainAttempt)
-            && !options.serverConfirmedRejection
-        ) {
-            throw new Error('INVALID_OPERATION_TRANSITION:UNCERTAIN->REJECTED_REQUIRES_SERVER_CONFIRMATION');
-        }
-        const allowed = ALLOWED_TRANSITIONS[current.status] || [];
-        if (!allowed.includes(targetStatus)) {
-            if (current.status === 'NEEDS_ATTENTION' && current.errorCode === 'DATABASE_EPOCH_MISMATCH') {
-                throw new Error('DATABASE_EPOCH_MISMATCH');
-            }
-            throw new Error(`INVALID_OPERATION_TRANSITION:${current.status}->${targetStatus}`);
-        }
-        return buildNext(current, now);
+        return applyFinancialTransition(current, request, buildPatch(current), now);
     };
-
     if (!db) {
         const current = memoryTestStore.get(operationId);
         const next = applyOnRecord(current);
@@ -456,6 +277,16 @@ async function runAtomicStateTransition(
         tx.onerror = () => reject(validationError || tx.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
         tx.onabort = () => reject(validationError || tx.error || new Error('DURABLE_OPERATION_STORAGE_UNAVAILABLE'));
     });
+}
+
+/** An expired lease means the outcome is unknown; it never proves the request did not execute. */
+function expireInterruptedSubmission(op: PendingFinancialOperation, nowIso: string, nowMs: number): PendingFinancialOperation {
+    return applyFinancialTransition(
+        op,
+        { target: 'UNCERTAIN', ownerId: op.submissionOwnerId, attemptId: op.submissionAttemptId, nowMs },
+        { hasUncertainAttempt: true, errorCode: op.errorCode || 'OPERATION_UNCERTAIN' },
+        nowIso
+    );
 }
 
 function assertValidEpochContext(input: { installationId: string; databaseEpoch: string }): void {
@@ -682,15 +513,12 @@ export const pendingFinancialOperationService = {
         const ownerId = options.ownerId?.trim() || getSubmissionRuntimeOwnerId();
         const attemptId = options.attemptId?.trim() || generateOperationUuid();
         const leaseTtlMs = options.leaseTtlMs ?? DEFAULT_SUBMISSION_LEASE_TTL_MS;
-        return runAtomicStateTransition(operationId, 'SUBMITTING', (current, now) => ({
-            ...current,
-            status: 'SUBMITTING',
+        return runAtomicStateTransition(operationId, { target: 'SUBMITTING', ownerId, attemptId }, (current) => ({
             attemptCount: current.attemptCount + 1,
             submissionOwnerId: ownerId,
             submissionAttemptId: attemptId,
-            submissionLeaseUntil: Date.now() + leaseTtlMs,
-            updatedAt: now
-        }), { ownerId, attemptId });
+            submissionLeaseUntil: Date.now() + leaseTtlMs
+        }));
     },
 
     async renewSubmissionLease(
@@ -743,18 +571,12 @@ export const pendingFinancialOperationService = {
     async markCommitted(
         operationId: string,
         result: unknown,
-        lease?: { ownerId?: string; attemptId?: string; reconciliationVerified?: boolean }
+        lease?: { ownerId?: string; attemptId?: string; proof?: ServerReconciliationProof }
     ): Promise<PendingFinancialOperation | null> {
-        return runAtomicStateTransition(operationId, 'COMMITTED', (current, now) => ({
-            ...current,
-            status: 'COMMITTED',
+        return runAtomicStateTransition(operationId, { ...lease, target: 'COMMITTED' }, () => ({
             result,
-            errorCode: undefined,
-            submissionOwnerId: undefined,
-            submissionLeaseUntil: undefined,
-            submissionAttemptId: undefined,
-            updatedAt: now
-        }), lease);
+            errorCode: undefined
+        }));
     },
 
     async markUncertain(
@@ -763,33 +585,19 @@ export const pendingFinancialOperationService = {
         requiresApproval?: boolean,
         lease?: { ownerId?: string; attemptId?: string }
     ): Promise<PendingFinancialOperation | null> {
-        return runAtomicStateTransition(operationId, 'UNCERTAIN', (current, now) => ({
-            ...current,
-            status: 'UNCERTAIN',
+        return runAtomicStateTransition(operationId, { ...lease, target: 'UNCERTAIN' }, (current) => ({
             hasUncertainAttempt: true,
             errorCode,
-            requiresApproval: requiresApproval !== undefined ? requiresApproval : current.requiresApproval,
-            submissionOwnerId: undefined,
-            submissionLeaseUntil: undefined,
-            submissionAttemptId: undefined,
-            updatedAt: now
-        }), lease);
+            requiresApproval: requiresApproval !== undefined ? requiresApproval : current.requiresApproval
+        }));
     },
 
     async markRejected(
         operationId: string,
         errorCode?: string,
-        options: { serverConfirmedRejection?: boolean; ownerId?: string; attemptId?: string } = {}
+        options: { serverConfirmedRejection?: boolean; ownerId?: string; attemptId?: string; proof?: ServerReconciliationProof } = {}
     ): Promise<PendingFinancialOperation | null> {
-        return runAtomicStateTransition(operationId, 'REJECTED', (current, now) => ({
-            ...current,
-            status: 'REJECTED',
-            errorCode,
-            submissionOwnerId: undefined,
-            submissionLeaseUntil: undefined,
-            submissionAttemptId: undefined,
-            updatedAt: now
-        }), options);
+        return runAtomicStateTransition(operationId, { ...options, target: 'REJECTED' }, () => ({ errorCode }));
     },
 
     async markNeedsAttention(
@@ -797,15 +605,24 @@ export const pendingFinancialOperationService = {
         errorCode: string,
         lease?: { ownerId?: string; attemptId?: string }
     ): Promise<PendingFinancialOperation | null> {
-        return runAtomicStateTransition(operationId, 'NEEDS_ATTENTION', (current, now) => ({
-            ...current,
-            status: 'NEEDS_ATTENTION',
-            errorCode,
-            submissionOwnerId: undefined,
-            submissionLeaseUntil: undefined,
-            submissionAttemptId: undefined,
-            updatedAt: now
-        }), lease);
+        return runAtomicStateTransition(operationId, { ...lease, target: 'NEEDS_ATTENTION' }, () => ({ errorCode }));
+    },
+
+    /**
+     * Applies the answer of GET /operations/:type/:id. Only an answer that identifies this exact
+     * operation, installation, epoch and branch can settle it; anything else changes nothing.
+     */
+    async applyServerLookup(
+        operationId: string,
+        lookup: ServerOperationLookup
+    ): Promise<PendingFinancialOperation | null> {
+        const current = await idbGet(operationId);
+        if (!current) return null;
+        const proof = buildServerLookupProof(current, lookup);
+        if (!proof) return current;
+        return proof.outcome === 'COMMITTED'
+            ? this.markCommitted(operationId, proof.result, { proof })
+            : this.markRejected(operationId, proof.errorCode, { proof });
     },
 
     async recoverInterruptedOnStartup(options: { nowMs?: number } = {}): Promise<PendingFinancialOperation[]> {
@@ -820,16 +637,7 @@ export const pendingFinancialOperationService = {
                     if (hasActiveSubmissionLease(op, nowMs)) {
                         continue;
                     }
-                    const updated: PendingFinancialOperation = {
-                        ...op,
-                        status: 'UNCERTAIN',
-                        hasUncertainAttempt: true,
-                        errorCode: op.errorCode || 'OPERATION_UNCERTAIN',
-                        submissionOwnerId: undefined,
-                        submissionLeaseUntil: undefined,
-                        submissionAttemptId: undefined,
-                        updatedAt: now
-                    };
+                    const updated = expireInterruptedSubmission(op, now, nowMs);
                     memoryTestStore.set(op.operationId, updated);
                     recovered.push({ ...updated });
                 } else if (op.status === 'UNCERTAIN' || op.status === 'NEEDS_ATTENTION') {
@@ -851,16 +659,7 @@ export const pendingFinancialOperationService = {
                         if (hasActiveSubmissionLease(op, nowMs)) {
                             continue;
                         }
-                        const updated: PendingFinancialOperation = {
-                            ...op,
-                            status: 'UNCERTAIN',
-                            hasUncertainAttempt: true,
-                            errorCode: op.errorCode || 'OPERATION_UNCERTAIN',
-                            submissionOwnerId: undefined,
-                            submissionLeaseUntil: undefined,
-                            submissionAttemptId: undefined,
-                            updatedAt: now
-                        };
+                        const updated = expireInterruptedSubmission(op, now, nowMs);
                         store.put(updated);
                         recovered.push(updated);
                     } else if (op.status === 'UNCERTAIN' || op.status === 'NEEDS_ATTENTION') {
@@ -896,6 +695,9 @@ export const pendingFinancialOperationService = {
                         ...op,
                         status: 'NEEDS_ATTENTION',
                         errorCode: 'DATABASE_EPOCH_MISMATCH',
+                        submissionOwnerId: undefined,
+                        submissionAttemptId: undefined,
+                        submissionLeaseUntil: undefined,
                         updatedAt: now
                     };
                     memoryTestStore.set(op.operationId, updated);
@@ -918,6 +720,9 @@ export const pendingFinancialOperationService = {
                             ...op,
                             status: 'NEEDS_ATTENTION',
                             errorCode: 'DATABASE_EPOCH_MISMATCH',
+                        submissionOwnerId: undefined,
+                        submissionAttemptId: undefined,
+                        submissionLeaseUntil: undefined,
                             updatedAt: now
                         };
                         store.put(updated);
@@ -934,6 +739,23 @@ export const pendingFinancialOperationService = {
 
     async listUnresolved(): Promise<PendingFinancialOperation[]> {
         return this.listByStatuses(['DRAFT', 'SUBMITTING', 'UNCERTAIN', 'NEEDS_ATTENTION']);
+    },
+
+    /**
+     * Unresolved operations of this installation that belong to another database epoch (left over
+     * from a restore). They are for display only and can never be replayed.
+     */
+    async listRestoreBlockedScoped(
+        scope: PendingCenterScope,
+        options: { includeBranchOperations?: boolean } = {}
+    ): Promise<PendingFinancialOperation[]> {
+        const unresolved = await this.listByStatuses(['DRAFT', 'SUBMITTING', 'UNCERTAIN', 'NEEDS_ATTENTION']);
+        return unresolved.filter((op) =>
+            op.installationId === scope.installationId
+            && op.databaseEpoch !== scope.databaseEpoch
+            && Number(op.branchId) === Number(scope.branchId)
+            && (options.includeBranchOperations || Number(op.userId) === Number(scope.userId))
+        );
     },
 
     async listUnresolvedScoped(

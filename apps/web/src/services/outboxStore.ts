@@ -1,3 +1,12 @@
+import {
+    applyFinancialTransition,
+    hasActiveSubmissionLease,
+    type ServerReconciliationProof,
+    type TransitionRequest
+} from './financialStateEngine';
+import { fingerprintFinancialPayload } from './financialPayload';
+import type { PendingFinancialOperation } from './pendingFinancialOperationService';
+
 const DB_NAME = 'dms-outbox';
 const DB_VERSION = 8;
 const STORE_NAME = 'pending-orders';
@@ -271,6 +280,118 @@ export function openOutboxDB(): Promise<IDBDatabase> {
     return sharedDbPromise;
 }
 
+export type OutboxBookkeeping = Partial<Omit<OutboxEntry, 'id' | 'clientOrderUuid' | 'data' | 'scope' | 'scopeKey' | 'kind' | 'orderId'>>;
+
+export interface AttemptLease {
+    ownerId?: string;
+    attemptId?: string;
+}
+
+export type DurableQueueResult =
+    | { status: 'QUEUED'; operationId: string }
+    | { status: 'ALREADY_COMMITTED'; operationId: string; result: unknown }
+    | { status: 'NEEDS_ATTENTION'; operationId: string; reason: string }
+    | { status: 'REJECTED'; operationId: string; reason: string };
+
+/** True when another attempt owns the operation (or has since settled it). */
+function isForeignAttempt(op: PendingFinancialOperation | undefined, lease?: AttemptLease): boolean {
+    if (!op) return false;
+    if (hasActiveSubmissionLease(op)) {
+        return op.submissionOwnerId !== lease?.ownerId || op.submissionAttemptId !== lease?.attemptId;
+    }
+    const lastAttempt = op.submissionAttemptId ?? op.lastAttemptId;
+    return Boolean(lease?.attemptId && lastAttempt && lease.attemptId !== lastAttempt);
+}
+
+function describeEntryMismatch(entry: OutboxEntry, op: PendingFinancialOperation): string | null {
+    const expectedType = entry.kind === 'add-items' ? 'POS_ADD_ITEMS' : 'POS_ORDER';
+    if (op.operationId !== entry.clientOrderUuid || op.operationType !== expectedType) return 'OPERATION_IDENTITY_MISMATCH';
+    const scope = entry.scope;
+    if (
+        !scope
+        || scope.installationId !== op.installationId
+        || scope.databaseEpoch !== op.databaseEpoch
+        || Number(scope.userId) !== Number(op.userId)
+        || Number(scope.branchId) !== Number(op.branchId)
+    ) {
+        return 'OUTBOX_SCOPE_MISMATCH';
+    }
+    const intent = entry.kind === 'add-items' ? { ...entry.data, orderId: entry.orderId } : entry.data;
+    return fingerprintFinancialPayload(op.operationType, intent) === op.payloadFingerprint
+        ? null
+        : 'PAYLOAD_FINGERPRINT_MISMATCH';
+}
+
+const asSynced = (entry: OutboxEntry, result: Record<string, unknown>, syncedAt: string): OutboxEntry => ({
+    ...entry,
+    status: 'synced',
+    syncedAt: entry.syncedAt || syncedAt,
+    serverResult: entry.serverResult || result,
+    error: undefined,
+    errorCode: undefined,
+    nextRetryAt: undefined
+});
+
+interface PairDecision<R> {
+    result: R;
+    putEntry?: OutboxEntry;
+    deleteEntry?: boolean;
+    putOp?: PendingFinancialOperation;
+}
+
+/**
+ * Reads an outbox entry and its financial operation, decides, and writes inside one readwrite
+ * transaction. Resolves only after the transaction has committed.
+ */
+async function withEntryAndOperation<R>(
+    entryId: string,
+    operationId: string | null,
+    decide: (entry: OutboxEntry | undefined, op: PendingFinancialOperation | undefined) => PairDecision<R>
+): Promise<R> {
+    const db = await openOutboxDB();
+    return new Promise<R>((resolve, reject) => {
+        const tx = db.transaction([STORE_NAME, PENDING_OPS_STORE_NAME], 'readwrite');
+        const outbox = tx.objectStore(STORE_NAME);
+        const ops = tx.objectStore(PENDING_OPS_STORE_NAME);
+        let outcome: { result: R } | null = null;
+        let failure: Error | null = null;
+        const abortWith = (error: unknown) => {
+            failure = error instanceof Error ? error : new Error(String(error));
+            tx.abort();
+        };
+
+        const entryReq = outbox.get(entryId);
+        entryReq.onsuccess = () => {
+            const entry = entryReq.result as OutboxEntry | undefined;
+            const linkedId = operationId ?? entry?.clientOrderUuid;
+            const apply = (op: PendingFinancialOperation | undefined) => {
+                try {
+                    const decision = decide(entry, op);
+                    outcome = { result: decision.result };
+                    if (decision.deleteEntry) outbox.delete(entryId);
+                    else if (decision.putEntry) outbox.put(decision.putEntry);
+                    if (decision.putOp) ops.put(decision.putOp);
+                } catch (error) {
+                    abortWith(error);
+                }
+            };
+            if (!linkedId) {
+                apply(undefined);
+                return;
+            }
+            const opReq = ops.get(linkedId);
+            opReq.onsuccess = () => apply(opReq.result as PendingFinancialOperation | undefined);
+        };
+
+        tx.oncomplete = () => {
+            if (outcome) resolve(outcome.result);
+            else reject(new Error('IndexedDB transaction completed without a decision'));
+        };
+        tx.onerror = () => reject(failure || tx.error || new Error('IndexedDB transaction failed'));
+        tx.onabort = () => reject(failure || tx.error || new Error('IndexedDB transaction aborted'));
+    });
+}
+
 export const outboxStore = {
     async add(entry: OutboxEntry): Promise<void> {
         const db = await openOutboxDB();
@@ -294,245 +415,180 @@ export const outboxStore = {
         });
     },
 
-    async update(id: string, updates: Partial<OutboxEntry>): Promise<void> {
+    async get(id: string): Promise<OutboxEntry | null> {
         const db = await openOutboxDB();
         return new Promise((resolve, reject) => {
-            const tx = db.transaction(STORE_NAME, 'readwrite');
-            const store = tx.objectStore(STORE_NAME);
-            const getReq = store.get(id);
-            getReq.onsuccess = () => {
-                const entry = getReq.result as OutboxEntry | undefined;
-                if (entry) {
-                    if (entry.status === 'synced' && updates.status && updates.status !== 'synced') {
-                        return;
-                    }
-                    Object.assign(entry, updates);
-                    store.put(entry);
-                }
-            };
-            getReq.onerror = () => reject(getReq.error || tx.error);
-            tx.oncomplete = () => resolve();
-            tx.onerror = () => reject(tx.error || new Error('IndexedDB update failed'));
-            tx.onabort = () => reject(tx.error || new Error('IndexedDB update aborted'));
+            const tx = db.transaction(STORE_NAME, 'readonly');
+            const req = tx.objectStore(STORE_NAME).get(id);
+            req.onsuccess = () => resolve((req.result as OutboxEntry) || null);
+            req.onerror = () => reject(req.error || new Error('IndexedDB read failed'));
         });
     },
 
+    /**
+     * Updates delivery bookkeeping of an entry. The frozen payload and scope cannot be changed, a
+     * synced entry never regresses, and an attempt that no longer owns the operation changes nothing.
+     */
+    async update(id: string, updates: OutboxBookkeeping, lease?: AttemptLease): Promise<boolean> {
+        return withEntryAndOperation<boolean>(id, null, (entry, op) => {
+            if (!entry) return { result: false };
+            if (updates.status && updates.status !== 'synced') {
+                if (entry.status === 'synced' || op?.status === 'COMMITTED') return { result: false };
+                if (isForeignAttempt(op, lease)) return { result: false };
+            }
+            return { result: true, putEntry: { ...entry, ...updates } };
+        });
+    },
+
+    /** Records server evidence on both records in one transaction. */
     async finalizeOperationInSingleTransaction(
         outboxId: string,
-        operationId: string,
-        result: Record<string, unknown>,
+        proof: ServerReconciliationProof,
         syncedAt: string
     ): Promise<void> {
-        const db = await openOutboxDB();
-        const stores = db.objectStoreNames.contains(PENDING_OPS_STORE_NAME)
-            ? [STORE_NAME, PENDING_OPS_STORE_NAME]
-            : [STORE_NAME];
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(stores, 'readwrite');
-            const outbox = tx.objectStore(STORE_NAME);
-            const getEntryReq = outbox.get(outboxId);
-            getEntryReq.onsuccess = () => {
-                const entry = getEntryReq.result as OutboxEntry | undefined;
-                if (entry) {
-                    outbox.put({
-                        ...entry,
-                        status: 'synced',
-                        syncedAt,
-                        serverResult: result,
-                        error: undefined,
-                        errorCode: undefined,
-                        nextRetryAt: undefined
-                    });
-                }
-            };
-
-            if (stores.includes(PENDING_OPS_STORE_NAME)) {
-                const ops = tx.objectStore(PENDING_OPS_STORE_NAME);
-                const getOpReq = ops.get(operationId);
-                getOpReq.onsuccess = () => {
-                    const op = getOpReq.result as Record<string, any> | undefined;
-                    if (op && op.status !== 'COMMITTED') {
-                        ops.put({
-                            ...op,
-                            status: 'COMMITTED',
-                            result,
-                            errorCode: undefined,
-                            submissionOwnerId: undefined,
-                            submissionLeaseUntil: undefined,
-                            submissionAttemptId: undefined,
-                            updatedAt: syncedAt
-                        });
-                    }
-                };
+        await withEntryAndOperation<void>(outboxId, proof.operationId, (entry, op) => {
+            if (entry && (
+                entry.clientOrderUuid !== proof.operationId
+                || entry.scope?.installationId !== proof.installationId
+                || entry.scope?.databaseEpoch !== proof.databaseEpoch
+                || Number(entry.scope?.branchId) !== Number(proof.branchId)
+            )) {
+                throw new Error('RECONCILIATION_EVIDENCE_MISMATCH');
             }
-            tx.oncomplete = () => resolve();
-            tx.onerror = () => reject(tx.error || new Error('IndexedDB finalize failed'));
-            tx.onabort = () => reject(tx.error || new Error('IndexedDB finalize aborted'));
+            const nextOp = op
+                ? applyFinancialTransition(op, { target: 'COMMITTED', proof }, { result: proof.result, errorCode: undefined }, syncedAt)
+                : undefined;
+            return {
+                result: undefined,
+                putOp: nextOp !== op ? nextOp : undefined,
+                putEntry: entry ? asSynced(entry, (nextOp?.result ?? proof.result) as Record<string, unknown>, syncedAt) : undefined
+            };
         });
     },
 
+    /** Durably records an unconfirmed submission. Only QUEUED means this call stored a local request. */
     async saveEntryWithUncertainOperation(
         entry: OutboxEntry,
         errorCode = 'OPERATION_UNCERTAIN',
-        requiresApproval?: boolean
-    ): Promise<void> {
-        const db = await openOutboxDB();
-        const stores = db.objectStoreNames.contains(PENDING_OPS_STORE_NAME)
-            ? [STORE_NAME, PENDING_OPS_STORE_NAME]
-            : [STORE_NAME];
+        requiresApproval?: boolean,
+        lease?: AttemptLease
+    ): Promise<DurableQueueResult> {
+        const operationId = entry.clientOrderUuid;
         const now = new Date().toISOString();
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(stores, 'readwrite');
-            const outbox = tx.objectStore(STORE_NAME);
-            const ops = stores.includes(PENDING_OPS_STORE_NAME)
-                ? tx.objectStore(PENDING_OPS_STORE_NAME)
-                : null;
-
-            let existingEntry: OutboxEntry | undefined;
-            let existingOp: Record<string, any> | undefined;
-            let pendingReads = ops ? 2 : 1;
-
-            const tryApply = () => {
-                pendingReads -= 1;
-                if (pendingReads > 0) return;
-
-                if (existingEntry?.status === 'synced' || existingOp?.status === 'COMMITTED') {
-                    // Never allow a committed or synced entry to revert to pending/uncertain.
-                    if (existingEntry && existingEntry.status !== 'synced') {
-                        outbox.put({
-                            ...existingEntry,
-                            status: 'synced',
-                            syncedAt: existingEntry.syncedAt || now,
-                            serverResult: existingEntry.serverResult || existingOp?.result,
-                            error: undefined,
-                            errorCode: undefined
-                        });
-                    }
-                    return;
-                }
-
-                if (existingOp?.status === 'REJECTED') {
-                    outbox.put({
-                        ...(existingEntry || entry),
-                        status: 'needs-attention',
-                        errorCode: existingOp.errorCode || 'REJECTED'
-                    });
-                    return;
-                }
-
-                if (existingOp?.status === 'NEEDS_ATTENTION') {
-                    outbox.put({
-                        ...(existingEntry || entry),
-                        status: 'needs-attention',
-                        errorCode: existingOp.errorCode || entry.errorCode || 'OPERATION_UNCERTAIN'
-                    });
-                    return;
-                }
-
-                outbox.put(entry);
-                if (ops && existingOp) {
-                    ops.put({
-                        ...existingOp,
-                        status: 'UNCERTAIN',
-                        hasUncertainAttempt: true,
-                        errorCode,
-                        requiresApproval: requiresApproval !== undefined ? requiresApproval : existingOp.requiresApproval,
-                        submissionOwnerId: undefined,
-                        submissionLeaseUntil: undefined,
-                        submissionAttemptId: undefined,
-                        updatedAt: now
-                    });
-                }
-            };
-
-            const getEntryReq = outbox.get(entry.id);
-            getEntryReq.onsuccess = () => {
-                existingEntry = getEntryReq.result as OutboxEntry | undefined;
-                tryApply();
-            };
-            getEntryReq.onerror = () => reject(getEntryReq.error || new Error('IndexedDB save read failed'));
-
-            if (ops) {
-                const getOpReq = ops.get(entry.clientOrderUuid);
-                getOpReq.onsuccess = () => {
-                    existingOp = getOpReq.result as Record<string, any> | undefined;
-                    tryApply();
+        return withEntryAndOperation<DurableQueueResult>(entry.id, operationId, (existing, op) => {
+            if (!op) return { result: { status: 'REJECTED', operationId, reason: 'OPERATION_RECORD_MISSING' } };
+            const mismatch = describeEntryMismatch(entry, op);
+            if (mismatch) return { result: { status: 'REJECTED', operationId, reason: mismatch } };
+            if (op.status === 'COMMITTED' || existing?.status === 'synced') {
+                const result = op.result ?? existing?.serverResult;
+                return {
+                    result: { status: 'ALREADY_COMMITTED', operationId, result },
+                    putEntry: existing && existing.status !== 'synced'
+                        ? asSynced(existing, result as Record<string, unknown>, now)
+                        : undefined
                 };
-                getOpReq.onerror = () => reject(getOpReq.error || new Error('IndexedDB op read failed'));
             }
-
-            tx.oncomplete = () => resolve();
-            tx.onerror = () => reject(tx.error || new Error('IndexedDB save failed'));
-            tx.onabort = () => reject(tx.error || new Error('IndexedDB save aborted'));
+            if (op.status === 'REJECTED') {
+                const reason = op.errorCode || 'REJECTED';
+                return {
+                    result: { status: 'REJECTED', operationId, reason },
+                    putEntry: existing ? { ...existing, status: 'needs-attention', errorCode: reason } : undefined
+                };
+            }
+            if (op.status === 'NEEDS_ATTENTION') {
+                const reason = op.errorCode || 'OPERATION_UNCERTAIN';
+                return {
+                    result: { status: 'NEEDS_ATTENTION', operationId, reason },
+                    putEntry: { ...(existing || entry), status: 'needs-attention', errorCode: reason }
+                };
+            }
+            if (isForeignAttempt(op, lease)) {
+                return { result: { status: 'REJECTED', operationId, reason: 'SUBMISSION_LEASE_MISMATCH' } };
+            }
+            const nextOp = applyFinancialTransition(
+                op,
+                { target: 'UNCERTAIN', ...lease },
+                {
+                    hasUncertainAttempt: true,
+                    errorCode,
+                    requiresApproval: requiresApproval !== undefined ? requiresApproval : op.requiresApproval
+                },
+                now
+            );
+            return { result: { status: 'QUEUED', operationId }, putEntry: entry, putOp: nextOp };
         });
     },
 
+    /** Parks an operation for review. Used for recovered records whose scope cannot be verified. */
     async saveEntryAndMarkNeedsAttention(
         entry: OutboxEntry,
-        errorCode: string
-    ): Promise<void> {
-        const db = await openOutboxDB();
-        const stores = db.objectStoreNames.contains(PENDING_OPS_STORE_NAME)
-            ? [STORE_NAME, PENDING_OPS_STORE_NAME]
-            : [STORE_NAME];
+        errorCode: string,
+        lease?: AttemptLease
+    ): Promise<DurableQueueResult> {
+        const operationId = entry.clientOrderUuid;
         const now = new Date().toISOString();
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(stores, 'readwrite');
-            const outbox = tx.objectStore(STORE_NAME);
-            const ops = stores.includes(PENDING_OPS_STORE_NAME)
-                ? tx.objectStore(PENDING_OPS_STORE_NAME)
-                : null;
-
-            let existingEntry: OutboxEntry | undefined;
-            let existingOp: Record<string, any> | undefined;
-            let pendingReads = ops ? 2 : 1;
-
-            const tryApply = () => {
-                pendingReads -= 1;
-                if (pendingReads > 0) return;
-
-                if (existingEntry?.status === 'synced' || existingOp?.status === 'COMMITTED') {
-                    return;
-                }
-
-                outbox.put({
-                    ...entry,
-                    status: 'needs-attention',
-                    errorCode
-                });
-
-                if (ops && existingOp && existingOp.status !== 'COMMITTED' && existingOp.status !== 'REJECTED') {
-                    ops.put({
-                        ...existingOp,
-                        status: 'NEEDS_ATTENTION',
-                        errorCode,
-                        submissionOwnerId: undefined,
-                        submissionLeaseUntil: undefined,
-                        submissionAttemptId: undefined,
-                        updatedAt: now
-                    });
-                }
-            };
-
-            const getEntryReq = outbox.get(entry.id);
-            getEntryReq.onsuccess = () => {
-                existingEntry = getEntryReq.result as OutboxEntry | undefined;
-                tryApply();
-            };
-            getEntryReq.onerror = () => reject(getEntryReq.error || new Error('IndexedDB attention read failed'));
-
-            if (ops) {
-                const getOpReq = ops.get(entry.clientOrderUuid);
-                getOpReq.onsuccess = () => {
-                    existingOp = getOpReq.result as Record<string, any> | undefined;
-                    tryApply();
-                };
-                getOpReq.onerror = () => reject(getOpReq.error || new Error('IndexedDB op read failed'));
+        return withEntryAndOperation<DurableQueueResult>(entry.id, operationId, (existing, op) => {
+            if (op?.status === 'COMMITTED' || existing?.status === 'synced') {
+                return { result: { status: 'ALREADY_COMMITTED', operationId, result: op?.result ?? existing?.serverResult } };
             }
+            if (isForeignAttempt(op, lease)) {
+                return { result: { status: 'REJECTED', operationId, reason: 'SUBMISSION_LEASE_MISMATCH' } };
+            }
+            const nextOp = op && op.status !== 'REJECTED'
+                ? applyFinancialTransition(op, { target: 'NEEDS_ATTENTION', ...lease }, { errorCode }, now)
+                : undefined;
+            return {
+                result: { status: 'NEEDS_ATTENTION', operationId, reason: errorCode },
+                // The originally stored payload is kept; only its status changes.
+                putEntry: { ...(existing || entry), status: 'needs-attention', errorCode },
+                putOp: nextOp !== op ? nextOp : undefined
+            };
+        });
+    },
 
-            tx.oncomplete = () => resolve();
-            tx.onerror = () => reject(tx.error || new Error('IndexedDB save failed'));
-            tx.onabort = () => reject(tx.error || new Error('IndexedDB save aborted'));
+    /** Writes the outcome of one delivery attempt to both records, or to neither. */
+    async recordAttemptOutcome(
+        entryId: string,
+        transition: TransitionRequest,
+        entryUpdates: OutboxBookkeeping,
+        errorCode?: string
+    ): Promise<boolean> {
+        const now = new Date().toISOString();
+        return withEntryAndOperation<boolean>(entryId, null, (entry, op) => {
+            if (!entry || entry.status === 'synced' || op?.status === 'COMMITTED') return { result: false };
+            if (!transition.proof && isForeignAttempt(op, transition)) return { result: false };
+            const nextOp = op
+                ? applyFinancialTransition(
+                    op,
+                    transition,
+                    transition.target === 'UNCERTAIN' ? { hasUncertainAttempt: true, errorCode } : { errorCode },
+                    now
+                )
+                : undefined;
+            return {
+                result: true,
+                putEntry: { ...entry, ...entryUpdates },
+                putOp: nextOp !== op ? nextOp : undefined
+            };
+        });
+    },
+
+    /**
+     * Runs a user action (retry or discard) with its authorization evaluated against the records
+     * read in the same transaction that writes. `decide` throws to refuse.
+     */
+    async mutateEntryAtomically(
+        entryId: string,
+        decide: (entry: OutboxEntry, op: PendingFinancialOperation | undefined) => { update?: OutboxBookkeeping; remove?: boolean }
+    ): Promise<boolean> {
+        return withEntryAndOperation<boolean>(entryId, null, (entry, op) => {
+            if (!entry) return { result: false };
+            const decision = decide(entry, op);
+            return {
+                result: true,
+                deleteEntry: decision.remove,
+                putEntry: !decision.remove && decision.update ? { ...entry, ...decision.update } : undefined
+            };
         });
     },
 

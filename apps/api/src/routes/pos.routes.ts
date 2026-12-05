@@ -12,8 +12,9 @@ import { parseBody } from './validation';
 import { MergePOSOrdersBodySchema, SplitPOSOrderBodySchema } from '@dms/shared';
 import { PermissionService } from '../services/permissionService';
 import { AccessScopeService } from '../services/accessScopeService';
+import { CurrencyService } from '../services/currencyService';
 import { AppError, sendAppError } from '../errors/errorContract';
-import { assertFinancialRequestIdentity, isProtectedFinancialMutationRoute } from '../db/databaseEpoch';
+import { assertFinancialRequestIdentity, getOrCreateDatabaseEpoch, isProtectedFinancialMutationRoute } from '../db/databaseEpoch';
 
 const CLOSE_SESSION_ERROR_CODES: Array<[RegExp, string]> = [
     [/فرق الصندوق|سبب لفرق/, 'CASH_DIFFERENCE_REASON_REQUIRED'],
@@ -118,7 +119,11 @@ const OperationTypeEnum = z.enum([
     'POS_DELIVERY_COLLECTION',
     'POS_VOID',
     'INVENTORY_ADJUST',
-    'INVENTORY_TRANSFER'
+    'INVENTORY_TRANSFER',
+    'SALES_INVOICE_CREATE',
+    'SALES_INVOICE_POST',
+    'PURCHASE_INVOICE_CREATE',
+    'PURCHASE_INVOICE_POST'
 ]);
 
 const OPERATION_REQUIRED_PERMISSIONS: Record<z.infer<typeof OperationTypeEnum>, string[]> = {
@@ -131,7 +136,11 @@ const OPERATION_REQUIRED_PERMISSIONS: Record<z.infer<typeof OperationTypeEnum>, 
     POS_DELIVERY_COLLECTION: [PERMISSIONS.POS_DELIVERY_COLLECT],
     POS_VOID: [PERMISSIONS.POS_ORDER_VOID],
     INVENTORY_ADJUST: [PERMISSIONS.INV_ADJUST],
-    INVENTORY_TRANSFER: [PERMISSIONS.INV_TRANSFER]
+    INVENTORY_TRANSFER: [PERMISSIONS.INV_TRANSFER],
+    SALES_INVOICE_CREATE: [PERMISSIONS.INV_SALES_INV],
+    SALES_INVOICE_POST: [PERMISSIONS.INV_SALES_INV],
+    PURCHASE_INVOICE_CREATE: [PERMISSIONS.INV_PURCHASE],
+    PURCHASE_INVOICE_POST: [PERMISSIONS.INV_PURCHASE]
 };
 
 const DeliveryCollectionBodySchema = z.object({
@@ -233,6 +242,11 @@ export async function posRoutes(fastify: FastifyInstance) {
             return sendAppError(reply, err, 400);
         }
     });
+
+    // The order currency used for pricing, for clients whose preview must round the same way.
+    fastify.get('/pos/currency', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SALE)]
+    }, async () => new CurrencyService(db).getConfiguration());
 
     fastify.get('/pos/sessions/active', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SALE)]
@@ -381,7 +395,17 @@ export async function posRoutes(fastify: FastifyInstance) {
             }
             const { operationId } = request.params as { operationId: string };
             assertOperationLookupPermission(request.user!.userId, request.user!.role, parsedType.data);
-            return service.getOperationStatusForActor(operationId, request.user!.userId, parsedType.data);
+            const status = service.getOperationStatusForActor(operationId, request.user!.userId, parsedType.data);
+            // Identity of the answering database, so clients can bind reconciliation evidence to it.
+            const identity = db.prepare(
+                'SELECT installation_id FROM server_identity WHERE singleton_id = 1'
+            ).get() as { installation_id?: string } | undefined;
+            return {
+                ...status,
+                operationId,
+                installationId: identity?.installation_id ?? null,
+                databaseEpoch: getOrCreateDatabaseEpoch()
+            };
         } catch (err) {
             return sendAppError(reply, err);
         }

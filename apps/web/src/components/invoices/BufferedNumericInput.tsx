@@ -1,12 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useContext, useEffect, useId, useRef, useState } from 'react';
+import { NumericEditSessionContext } from './numericEditSession';
 import {
     normalizeArabicDigitsText,
     parseLocalizedNumberStrict,
-    type NumberLocaleHint
+    validateNumericDomain,
+    type NumberLocaleHint,
+    type NumericFieldKind
 } from './invoiceGridUtils';
 
 export interface BufferedNumericInputProps {
     value: number;
+    /** Domain limits (maximum and decimal scale) applied on top of the precision check. */
+    kind?: NumericFieldKind;
     onCommit: (nextValue: number) => void;
     onValidityChange?: (fieldKey: string, errorMessage: string | null) => void;
     fieldKey?: string;
@@ -36,6 +41,7 @@ const formatCommittedValue = (value: number, blankWhenZero: boolean): string => 
  */
 export const BufferedNumericInput: React.FC<BufferedNumericInputProps> = ({
     value,
+    kind,
     onCommit,
     onValidityChange,
     fieldKey = '',
@@ -53,7 +59,28 @@ export const BufferedNumericInput: React.FC<BufferedNumericInputProps> = ({
     inputProps
 }) => {
     const [focused, setFocused] = useState(false);
-    const [draft, setDraft] = useState(() => formatCommittedValue(value, displayBlankWhenZero));
+    const [draft, setDraftState] = useState(() => formatCommittedValue(value, displayBlankWhenZero));
+    const draftRef = useRef(draft);
+    /** True from the first keystroke until the raw text has been accepted or reverted. */
+    const dirtyRef = useRef(false);
+    const composingRef = useRef(false);
+    const commitRef = useRef<() => string | null>(() => null);
+    const session = useContext(NumericEditSessionContext);
+    const sessionId = useId();
+
+    const setDraft = (next: string) => {
+        draftRef.current = next;
+        setDraftState(next);
+    };
+    const setDirty = (dirty: boolean) => {
+        dirtyRef.current = dirty;
+        session?.setPending(sessionId, dirty);
+    };
+
+    useEffect(() => {
+        if (!session) return undefined;
+        return session.register(sessionId, { commit: () => commitRef.current() });
+    }, [session, sessionId]);
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
@@ -77,7 +104,12 @@ export const BufferedNumericInput: React.FC<BufferedNumericInputProps> = ({
         }
     };
 
-    const validateAndCommit = (rawText: string): boolean => {
+    /** Returns the validation error, or null once the raw text has been accepted. */
+    const validateAndCommit = (rawText: string): string | null => {
+        const reject = (message: string) => {
+            publishError(message);
+            return message;
+        };
         const result = parseLocalizedNumberStrict(rawText, { locale, allowNegative });
         if (result.status === 'EMPTY') {
             publishError(null);
@@ -85,31 +117,38 @@ export const BufferedNumericInput: React.FC<BufferedNumericInputProps> = ({
                 onCommit(emptyValue);
             }
             setDraft(formatCommittedValue(emptyValue, displayBlankWhenZero));
-            return true;
+            setDirty(false);
+            return null;
         }
         if (result.status === 'AMBIGUOUS' || result.status === 'INVALID') {
-            publishError(result.reason);
-            return false;
+            return reject(result.reason);
         }
         if (min !== undefined && result.value < min) {
-            publishError(`القيمة يجب ألا تقل عن ${min}.`);
-            return false;
+            return reject(`القيمة يجب ألا تقل عن ${min}.`);
         }
         if (max !== undefined && result.value > max) {
-            publishError(`القيمة يجب ألا تتجاوز ${max}.`);
-            return false;
+            return reject(`القيمة يجب ألا تتجاوز ${max}.`);
         }
+        const domainError = validateNumericDomain(result.normalized, kind);
+        if (domainError) return reject(domainError);
         publishError(null);
         if (result.value !== value) {
             onCommit(result.value);
         }
         setDraft(normalizeArabicDigitsText(rawText).trim());
-        return true;
+        setDirty(false);
+        return null;
+    };
+
+    commitRef.current = () => {
+        if (composingRef.current) return 'أكمل إدخال القيمة قبل الحفظ.';
+        return dirtyRef.current ? validateAndCommit(draftRef.current) : null;
     };
 
     const handleChange = (event: React.ChangeEvent<HTMLInputElement>) => {
         const nextDraft = event.target.value;
         setDraft(nextDraft);
+        setDirty(true);
         if (error) {
             // Clear stale error proactively only if current draft parses cleanly or is empty.
             const probe = parseLocalizedNumberStrict(nextDraft, { locale, allowNegative });
@@ -128,7 +167,7 @@ export const BufferedNumericInput: React.FC<BufferedNumericInputProps> = ({
 
     const handleBlur = () => {
         setFocused(false);
-        validateAndCommit(draft);
+        if (dirtyRef.current) validateAndCommit(draftRef.current);
     };
 
     const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
@@ -137,11 +176,11 @@ export const BufferedNumericInput: React.FC<BufferedNumericInputProps> = ({
             event.preventDefault();
             publishError(null);
             setDraft(formatCommittedValue(value, displayBlankWhenZero));
+            setDirty(false);
             return;
         }
         if (event.key === 'Enter') {
-            const ok = validateAndCommit(draft);
-            if (!ok) {
+            if (dirtyRef.current && validateAndCommit(draftRef.current)) {
                 event.preventDefault();
                 return;
             }
@@ -166,6 +205,13 @@ export const BufferedNumericInput: React.FC<BufferedNumericInputProps> = ({
                 onFocus={handleFocus}
                 onBlur={handleBlur}
                 onChange={handleChange}
+                onCompositionStart={() => {
+                    composingRef.current = true;
+                    setDirty(true);
+                }}
+                onCompositionEnd={() => {
+                    composingRef.current = false;
+                }}
                 onKeyDown={handleKeyDown}
             />
             {error && (

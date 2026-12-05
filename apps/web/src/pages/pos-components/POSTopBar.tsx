@@ -64,7 +64,9 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
     const [busyItemId, setBusyItemId] = useState<string | null>(null);
     const loadGenerationRef = useRef(0);
 
-    const canViewBranchOps = hasPermission(PERMISSIONS.POS_SESSION_ADMIN_CLOSE) || user?.role === 'ADMIN';
+    const isAdmin = user?.role === 'ADMIN';
+    // Viewing other users' records follows the view permission; acting on them stays administrative.
+    const canViewBranchOps = hasPermission(PERMISSIONS.POS_SESSION_VIEW_ALL) || isAdmin;
     const scopeKey = `${apiUrl}|${runtimeConfig.serverInstallationId || ''}|${user?.id ?? ''}|${session?.branchId ?? user?.branch_id ?? ''}|${session?.id ?? ''}|${canViewBranchOps ? '1' : '0'}`;
 
     const loadPendingCenter = useCallback(async () => {
@@ -86,8 +88,9 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
             const databaseEpoch = runtimeScope?.databaseEpoch || '';
 
             if (!installationId || !databaseEpoch || databaseEpoch === 'unknown' || branchId <= 0) {
+                // An unverified scope is not the same as having nothing pending.
                 setPendingItems([]);
-                setStorageError(null);
+                setStorageError('تعذر التحقق من العمليات المحلية.');
                 return;
             }
 
@@ -138,7 +141,7 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
     const isOnline = connectionSnapshot.state === 'CONNECTED';
     const totalPendingCount = pendingItems.length;
     const hasCriticalAttention = Boolean(storageError)
-        || pendingItems.some(item => item.bucket === 'needsReview' || item.bucket === 'uncertain');
+        || pendingItems.some(item => item.bucket === 'needsReview' || item.bucket === 'uncertain' || item.bucket === 'restoreBlocked');
 
     const groupedOperations = useMemo(() => {
         const buckets: Record<OperationBucketKey, UnifiedPendingCenterItem[]> = {
@@ -146,7 +149,8 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
             syncing: [],
             needsApproval: [],
             uncertain: [],
-            needsReview: []
+            needsReview: [],
+            restoreBlocked: []
         };
 
         for (const item of pendingItems) {
@@ -165,7 +169,8 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
         { key: 'syncing', title: t('pos.pendingCenter.syncing', 'قيد المزامنة'), variant: 'info' },
         { key: 'needsApproval', title: t('pos.pendingCenter.needsApproval', 'تحتاج موافقة'), variant: 'warning' },
         { key: 'uncertain', title: t('pos.pendingCenter.uncertain', 'غير محسومة'), variant: 'warning' },
-        { key: 'needsReview', title: t('pos.pendingCenter.needsReview', 'تحتاج مراجعة'), variant: 'danger' }
+        { key: 'needsReview', title: t('pos.pendingCenter.needsReview', 'تحتاج مراجعة'), variant: 'danger' },
+        { key: 'restoreBlocked', title: t('pos.pendingCenter.restoreBlocked', 'محجوبة بسبب استعادة البيانات'), variant: 'danger' }
     ];
 
     const connectionLabel = connectionSnapshot.state === 'CONNECTED'
@@ -215,7 +220,7 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
                     <span className={`pos-topbar__server-dot ${!isOnline ? 'pos-topbar__server-dot--offline' : ''}`} />
                     {connectionLabel}
                 </div>
-                {totalPendingCount > 0 && (
+                {(totalPendingCount > 0 || storageError) && (
                     <button
                         type="button"
                         className={`pos-topbar__sync-status ${hasCriticalAttention ? 'pos-topbar__sync-status--attention' : ''}`}
@@ -224,7 +229,7 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
                         onClick={() => setShowOutboxModal(true)}
                     >
                         <span className="pos-topbar__sync-icon">↻</span>
-                        <span><bdi dir="ltr">{totalPendingCount}</bdi></span>
+                        <span><bdi dir="ltr">{storageError ? '؟' : totalPendingCount}</bdi></span>
                     </button>
                 )}
                 <div className="pos-topbar__time">
@@ -300,10 +305,11 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
                                         {items.map((item) => {
                                             const entry = item.outboxEntry;
                                             const op = item.financialOp;
-                                            const titleLabel = op
-                                                ? (OPERATION_TYPE_LABELS[op.operationType] || op.operationType)
+                                            const operationType = op?.operationType || item.blockedSummary?.operationType;
+                                            const titleLabel = operationType
+                                                ? (OPERATION_TYPE_LABELS[operationType] || operationType)
                                                 : t('pos.pendingCenter.offlineOrder', 'طلب محلي');
-                                            const timestamp = op?.updatedAt || op?.createdAt || entry?.createdAt || new Date().toISOString();
+                                            const timestamp = op?.updatedAt || op?.createdAt || entry?.createdAt || item.blockedSummary?.createdAt || new Date().toISOString();
                                             const rawAmount = typeof op?.payload?.amount === 'number'
                                                 ? op.payload.amount
                                                 : undefined;
@@ -345,7 +351,7 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
                                                                 onClick={async () => {
                                                                     setBusyItemId(item.compositeKey);
                                                                     try {
-                                                                        await retryOutboxEntry(entry.id);
+                                                                        await retryOutboxEntry(entry.id, { isAdmin });
                                                                         await loadPendingCenter();
                                                                     } catch (err: any) {
                                                                         toast.error(err?.message || 'تعذر إعادة إرسال العملية.');
@@ -374,7 +380,7 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
                                                                     if (!approved) return;
                                                                     setBusyItemId(item.compositeKey);
                                                                     try {
-                                                                        await discardOutboxEntry(entry.id);
+                                                                        await discardOutboxEntry(entry.id, undefined, { isAdmin });
                                                                         await loadPendingCenter();
                                                                     } catch (err: any) {
                                                                         toast.error(err?.message || 'تعذر إغلاق العملية.');

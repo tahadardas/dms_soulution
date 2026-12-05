@@ -79,7 +79,8 @@ const PurchaseInvoiceSchema = z.object({
     lines: z.array(InvoiceLineSchema).min(1),
     notes: optionalTextSchema,
     discount_amount: optionalNumberSchema,
-    landed_cost_amount: optionalNumberSchema
+    landed_cost_amount: optionalNumberSchema,
+    clientOperationUuid: z.string().uuid().optional()
 }).passthrough();
 
 const SalesInvoiceSchema = z.object({
@@ -89,7 +90,12 @@ const SalesInvoiceSchema = z.object({
     date: z.string().min(1),
     lines: z.array(InvoiceLineSchema).min(1),
     notes: optionalTextSchema,
-    discount_amount: optionalNumberSchema
+    discount_amount: optionalNumberSchema,
+    clientOperationUuid: z.string().uuid().optional()
+}).passthrough();
+
+const InvoicePostSchema = z.object({
+    clientOperationUuid: z.string().uuid().optional()
 }).passthrough();
 
 const ReversalReasonSchema = z.object({
@@ -377,11 +383,13 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
         const userId = request.user!.userId;
+        const body = parseBody(InvoicePostSchema, request.body ?? {}, reply);
+        if (!body) return;
         try {
             const existing = service.getPurchaseInvoice(id) as any;
             if (!existing) return sendAppError(reply, new Error('Invoice not found'), 404);
             accessScope.assertBranchAccess(userId, existing.branch_id);
-            return service.postPurchaseInvoice(id, userId);
+            return service.postPurchaseInvoice(id, userId, body.clientOperationUuid);
         } catch (err: any) {
             return sendAppError(reply, err, 400);
         }
@@ -475,11 +483,13 @@ export async function invoiceRoutes(fastify: FastifyInstance) {
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
         const userId = request.user!.userId;
+        const body = parseBody(InvoicePostSchema, request.body ?? {}, reply);
+        if (!body) return;
         try {
             const existing = service.getSalesInvoice(id) as any;
             if (!existing) return sendAppError(reply, new Error('Invoice not found'), 404);
             accessScope.assertBranchAccess(userId, existing.branch_id);
-            return service.postSalesInvoice(id, userId);
+            return service.postSalesInvoice(id, userId, body.clientOperationUuid);
         } catch (err: unknown) {
             return sendAppError(reply, err, 400);
         }

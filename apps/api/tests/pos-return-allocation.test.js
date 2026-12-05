@@ -913,3 +913,48 @@ test('1.4.25 FIN-08: historical account resolution isolates branch journals, ign
 
     db.close();
 });
+
+test('1.4.26 FIX-03: equal-amount account pairs and an unproven branch are never resolved by guessing', () => {
+    const { db, admin } = createDb();
+    const { AccountingService } = require('../src/services/accountingService');
+    const accounting = new AccountingService(db);
+    const posService = new POSService(db);
+    const addAccount = (code, name, type) => Number(db.prepare('INSERT INTO accounts (code, name, type) VALUES (?, ?, ?)').run(code, name, type).lastInsertRowid);
+    const cashId = Number(db.prepare("SELECT id FROM accounts WHERE code = '1010'").get().id);
+    const salesId = Number(db.prepare("SELECT id FROM accounts WHERE code = '4100'").get().id);
+    const cogsA = addAccount('5997', 'COGS A', 'EXPENSE');
+    const cogsB = addAccount('5998', 'Expense B', 'EXPENSE');
+    const stockA = addAccount('1997', 'Stock A', 'ASSET');
+    const stockB = addAccount('1998', 'Asset B', 'ASSET');
+    const product = makeProduct(db, 'Equal Pair Drink', 'FIX03-PAIR', 10000, 400);
+    seedProductStock(db, product, 5, 400);
+    const session = openSession(posService, admin);
+
+    const saved = db.prepare("SELECT value FROM settings WHERE key = 'accounting'").get();
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('accounting', ?)")
+        .run(JSON.stringify({ ...(saved ? JSON.parse(saved.value) : {}), postingPolicy: 'MANUAL' }));
+    const order = posService.createOrder({ sessionId: session.id, items: [{ productId: product, quantity: 1 }], paymentMethod: 'CASH' }, admin.id);
+    const entry = accounting.createJournalEntry({
+        date: '2026-06-01', description: 'Two equal pairs', source_type: 'POS_SALES', source_id: order.orderId, branch_id: 1,
+        lines: [
+            { account_id: cashId, debit: 10000, credit: 0 },
+            { account_id: salesId, debit: 0, credit: 10000 },
+            { account_id: cogsA, debit: 400, credit: 0 },
+            { account_id: stockA, debit: 0, credit: 400 },
+            { account_id: cogsB, debit: 400, credit: 0 },
+            { account_id: stockB, debit: 0, credit: 400 }
+        ]
+    });
+    accounting.postEntry(entry.id);
+
+    const resolve = (row) => posService.resolveAccountsFromOriginalJournals(row, { requireInventoryAccounts: true });
+    assert.throws(
+        () => resolve({ id: order.orderId, branch_id: 1 }),
+        (err) => err.code === 'HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED' && err.details?.reason === 'ambiguous_historical_inventory_account'
+    );
+    // A caller-supplied branch is not proof for an order the database does not hold
+    assert.throws(
+        () => resolve({ id: 'missing-order', branch_id: 1 }),
+        (err) => err.code === 'HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED' && err.details?.reason === 'unproven_order_branch'
+    );
+});

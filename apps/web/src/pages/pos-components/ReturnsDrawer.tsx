@@ -24,7 +24,8 @@ import { generateOperationUuid } from '../../lib/operationUuid';
 import {
     ensureServerIdentityInfo,
     requireVerifiedServerIdentity,
-    resolveActiveApiBaseUrl
+    resolveActiveApiBaseUrl,
+    dispatchOwnedFinancialOperation
 } from '../../services/outboxSyncService';
 
 interface ReturnRequest {
@@ -225,7 +226,6 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
         submitLockRef.current = true;
         setLoading(true);
         setFormError('');
-        let operationId = pendingReturnOp?.operationId;
         try {
             const baseUrl = resolveActiveApiBaseUrl();
             const identity = await requireVerifiedServerIdentity(baseUrl, { requireLiveIdentity: true });
@@ -249,7 +249,6 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
                 requiresApproval: Boolean(managerCreds || pendingReturnOp?.requiresApproval),
                 existingOperationId: pendingReturnOp?.operationId
             });
-            operationId = operation.operationId;
             setPendingReturnOp(operation);
 
             if (blockedByUnresolved) {
@@ -263,7 +262,7 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
                         `/operations/POS_RETURN/${encodeURIComponent(operation.operationId)}`
                     );
                     if (lookup?.status === 'COMMITTED') {
-                        await pendingFinancialOperationService.markCommitted(operation.operationId, lookup.result || lookup, { reconciliationVerified: true });
+                        await pendingFinancialOperationService.applyServerLookup(operation.operationId, lookup);
                         setPendingReturnOp(null);
                         setApprovalModal({ isOpen: false, description: '', error: '' });
                         toast.success(t('toast.pos.returnProcessed'));
@@ -274,7 +273,7 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
                         return;
                     }
                     if (lookup?.status === 'REJECTED') {
-                        await pendingFinancialOperationService.markRejected(operation.operationId, lookup.errorCode, { serverConfirmedRejection: true });
+                        await pendingFinancialOperationService.applyServerLookup(operation.operationId, lookup);
                         setPendingReturnOp(null);
                         setFormError(lookup.errorCode || t('errors.pos.returnFailed'));
                         return;
@@ -294,24 +293,20 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
             }
 
             try {
-                const result = await api<{
+                const { result } = await dispatchOwnedFinancialOperation<{
                     printJobs?: Array<{ id: string; type: string }>;
                     printErrors?: Array<{ type: string; message: string }>;
-                }>('/pos/returns', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'X-DMS-Database-Epoch': operation.databaseEpoch,
-                        'X-DMS-Installation-Id': operation.installationId
-                    },
-                    body: JSON.stringify({
+                }>({
+                    operationId: operation.operationId,
+                    lease: returnLease,
+                    path: '/pos/returns',
+                    body: {
                         ...sendPayload,
                         clientOperationUuid: operation.operationId,
                         managerUsername: managerCreds?.managerUsername,
                         managerPassword: managerCreds?.managerPassword
-                    })
+                    }
                 });
-                await pendingFinancialOperationService.markCommitted(operation.operationId, result, returnLease);
                 setPendingReturnOp(null);
                 setApprovalModal({ isOpen: false, description: '', error: '' });
                 toast.success(t('toast.pos.returnProcessed'));
@@ -363,38 +358,12 @@ export const ReturnsDrawer: React.FC<ReturnsDrawerProps> = ({
                 return;
             }
         } catch (err: any) {
+            // Send failures are recorded by the attempt that owns the lease (above). Nothing reaching
+            // this point may change the operation state; an unrecorded attempt expires into UNCERTAIN.
             const msg = err?.message || '';
-            const isManagerRequired = err?.code === 'MANAGER_APPROVAL_REQUIRED'
-                || err?.data?.code === 'MANAGER_APPROVAL_REQUIRED'
-                || msg.includes('يتطلب موافقة مدير')
-                || msg.includes('تتطلب موافقة مدير')
-                || msg.includes('موافقة مدير')
-                || msg.includes('manager approval')
-                || msg.includes('Manager approval');
-            if (isManagerRequired) {
-                if (operationId) {
-                    const updated = await pendingFinancialOperationService.markUncertain(operationId, 'MANAGER_APPROVAL_REQUIRED', true);
-                    if (updated) setPendingReturnOp(updated);
-                }
-                setApprovalModal({
-                    isOpen: true,
-                    description: msg,
-                    error: ''
-                });
-            } else if (isUncertainSubmissionError(err)) {
-                if (operationId) {
-                    const updated = await pendingFinancialOperationService.markUncertain(operationId, err?.code || 'OPERATION_UNCERTAIN');
-                    if (updated) setPendingReturnOp(updated);
-                }
+            if (isUncertainSubmissionError(err)) {
                 setFormError(t('errors.api.codes.operationUncertain', 'لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.'));
             } else {
-                if (operationId && isDefinitePreCommitRejection(err)) {
-                    await pendingFinancialOperationService.markRejected(operationId, err?.code);
-                    setPendingReturnOp(null);
-                } else if (operationId && (err?.code === 'DATABASE_EPOCH_MISMATCH' || err?.code === 'DATABASE_EPOCH_UNVERIFIED')) {
-                    const updated = await pendingFinancialOperationService.markNeedsAttention(operationId, err.code);
-                    if (updated) setPendingReturnOp(updated);
-                }
                 if (approvalModal.isOpen) {
                     setApprovalModal(prev => ({ ...prev, error: msg || t('errors.pos.returnFailed') }));
                 }

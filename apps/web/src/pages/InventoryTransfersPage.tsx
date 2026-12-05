@@ -19,7 +19,8 @@ import { generateOperationUuid } from '../lib/operationUuid';
 import {
     ensureServerIdentityInfo,
     requireVerifiedServerIdentity,
-    resolveActiveApiBaseUrl
+    resolveActiveApiBaseUrl,
+    dispatchOwnedFinancialOperation
 } from '../services/outboxSyncService';
 import '../styles/InventoryTransfersPage.css';
 
@@ -113,12 +114,12 @@ export const InventoryTransfersPage: React.FC = () => {
                 `/operations/INVENTORY_TRANSFER/${encodeURIComponent(pendingOp.operationId)}`
             );
             if (lookup?.status === 'COMMITTED') {
-                await pendingFinancialOperationService.markCommitted(pendingOp.operationId, lookup, { reconciliationVerified: true });
+                await pendingFinancialOperationService.applyServerLookup(pendingOp.operationId, lookup);
                 setPendingOp(null);
                 toast.success(t('toast.inventory.transferCreated'));
                 loadRecent();
             } else if (lookup?.status === 'REJECTED') {
-                await pendingFinancialOperationService.markRejected(pendingOp.operationId, lookup.errorCode, { serverConfirmedRejection: true });
+                await pendingFinancialOperationService.applyServerLookup(pendingOp.operationId, lookup);
                 setPendingOp(null);
                 setError(t('errors.api.codes.operationUncertain', 'تم رفض التحويل السابق على الخادم، يمكنك البدء بعملية جديدة.'));
             } else {
@@ -191,19 +192,15 @@ export const InventoryTransfersPage: React.FC = () => {
                 throw new Error('SUBMISSION_LEASE_MISMATCH');
             }
 
-            const res = await api('/inventory/transfers', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-DMS-Database-Epoch': operation.databaseEpoch,
-                    'X-DMS-Installation-Id': operation.installationId
-                },
-                body: JSON.stringify({
+            await dispatchOwnedFinancialOperation({
+                operationId: operation.operationId,
+                lease: transferLease,
+                path: '/inventory/transfers',
+                body: {
                     ...sendPayload,
                     clientOperationUuid: operation.operationId
-                })
+                }
             });
-            await pendingFinancialOperationService.markCommitted(operation.operationId, res, transferLease);
             setPendingOp(null);
             toast.success(t('toast.inventory.transferCreated'));
             setQuantity('1');

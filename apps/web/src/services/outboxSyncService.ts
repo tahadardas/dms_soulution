@@ -1,4 +1,20 @@
-import { outboxStore, OutboxEntry, OutboxScope, buildOutboxScopeKey } from './outboxStore';
+import {
+    outboxStore,
+    OutboxEntry,
+    OutboxScope,
+    buildOutboxScopeKey,
+    type AttemptLease,
+    type DurableQueueResult,
+    type OutboxBookkeeping
+} from './outboxStore';
+import { fingerprintFinancialPayload, sanitizeFinancialOperationPayload, canonicalizeFinancialPayload } from './financialPayload';
+import {
+    buildDispatchResponseProof,
+    buildServerLookupProof,
+    type ServerOperationLookup,
+    type ServerReconciliationProof,
+    type TransitionRequest
+} from './financialStateEngine';
 import { ApiError, apiFetch, NetworkError } from '../lib/api';
 import { getDefaultApiBaseUrl } from '../config/apiConfig';
 import { readAuthSession } from '../lib/authSessionStorage';
@@ -450,6 +466,15 @@ export function onOutboxCountsChanged(cb: (counts: OutboxCounts) => void): () =>
     };
 }
 
+/** A badge refresh failing must never be reported as a failed durable write. */
+async function emitPendingCountSafely(): Promise<void> {
+    try {
+        await emitPendingCount();
+    } catch (error) {
+        console.warn('[outbox] pending counters could not be refreshed', error);
+    }
+}
+
 async function emitPendingCount(): Promise<void> {
     const counts: OutboxCounts = await outboxStore.countAllPendingAndAttention();
     for (const cb of onSyncCallbacks) cb(counts.pending);
@@ -471,8 +496,9 @@ export async function saveOrderOffline(
         error?: string;
         intentId?: string;
         atomicWithOperation?: boolean;
+        lease?: AttemptLease;
     }
-): Promise<void> {
+): Promise<DurableQueueResult> {
     const cleanData = sanitizeOrderOutboxPayload(orderData);
     const resolvedScope = scope || (() => {
         const runtime = runtimeScopeProvider?.();
@@ -495,16 +521,25 @@ export async function saveOrderOffline(
         errorCode: options?.errorCode,
         error: options?.error
     };
-    if (options?.atomicWithOperation && typeof indexedDB !== 'undefined') {
-        await outboxStore.saveEntryWithUncertainOperation(
-            entry,
-            options?.errorCode || (options?.requiresApproval ? 'MANAGER_APPROVAL_REQUIRED' : 'OPERATION_UNCERTAIN'),
-            options?.requiresApproval
-        );
-    } else {
-        await outboxStore.add(entry);
+    const outcome = await persistQueueEntry(entry, options?.atomicWithOperation, {
+        errorCode: options?.errorCode || (options?.requiresApproval ? 'MANAGER_APPROVAL_REQUIRED' : 'OPERATION_UNCERTAIN'),
+        requiresApproval: options?.requiresApproval,
+        lease: options?.lease
+    });
+    await emitPendingCountSafely();
+    return outcome;
+}
+
+async function persistQueueEntry(
+    entry: OutboxEntry,
+    atomicWithOperation: boolean | undefined,
+    options: { errorCode: string; requiresApproval?: boolean; lease?: AttemptLease }
+): Promise<DurableQueueResult> {
+    if (atomicWithOperation) {
+        return outboxStore.saveEntryWithUncertainOperation(entry, options.errorCode, options.requiresApproval, options.lease);
     }
-    await emitPendingCount();
+    await outboxStore.add(entry);
+    return { status: 'QUEUED', operationId: entry.clientOrderUuid };
 }
 
 export async function saveAddItemsOffline(
@@ -512,8 +547,8 @@ export async function saveAddItemsOffline(
     items: Record<string, unknown>,
     clientOperationUuid: string,
     scope?: OutboxScope,
-    options?: { atomicWithOperation?: boolean; errorCode?: string }
-): Promise<void> {
+    options?: { atomicWithOperation?: boolean; errorCode?: string; lease?: AttemptLease }
+): Promise<DurableQueueResult> {
     const cleanData = sanitizeAddItemsOutboxPayload(items);
     const resolvedScope = scope || (() => {
         const runtime = runtimeScopeProvider?.();
@@ -533,12 +568,12 @@ export async function saveAddItemsOffline(
         scope: resolvedScope,
         scopeKey: resolvedScope ? buildOutboxScopeKey(resolvedScope) : undefined
     };
-    if (options?.atomicWithOperation && typeof indexedDB !== 'undefined') {
-        await outboxStore.saveEntryWithUncertainOperation(entry, options?.errorCode || 'OPERATION_UNCERTAIN');
-    } else {
-        await outboxStore.add(entry);
-    }
-    await emitPendingCount();
+    const outcome = await persistQueueEntry(entry, options?.atomicWithOperation, {
+        errorCode: options?.errorCode || 'OPERATION_UNCERTAIN',
+        lease: options?.lease
+    });
+    await emitPendingCountSafely();
+    return outcome;
 }
 
 function getAccessToken(): string | null {
@@ -607,29 +642,14 @@ async function lookupEntryOperationStatus(
     token: string,
     operationType: FinancialOperationType,
     operationId: string
-): Promise<{ status: 'COMMITTED' | 'PENDING' | 'REJECTED' | 'NOT_FOUND'; result?: Record<string, unknown>; errorCode?: string }> {
+): Promise<ServerOperationLookup> {
     try {
-        const res = await apiFetch<{
-            found?: boolean;
-            status?: 'COMMITTED' | 'PENDING' | 'REJECTED' | 'NOT_FOUND';
-            result?: Record<string, unknown>;
-            errorCode?: string;
-        }>(
+        return await apiFetch<ServerOperationLookup>(
             baseUrl,
             `/operations/${encodeURIComponent(operationType)}/${encodeURIComponent(operationId)}`,
             { method: 'GET', skipAuthRefresh: true },
             token
         );
-        if (res?.status === 'COMMITTED' || res?.found) {
-            return { status: 'COMMITTED', result: res.result || {} };
-        }
-        if (res?.status === 'REJECTED') {
-            return { status: 'REJECTED', errorCode: res.errorCode };
-        }
-        if (res?.status === 'PENDING') {
-            return { status: 'PENDING' };
-        }
-        return { status: 'NOT_FOUND' };
     } catch (err) {
         if (err instanceof ApiError && err.status === 404) {
             return { status: 'NOT_FOUND' };
@@ -638,40 +658,177 @@ async function lookupEntryOperationStatus(
     }
 }
 
+const entryOperationType = (entry: OutboxEntry): FinancialOperationType =>
+    entry.kind === 'add-items' ? 'POS_ADD_ITEMS' : 'POS_ORDER';
+
+const entryIdentity = (entry: OutboxEntry) => ({
+    operationId: entry.clientOrderUuid,
+    operationType: entryOperationType(entry),
+    installationId: entry.scope?.installationId ?? '',
+    databaseEpoch: entry.scope?.databaseEpoch ?? '',
+    branchId: Number(entry.scope?.branchId)
+});
+
+/** Applies a settled server answer to the queued entry. Returns false while the outcome is open. */
+async function settleEntryFromLookup(entry: OutboxEntry, lookup: ServerOperationLookup): Promise<boolean> {
+    const proof = buildServerLookupProof(entryIdentity(entry), lookup);
+    if (!proof) return false;
+    if (proof.outcome === 'COMMITTED') {
+        await finalizeOutboxOperation(entry, proof);
+        return true;
+    }
+    const code = proof.errorCode || 'REJECTED';
+    await outboxStore.recordAttemptOutcome(
+        entry.id,
+        { target: 'REJECTED', proof },
+        { status: 'needs-attention', errorCode: 'REJECTED', error: code, lastAttemptAt: new Date().toISOString() },
+        code
+    );
+    return true;
+}
+
 async function finalizeOutboxOperation(
     entry: OutboxEntry,
-    result: Record<string, unknown>
+    proof: ServerReconciliationProof
 ): Promise<void> {
-    const syncedAt = new Date().toISOString();
-    if (typeof indexedDB !== 'undefined') {
-        await outboxStore.finalizeOperationInSingleTransaction(
-            entry.id,
-            entry.clientOrderUuid,
-            result,
-            syncedAt
-        );
-        return;
+    await outboxStore.finalizeOperationInSingleTransaction(entry.id, proof, new Date().toISOString());
+}
+
+export class DispatchRefusedError extends Error {
+    readonly code = 'DISPATCH_REFUSED';
+    constructor(readonly reason: string) {
+        super(`DISPATCH_REFUSED:${reason}`);
+        this.name = 'DispatchRefusedError';
     }
-    await outboxStore.update(entry.id, {
-        status: 'synced',
-        syncedAt,
-        serverResult: result,
-        error: undefined,
-        errorCode: undefined,
-        nextRetryAt: undefined
-    });
-    const op = await pendingFinancialOperationService.getById(entry.clientOrderUuid);
-    if (op) {
-        if (op.status === 'DRAFT' || op.status === 'UNCERTAIN') {
-            await pendingFinancialOperationService.markCommitted(entry.clientOrderUuid, result, {
-                reconciliationVerified: true
-            });
-        } else {
-            await pendingFinancialOperationService.markCommitted(entry.clientOrderUuid, result, {
-                reconciliationVerified: true
-            });
+}
+
+export interface OwnedDispatchRequest {
+    operationId: string;
+    lease: { ownerId: string; attemptId: string };
+    path: string;
+    /** The wire body. Any field also present in the frozen operation payload must equal it. */
+    body: Record<string, unknown>;
+    baseUrl?: string;
+    timeoutMs?: number;
+    /** Extra conditions of the caller (sync cycle identity, cross-tab lock) checked before each send. */
+    assertStillValid?: () => Promise<boolean>;
+    refreshAuth?: ((baseUrl: string) => Promise<string | null>) | null;
+    /** Persists a confirmed success. Defaults to committing the pending operation. */
+    commit?: (proof: ServerReconciliationProof) => Promise<unknown>;
+}
+
+const DEFAULT_DISPATCH_TIMEOUT_MS = 30_000;
+const LEASE_SAFETY_MARGIN_MS = 5_000;
+const RUNTIME_SCOPED_TYPES = new Set<FinancialOperationType>(['POS_ORDER', 'POS_ADD_ITEMS']);
+
+async function authorizeDispatch(request: OwnedDispatchRequest, baseUrl: string, token: string | null): Promise<PendingFinancialOperation> {
+    if (!token) throw new DispatchRefusedError('AUTH_SESSION_MISSING');
+    if (request.assertStillValid && !(await request.assertStillValid())) {
+        throw new DispatchRefusedError('CYCLE_NO_LONGER_VALID');
+    }
+    let operation = await pendingFinancialOperationService.getById(request.operationId);
+    if (!verifyOwnedActiveLease(operation, request.lease.ownerId, request.lease.attemptId)) {
+        throw new DispatchRefusedError('SUBMISSION_LEASE_MISMATCH');
+    }
+    const identity = await ensureServerIdentityInfo(baseUrl, { preferCached: true });
+    if (identity?.installationId !== operation.installationId || identity.databaseEpoch !== operation.databaseEpoch) {
+        throw new DispatchRefusedError('DATABASE_IDENTITY_CHANGED');
+    }
+    const sessionUser = readAuthSession<{ id?: number | string }>(
+        typeof sessionStorage !== 'undefined' ? sessionStorage : undefined
+    ).user;
+    if (sessionUser?.id !== undefined && Number(sessionUser.id) !== Number(operation.userId)) {
+        throw new DispatchRefusedError('USER_CHANGED');
+    }
+    const runtime = RUNTIME_SCOPED_TYPES.has(operation.operationType) ? runtimeScopeProvider?.() : null;
+    if (runtime && (
+        Number(runtime.userId) !== Number(operation.userId)
+        || Number(runtime.branchId) !== Number(operation.branchId)
+        || (operation.stationId && runtime.stationId !== operation.stationId)
+        || (operation.sessionId && runtime.sessionId !== operation.sessionId)
+    )) {
+        throw new DispatchRefusedError('SCOPE_CHANGED');
+    }
+    assertFrozenPayload(operation, request.body);
+    const required = (request.timeoutMs ?? DEFAULT_DISPATCH_TIMEOUT_MS) + LEASE_SAFETY_MARGIN_MS;
+    if ((operation.submissionLeaseUntil || 0) - Date.now() < required) {
+        operation = await pendingFinancialOperationService.renewSubmissionLease(
+            request.operationId,
+            { ...request.lease, leaseTtlMs: required + LEASE_SAFETY_MARGIN_MS }
+        );
+        if (!verifyOwnedActiveLease(operation, request.lease.ownerId, request.lease.attemptId)) {
+            throw new DispatchRefusedError('SUBMISSION_LEASE_MISMATCH');
         }
     }
+    return operation;
+}
+
+function assertFrozenPayload(operation: PendingFinancialOperation, body: Record<string, unknown>): void {
+    if (fingerprintFinancialPayload(operation.operationType, operation.payload) !== operation.payloadFingerprint) {
+        throw new DispatchRefusedError('FROZEN_PAYLOAD_ALTERED');
+    }
+    // Compare through the wire format so omitted and undefined fields are treated alike.
+    const wire = sanitizeFinancialOperationPayload(
+        operation.operationType,
+        JSON.parse(JSON.stringify(body)) as Record<string, unknown>
+    );
+    for (const [key, value] of Object.entries(wire)) {
+        if (key in operation.payload && canonicalizeFinancialPayload(value) !== canonicalizeFinancialPayload(operation.payload[key])) {
+            throw new DispatchRefusedError(`PAYLOAD_MISMATCH:${key}`);
+        }
+    }
+}
+
+/**
+ * The only path that POSTs a tracked financial operation. Ownership, identity, scope and the frozen
+ * payload are re-verified before the first send and again before the send that follows an auth
+ * refresh. A timeout proves nothing; the caller keeps the same operation id.
+ */
+export async function dispatchOwnedFinancialOperation<T = Record<string, unknown>>(
+    request: OwnedDispatchRequest
+): Promise<{ result: T; proof: ServerReconciliationProof }> {
+    const baseUrl = request.baseUrl ?? resolveActiveApiBaseUrl();
+    const timeoutMs = request.timeoutMs ?? DEFAULT_DISPATCH_TIMEOUT_MS;
+    const send = (operation: PendingFinancialOperation, token: string) => apiFetch<T>(baseUrl, request.path, {
+        method: 'POST',
+        body: JSON.stringify(request.body),
+        headers: {
+            'Content-Type': 'application/json',
+            'X-DMS-Database-Epoch': operation.databaseEpoch,
+            'X-DMS-Installation-Id': operation.installationId
+        },
+        timeoutMs,
+        skipAuthRefresh: true
+    }, token);
+
+    let token = getAccessToken();
+    let operation = await authorizeDispatch(request, baseUrl, token);
+    let result: T;
+    try {
+        result = await send(operation, token!);
+    } catch (error) {
+        const refresh = request.refreshAuth === undefined ? outboxAuthRefreshHandler : request.refreshAuth;
+        if (!(error instanceof ApiError && error.status === 401) || !refresh) throw error;
+        token = await refresh(baseUrl).catch(() => null);
+        if (!token) throw error;
+        try {
+            operation = await authorizeDispatch(request, baseUrl, token);
+        } catch (refusal) {
+            console.warn('[dispatch] retry after auth refresh refused', refusal);
+            throw error;
+        }
+        result = await send(operation, token);
+    }
+
+    const proof = buildDispatchResponseProof(operation, result);
+    try {
+        if (request.commit) await request.commit(proof);
+        else await pendingFinancialOperationService.markCommitted(request.operationId, result, { proof });
+    } catch (error) {
+        // The server confirmed the operation; a local write failure is reconciled by lookup later.
+        console.error('[dispatch] confirmed operation could not be recorded locally', error);
+    }
+    return { result, proof };
 }
 
 async function verifyCycleStillValid(
@@ -720,8 +877,12 @@ export async function recoverPendingFinancialOperations(
         return { enqueued, committed, flaggedAttention };
     }
 
-    const existingOutbox = typeof indexedDB !== 'undefined' ? await outboxStore.getAll() : [];
-    const outboxByOpId = new Set(existingOutbox.map(entry => entry.clientOrderUuid));
+    const outboxByOpId = new Set<string>();
+    if (typeof indexedDB !== 'undefined') {
+        for (const candidate of candidates) {
+            if (await outboxStore.get(candidate.operationId)) outboxByOpId.add(candidate.operationId);
+        }
+    }
     const baseUrl = resolveActiveApiBaseUrl();
     const token = getAccessToken();
 
@@ -781,7 +942,7 @@ export async function recoverPendingFinancialOperations(
                     error: 'بيانات الجلسة أو المحطة لهذه العملية غير مكتملة ولا يمكن إعادة إرسالها تلقائياً.'
                 };
                 if (typeof indexedDB !== 'undefined') {
-                    await outboxStore.saveEntryAndMarkNeedsAttention(unverifiedEntry, 'OUTBOX_SCOPE_UNVERIFIED');
+                    await outboxStore.saveEntryAndMarkNeedsAttention(unverifiedEntry, 'OUTBOX_SCOPE_UNVERIFIED', expiredLease);
                 } else {
                     await pendingFinancialOperationService.markNeedsAttention(op.operationId, 'OUTBOX_SCOPE_UNVERIFIED', expiredLease);
                 }
@@ -816,7 +977,8 @@ export async function recoverPendingFinancialOperations(
                 await outboxStore.saveEntryWithUncertainOperation(
                     recoveredEntry,
                     recoveredEntry.errorCode || 'OPERATION_UNCERTAIN',
-                    op.requiresApproval
+                    op.requiresApproval,
+                    expiredLease
                 );
             }
             outboxByOpId.add(op.operationId);
@@ -833,23 +995,19 @@ export async function recoverPendingFinancialOperations(
         const lookupPerm = canLookupEntryInCurrentEnvironment(opScope, currentScope);
         if (!lookupPerm.allowed || !token) continue;
         try {
-            const lookup = await lookupEntryOperationStatus(baseUrl, token, op.operationType, op.operationId);
-            if (lookup.status === 'COMMITTED') {
-                await pendingFinancialOperationService.markCommitted(op.operationId, lookup.result || {}, {
-                    reconciliationVerified: true
-                });
-                committed += 1;
-            } else if (lookup.status === 'REJECTED') {
-                await pendingFinancialOperationService.markRejected(op.operationId, lookup.errorCode, {
-                    serverConfirmedRejection: true,
-                    ...(expiredLease || {})
-                });
-            } else if (op.databaseEpoch !== currentScope.databaseEpoch) {
+            if (op.databaseEpoch !== currentScope.databaseEpoch) {
+                // A restored database cannot give evidence about an operation from another epoch.
                 await pendingFinancialOperationService.markNeedsAttention(op.operationId, 'DATABASE_EPOCH_MISMATCH', expiredLease);
                 flaggedAttention += 1;
+                continue;
             }
-        } catch {
-            // Keep uncertain until server verification succeeds
+            const lookup = await lookupEntryOperationStatus(baseUrl, token, op.operationType, op.operationId);
+            if (lookup.status === 'COMMITTED' || lookup.status === 'REJECTED') {
+                await pendingFinancialOperationService.applyServerLookup(op.operationId, lookup);
+                if (lookup.status === 'COMMITTED') committed += 1;
+            }
+        } catch (error) {
+            console.warn('[outbox] operation remains unconfirmed', error);
         }
     }
 
@@ -869,24 +1027,32 @@ async function performPendingOrderSync(
     const interrupted = await outboxStore.getAll('syncing');
     for (const entry of interrupted) {
         if (!(await isLeaseStillValid())) return;
-        const linkedOp = await pendingFinancialOperationService.getById(entry.clientOrderUuid).catch(() => null);
+        const linkedOp = await pendingFinancialOperationService.getById(entry.clientOrderUuid);
         if (linkedOp && hasActiveSubmissionLease(linkedOp)) {
             continue;
         }
-        await outboxStore.update(entry.id, { status: 'pending' });
+        const lease = linkedOp
+            ? { ownerId: linkedOp.submissionOwnerId, attemptId: linkedOp.submissionAttemptId ?? linkedOp.lastAttemptId }
+            : undefined;
+        await outboxStore.update(entry.id, { status: 'pending' }, lease);
     }
 
-    // Reconcile any previously synced outbox entries whose durable financial operation remained unresolved.
-    const alreadySynced = await outboxStore.getAll('synced');
-    for (const syncedEntry of alreadySynced) {
-        if (!(await isLeaseStillValid())) return;
-        try {
-            const linkedOp = await pendingFinancialOperationService.getById(syncedEntry.clientOrderUuid);
-            if (linkedOp && linkedOp.status !== 'COMMITTED' && linkedOp.status !== 'REJECTED') {
-                await finalizeOutboxOperation(syncedEntry, syncedEntry.serverResult || {});
+    // Entries already synced whose operation is still unresolved are settled from server evidence only.
+    // Driven by the unresolved operations so the synced history is never loaded.
+    if (initialScope && initialToken) {
+        for (const unresolved of await pendingFinancialOperationService.listUnresolvedScoped(initialScope as PendingCenterScope)) {
+            if (!(await isLeaseStillValid())) return;
+            if (unresolved.operationType !== 'POS_ORDER' && unresolved.operationType !== 'POS_ADD_ITEMS') continue;
+            const syncedEntry = await outboxStore.get(unresolved.operationId);
+            if (syncedEntry?.status !== 'synced') continue;
+            try {
+                await settleEntryFromLookup(
+                    syncedEntry,
+                    await lookupEntryOperationStatus(baseUrl, initialToken, unresolved.operationType, unresolved.operationId)
+                );
+            } catch (error) {
+                console.warn('[outbox] synced entry could not be reconciled yet', error);
             }
-        } catch {
-            // Skip if store is temporarily unavailable
         }
     }
 
@@ -926,25 +1092,13 @@ async function performPendingOrderSync(
         if (!lookupPerm.allowed) continue;
         const verified = await verifyCycleStillValid(cycleIdentity, isLeaseStillValid);
         if (!verified.ok) break;
-        const opType: FinancialOperationType = approvalEntry.kind === 'add-items' ? 'POS_ADD_ITEMS' : 'POS_ORDER';
         try {
-            const lookup = await lookupEntryOperationStatus(baseUrl, verified.token, opType, approvalEntry.clientOrderUuid);
-            if (lookup.status === 'COMMITTED') {
-                await finalizeOutboxOperation(approvalEntry, lookup.result || {});
-            } else if (lookup.status === 'REJECTED') {
-                await outboxStore.update(approvalEntry.id, {
-                    status: 'needs-attention',
-                    errorCode: lookup.errorCode || 'REJECTED',
-                    lastAttemptAt: new Date().toISOString()
-                });
-                await pendingFinancialOperationService.markRejected(
-                    approvalEntry.clientOrderUuid,
-                    lookup.errorCode,
-                    { serverConfirmedRejection: true }
-                ).catch(() => undefined);
-            }
-        } catch {
-            // Leave awaiting manager approval / manual confirmation
+            await settleEntryFromLookup(
+                approvalEntry,
+                await lookupEntryOperationStatus(baseUrl, verified.token, entryOperationType(approvalEntry), approvalEntry.clientOrderUuid)
+            );
+        } catch (error) {
+            console.warn('[outbox] approval-gated operation remains unconfirmed', error);
         }
     }
 
@@ -982,26 +1136,19 @@ async function performPendingOrderSync(
         }
 
         try {
-            const lookup = await lookupEntryOperationStatus(baseUrl, token, opType, entry.clientOrderUuid);
-            if (lookup.status === 'COMMITTED') {
-                await finalizeOutboxOperation(entry, lookup.result || {});
+            if (await settleEntryFromLookup(entry, await lookupEntryOperationStatus(baseUrl, token, opType, entry.clientOrderUuid))) {
                 continue;
             }
-            if (lookup.status === 'REJECTED') {
+        } catch (error) {
+            if (error instanceof Error && error.message === 'RECONCILIATION_EVIDENCE_MISMATCH') {
                 await outboxStore.update(entry.id, {
                     status: 'needs-attention',
-                    errorCode: lookup.errorCode || 'REJECTED',
-                    error: lookup.errorCode || 'تم رفض العملية على الخادم.',
+                    errorCode: 'RECONCILIATION_EVIDENCE_MISMATCH',
+                    error: 'استجابة التحقق لا تطابق هوية العملية — تتطلب مراجعة.',
                     lastAttemptAt: new Date().toISOString()
                 });
-                await pendingFinancialOperationService.markRejected(
-                    entry.clientOrderUuid,
-                    lookup.errorCode,
-                    { serverConfirmedRejection: true }
-                ).catch(() => undefined);
                 continue;
             }
-        } catch {
             // Proceed only after re-verifying replay scope & lease.
         }
 
@@ -1043,7 +1190,14 @@ async function performPendingOrderSync(
             continue;
         }
         if (linkedOpBeforeSync.status === 'COMMITTED') {
-            await finalizeOutboxOperation(entry, (linkedOpBeforeSync.result as Record<string, unknown>) || {});
+            // The ledger already holds the server-confirmed result; mirror it onto the entry.
+            await outboxStore.update(entry.id, {
+                status: 'synced',
+                syncedAt: new Date().toISOString(),
+                serverResult: (linkedOpBeforeSync.result as Record<string, unknown>) || {},
+                error: undefined,
+                errorCode: undefined
+            });
             continue;
         }
         if (linkedOpBeforeSync.status === 'REJECTED') {
@@ -1080,39 +1234,7 @@ async function performPendingOrderSync(
         }
         const syncLease: { ownerId: string; attemptId: string } = { ownerId, attemptId };
 
-        await outboxStore.update(entry.id, { status: 'syncing' });
-
-        // Re-verify identity, auth session, and operation lease right before POST.
-        const prePostVerify = await verifyCycleStillValid(cycleIdentity, isLeaseStillValid);
-        if (!prePostVerify.ok) {
-            await outboxStore.update(entry.id, { status: 'pending' });
-            await pendingFinancialOperationService.markUncertain(
-                entry.clientOrderUuid,
-                'OPERATION_UNCERTAIN',
-                undefined,
-                syncLease
-            ).catch(() => undefined);
-            break;
-        }
-        token = prePostVerify.token;
-
-        const prePostOp = await pendingFinancialOperationService.getById(entry.clientOrderUuid).catch(() => null);
-        if (
-            !verifyOwnedActiveLease(prePostOp, syncLease.ownerId, syncLease.attemptId)
-            || prePostOp.databaseEpoch !== currentScope.databaseEpoch
-            || Number(prePostOp.userId) !== Number(currentScope.userId)
-            || Number(prePostOp.branchId) !== Number(currentScope.branchId)
-        ) {
-            await outboxStore.update(entry.id, { status: 'pending' });
-            break;
-        }
-        if ((prePostOp.submissionLeaseUntil || 0) - Date.now() < 15_000) {
-            const renewed = await pendingFinancialOperationService.renewSubmissionLease(entry.clientOrderUuid, syncLease).catch(() => null);
-            if (!verifyOwnedActiveLease(renewed, syncLease.ownerId, syncLease.attemptId)) {
-                await outboxStore.update(entry.id, { status: 'pending' });
-                break;
-            }
-        }
+        await outboxStore.update(entry.id, { status: 'syncing' }, syncLease);
 
         const path = entry.kind === 'add-items' && entry.orderId
             ? `/pos/orders/${entry.orderId}/add-items`
@@ -1121,83 +1243,49 @@ async function performPendingOrderSync(
             ? sanitizeAddItemsOutboxPayload(entry.data)
             : sanitizeOrderOutboxPayload(entry.data);
 
-        const releaseOpLeaseAfterError = async (classified: ReturnType<typeof classifyOutboxSyncError>) => {
-            if (!syncLease) return;
-            if (classified.action === 'needs-attention') {
-                await pendingFinancialOperationService.markNeedsAttention(
-                    entry.clientOrderUuid,
-                    classified.code || 'OUTBOX_SYNC_FAILED',
-                    syncLease
-                ).catch(() => undefined);
-            } else {
-                await pendingFinancialOperationService.markUncertain(
-                    entry.clientOrderUuid,
-                    classified.code || 'OPERATION_UNCERTAIN',
-                    undefined,
-                    syncLease
-                ).catch(() => undefined);
-            }
-        };
-
-        const attemptSync = async (activeToken: string) => apiFetch<Record<string, unknown>>(baseUrl, path, {
-            method: 'POST',
-            body: JSON.stringify(cleanPayload),
-            headers: {
-                'Content-Type': 'application/json',
-                ...(entry.scope?.databaseEpoch ? { 'X-DMS-Database-Epoch': entry.scope.databaseEpoch } : {}),
-                ...(entry.scope?.installationId ? { 'X-DMS-Installation-Id': entry.scope.installationId } : {})
-            },
-            skipAuthRefresh: true
-        }, activeToken);
-
         try {
-            const result = await attemptSync(token);
-            await finalizeOutboxOperation(entry, result);
+            await dispatchOwnedFinancialOperation({
+                operationId: entry.clientOrderUuid,
+                lease: syncLease,
+                path,
+                body: cleanPayload,
+                baseUrl,
+                assertStillValid: async () => (await verifyCycleStillValid(cycleIdentity, isLeaseStillValid)).ok,
+                refreshAuth: refreshedThisCycle || !outboxAuthRefreshHandler
+                    ? null
+                    : async (url) => {
+                        refreshedThisCycle = true;
+                        return outboxAuthRefreshHandler ? outboxAuthRefreshHandler(url) : null;
+                    },
+                commit: (proof) => finalizeOutboxOperation(entry, proof)
+            });
         } catch (err: unknown) {
-            const classified = classifyOutboxSyncError(err);
-            if (classified.action === 'auth-refresh') {
-                if (!refreshedThisCycle && outboxAuthRefreshHandler) {
-                    refreshedThisCycle = true;
-                    const nextToken = await outboxAuthRefreshHandler(baseUrl).catch(() => null);
-                    const postRefreshVerify = nextToken
-                        ? await verifyCycleStillValid(cycleIdentity, isLeaseStillValid)
-                        : { ok: false as const };
-                    if (nextToken && postRefreshVerify.ok) {
-                        token = postRefreshVerify.token;
-                        try {
-                            const retryResult = await attemptSync(token);
-                            await finalizeOutboxOperation(entry, retryResult);
-                            continue;
-                        } catch (retryErr) {
-                            const retryClassified = classifyOutboxSyncError(retryErr);
-                            if (retryClassified.action === 'auth-refresh') {
-                                await releaseOpLeaseAfterError(retryClassified);
-                                await outboxStore.update(entry.id, {
-                                    status: 'pending',
-                                    errorCode: 'UNAUTHORIZED',
-                                    error: 'انتهت صلاحية الجلسة. يرجى إعادة تسجيل الدخول.',
-                                    lastAttemptAt: new Date().toISOString()
-                                });
-                                break;
-                            }
-                            await releaseOpLeaseAfterError(retryClassified);
-                            await handleFailureClassification(entry, retryClassified);
-                            continue;
-                        }
-                    }
-                }
-                await releaseOpLeaseAfterError(classified);
-                await outboxStore.update(entry.id, {
-                    status: 'pending',
-                    errorCode: 'UNAUTHORIZED',
-                    error: 'انتهت صلاحية الجلسة. يرجى إعادة تسجيل الدخول.',
-                    lastAttemptAt: new Date().toISOString()
-                });
+            if (err instanceof DispatchRefusedError) {
+                // Nothing was sent by this check; release only what this attempt still owns.
+                await outboxStore.recordAttemptOutcome(
+                    entry.id,
+                    { target: 'UNCERTAIN', ...syncLease },
+                    { status: 'pending' },
+                    'OPERATION_UNCERTAIN'
+                );
                 break;
             }
-
-            await releaseOpLeaseAfterError(classified);
-            await handleFailureClassification(entry, classified);
+            const classified = classifyOutboxSyncError(err);
+            if (classified.action === 'auth-refresh') {
+                await outboxStore.recordAttemptOutcome(
+                    entry.id,
+                    { target: 'UNCERTAIN', ...syncLease },
+                    {
+                        status: 'pending',
+                        errorCode: 'UNAUTHORIZED',
+                        error: 'انتهت صلاحية الجلسة. يرجى إعادة تسجيل الدخول.',
+                        lastAttemptAt: new Date().toISOString()
+                    },
+                    'UNAUTHORIZED'
+                );
+                break;
+            }
+            await handleFailureClassification(entry, classified, syncLease);
         }
     }
 
@@ -1206,42 +1294,28 @@ async function performPendingOrderSync(
 
 async function handleFailureClassification(
     entry: OutboxEntry,
-    classified: ReturnType<typeof classifyOutboxSyncError>
+    classified: ReturnType<typeof classifyOutboxSyncError>,
+    lease: { ownerId: string; attemptId: string }
 ): Promise<void> {
     const nowIso = new Date().toISOString();
+    const base = { errorCode: classified.code, error: classified.message, lastAttemptAt: nowIso };
+    const attempts = entry.attemptCount + 1;
+    let updates: OutboxBookkeeping;
     if (classified.action === 'rate-limit') {
-        const delay = classified.retryAfterMs ?? 60_000;
-        await outboxStore.update(entry.id, {
-            status: 'pending',
-            errorCode: classified.code,
-            error: classified.message,
-            lastAttemptAt: nowIso,
-            nextRetryAt: new Date(Date.now() + delay).toISOString()
-        });
-        return;
+        updates = { ...base, status: 'pending', nextRetryAt: new Date(Date.now() + (classified.retryAfterMs ?? 60_000)).toISOString() };
+    } else if (classified.action === 'needs-attention' || attempts >= MAX_RETRIES) {
+        updates = { ...base, status: 'needs-attention', attemptCount: attempts };
+    } else {
+        const backoffMs = Math.min(300_000, 5_000 * Math.pow(2, attempts - 1));
+        updates = { ...base, status: 'pending', attemptCount: attempts, nextRetryAt: new Date(Date.now() + backoffMs).toISOString() };
     }
-
-    const newAttempts = entry.attemptCount + 1;
-    if (classified.action === 'needs-attention' || newAttempts >= MAX_RETRIES) {
-        await outboxStore.update(entry.id, {
-            status: 'needs-attention',
-            errorCode: classified.code,
-            error: classified.message,
-            lastAttemptAt: nowIso,
-            attemptCount: newAttempts
-        });
-        return;
-    }
-
-    const backoffMs = Math.min(300_000, 5_000 * Math.pow(2, newAttempts - 1));
-    await outboxStore.update(entry.id, {
-        status: 'pending',
-        errorCode: classified.code,
-        error: classified.message,
-        lastAttemptAt: nowIso,
-        attemptCount: newAttempts,
-        nextRetryAt: new Date(Date.now() + backoffMs).toISOString()
-    });
+    const target: TransitionRequest['target'] = classified.action === 'needs-attention' ? 'NEEDS_ATTENTION' : 'UNCERTAIN';
+    await outboxStore.recordAttemptOutcome(
+        entry.id,
+        { target, ...lease },
+        updates,
+        classified.code || (target === 'NEEDS_ATTENTION' ? 'OUTBOX_SYNC_FAILED' : 'OPERATION_UNCERTAIN')
+    );
 }
 
 export async function syncPendingOrders(): Promise<void> {
@@ -1282,7 +1356,7 @@ export async function getOutboxEntries(): Promise<OutboxEntry[]> {
     return outboxStore.getAll();
 }
 
-export type UnifiedPendingBucket = 'savedLocally' | 'syncing' | 'needsApproval' | 'uncertain' | 'needsReview';
+export type UnifiedPendingBucket = 'savedLocally' | 'syncing' | 'needsApproval' | 'uncertain' | 'needsReview' | 'restoreBlocked';
 
 export interface UnifiedPendingCenterItem {
     compositeKey: string;
@@ -1292,6 +1366,8 @@ export interface UnifiedPendingCenterItem {
     bucket: UnifiedPendingBucket;
     outboxEntry?: OutboxEntry;
     financialOp?: PendingFinancialOperation;
+    /** Set instead of the records for restore-blocked items, which expose no payload. */
+    blockedSummary?: { operationType: FinancialOperationType; createdAt: string };
     retryAllowed: boolean;
     retryBlockedReason?: string;
     discardAllowed: boolean;
@@ -1382,21 +1458,21 @@ export async function getUnifiedPendingCenterItems(
         return [];
     }
 
-    const [allOutbox, scopedOps] = await Promise.all([
-        typeof indexedDB !== 'undefined' ? outboxStore.getAll() : Promise.resolve<OutboxEntry[]>([]),
-        pendingFinancialOperationService.listUnresolvedScoped(scope, options)
+    const [openOutbox, scopedOps, blockedOps] = await Promise.all([
+        listOpenOutboxEntries(),
+        pendingFinancialOperationService.listUnresolvedScoped(scope, options),
+        pendingFinancialOperationService.listRestoreBlockedScoped(scope, options)
     ]);
 
-    const scopedOutbox = allOutbox.filter((entry) => {
-        if (entry.status === 'synced') return false;
+    const visibleOutbox = openOutbox.filter((entry) => {
         const entryScope = entry.scope;
         if (!entryScope) return false;
         if (entryScope.installationId !== scope.installationId) return false;
-        if (entryScope.databaseEpoch !== scope.databaseEpoch) return false;
         if (Number(entryScope.branchId) !== Number(scope.branchId)) return false;
         if (!options.includeBranchOperations && Number(entryScope.userId) !== Number(scope.userId)) return false;
         return true;
     });
+    const scopedOutbox = visibleOutbox.filter(entry => entry.scope!.databaseEpoch === scope.databaseEpoch);
 
     const merged = new Map<string, { entry?: OutboxEntry; op?: PendingFinancialOperation }>();
     const makeKey = (inst: string, epoch: string, opId: string) => `${inst}::${epoch}::${opId}`;
@@ -1444,35 +1520,88 @@ export async function getUnifiedPendingCenterItems(
         });
     }
 
-    return items;
+    const blocked = new Map<string, UnifiedPendingCenterItem>();
+    const addBlocked = (epoch: string, operationId: string, operationType: FinancialOperationType, createdAt: string) => {
+        const compositeKey = makeKey(scope.installationId, epoch, operationId);
+        blocked.set(compositeKey, {
+            compositeKey,
+            operationId,
+            installationId: scope.installationId,
+            databaseEpoch: epoch,
+            bucket: 'restoreBlocked',
+            blockedSummary: { operationType, createdAt },
+            retryAllowed: false,
+            retryBlockedReason: 'محجوبة بسبب استعادة قاعدة البيانات؛ تتطلب مصالحة ولا يمكن إعادة إرسالها.',
+            discardAllowed: false
+        });
+    };
+    for (const entry of visibleOutbox) {
+        if (entry.scope!.databaseEpoch !== scope.databaseEpoch) {
+            addBlocked(entry.scope!.databaseEpoch || 'unknown', entry.clientOrderUuid, entryOperationType(entry), entry.createdAt);
+        }
+    }
+    for (const op of blockedOps) addBlocked(op.databaseEpoch, op.operationId, op.operationType, op.createdAt);
+
+    return [...items, ...blocked.values()];
 }
 
-export async function retryOutboxEntry(id: string): Promise<void> {
-    const entries = await outboxStore.getAll();
-    const entry = entries.find(e => e.id === id);
-    if (!entry) return;
-    if (entry.status === 'synced') return;
-    if (entry.errorCode && NON_RETRYABLE_OUTBOX_CODES.has(entry.errorCode)) {
-        throw new Error(`لا يمكن إعادة المحاولة تلقائياً للعملية (${entry.errorCode}).`);
+async function listOpenOutboxEntries(): Promise<OutboxEntry[]> {
+    if (typeof indexedDB === 'undefined') return [];
+    const groups = await Promise.all(
+        (['pending', 'syncing', 'needs-attention', 'failed'] as const).map(status => outboxStore.getAll(status))
+    );
+    return groups.flat();
+}
+
+export interface PendingActionActor {
+    /** Only an administrator may act on another user's record. */
+    isAdmin?: boolean;
+}
+
+/** The live scope at the moment of a user action; never the one the screen was rendered with. */
+async function resolveActionScope(): Promise<PendingCenterScope> {
+    const scope = await resolveCurrentRuntimeScope(resolveActiveApiBaseUrl(), false);
+    if (!scope?.databaseEpoch || scope.databaseEpoch === 'unknown' || scope.branchId === null) {
+        throw new Error('تعذر التحقق من العمليات المحلية.');
     }
-    const op = await pendingFinancialOperationService.getById(entry.clientOrderUuid).catch(() => null);
-    if (!op) {
-        throw new Error('لا يمكن إعادة المحاولة: سجل العملية المالية غير موجود.');
+    return scope as PendingCenterScope;
+}
+
+function assertActorOwnsEntry(entry: OutboxEntry, scope: PendingCenterScope, actor: PendingActionActor): void {
+    if (
+        !entry.scope
+        || entry.scope.installationId !== scope.installationId
+        || entry.scope.databaseEpoch !== scope.databaseEpoch
+        || Number(entry.scope.branchId) !== Number(scope.branchId)
+        || (!actor.isAdmin && Number(entry.scope.userId) !== Number(scope.userId))
+    ) {
+        throw new Error('OUTBOX_SCOPE_MISMATCH');
     }
-    if (op.status === 'COMMITTED' || op.status === 'REJECTED' || op.status === 'NEEDS_ATTENTION') {
-        throw new Error(`حالة العملية (${op.status}) لا تسمح بإعادة الإرسال التلقائي.`);
-    }
-    if (hasActiveSubmissionLease(op)) {
-        throw new Error('OPERATION_ALREADY_SUBMITTING');
-    }
-    await outboxStore.update(id, {
-        status: 'pending',
-        attemptCount: 0,
-        nextRetryAt: undefined,
-        error: undefined,
-        errorCode: undefined
+}
+
+export async function retryOutboxEntry(id: string, actor: PendingActionActor = {}): Promise<void> {
+    const scope = await resolveActionScope();
+    const found = await outboxStore.mutateEntryAtomically(id, (entry, op) => {
+        if (entry.status === 'synced') return {};
+        assertActorOwnsEntry(entry, scope, actor);
+        if (entry.errorCode && NON_RETRYABLE_OUTBOX_CODES.has(entry.errorCode)) {
+            throw new Error(`لا يمكن إعادة المحاولة تلقائياً للعملية (${entry.errorCode}).`);
+        }
+        if (!op) {
+            throw new Error('لا يمكن إعادة المحاولة: سجل العملية المالية غير موجود.');
+        }
+        if (op.status === 'COMMITTED' || op.status === 'REJECTED' || op.status === 'NEEDS_ATTENTION') {
+            throw new Error(`حالة العملية (${op.status}) لا تسمح بإعادة الإرسال التلقائي.`);
+        }
+        if (hasActiveSubmissionLease(op)) {
+            throw new Error('OPERATION_ALREADY_SUBMITTING');
+        }
+        const blockedReason = evaluateOutboxEntryActions(entry, op, scope).retryBlockedReason;
+        if (blockedReason) throw new Error(blockedReason);
+        return { update: { status: 'pending', attemptCount: 0, nextRetryAt: undefined, error: undefined, errorCode: undefined } };
     });
-    await emitPendingCount();
+    if (!found) return;
+    await emitPendingCountSafely();
     await syncPendingOrders();
 }
 
@@ -1504,23 +1633,29 @@ export function isEntrySafeToDiscard(
 
 export async function discardOutboxEntry(
     id: string,
-    options?: { serverSettlementRef?: string; serverSettlementVerified?: boolean }
+    options?: { serverSettlementRef?: string; serverSettlementVerified?: boolean },
+    actor: PendingActionActor = {}
 ): Promise<void> {
-    const entries = await outboxStore.getAll();
-    const entry = entries.find(e => e.id === id);
-    if (!entry) return;
-    if (!isEntrySafeToDiscard(entry, options)) {
-        throw new Error('لا يمكن حذف عملية مالية غير محسومة قبل وجود تأكيد أو مرجع تسوية موثق من الخادم.');
-    }
-    appendOutboxAuditRecord({
-        action: 'OUTBOX_ENTRY_CLOSED',
-        operationId: entry.clientOrderUuid,
-        previousStatus: entry.status,
-        errorCode: entry.errorCode || null,
-        reason: options?.serverSettlementRef || entry.status
+    const scope = await resolveActionScope();
+    let audit: Record<string, unknown> | null = null;
+    await outboxStore.mutateEntryAtomically(id, (entry, op) => {
+        assertActorOwnsEntry(entry, scope, actor);
+        const settled = !op || op.status === 'COMMITTED' || op.status === 'REJECTED';
+        if (!settled || !isEntrySafeToDiscard(entry, options)) {
+            throw new Error('لا يمكن حذف عملية مالية غير محسومة قبل وجود تأكيد أو مرجع تسوية موثق من الخادم.');
+        }
+        audit = {
+            action: 'OUTBOX_ENTRY_CLOSED',
+            operationId: entry.clientOrderUuid,
+            previousStatus: entry.status,
+            errorCode: entry.errorCode || null,
+            reason: options?.serverSettlementRef || entry.status
+        };
+        return { remove: true };
     });
-    await outboxStore.remove(id);
-    await emitPendingCount();
+    if (!audit) return;
+    appendOutboxAuditRecord(audit);
+    await emitPendingCountSafely();
 }
 
 export async function getFailedOrders(): Promise<OutboxEntry[]> {

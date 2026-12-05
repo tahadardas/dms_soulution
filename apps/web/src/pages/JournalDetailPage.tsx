@@ -3,6 +3,7 @@ import { Button, Card, CardContent, CardHeader, CardTitle, Input, Modal, PageHea
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { BackButton } from '../components/BackButton';
 import JournalLinesEditor from '../components/journals/JournalLinesEditor';
+import { NumericEditSessionContext, useNumericEditSession, useSnapshotState } from '../components/invoices/numericEditSession';
 import PermissionGate from '../components/PermissionGate';
 import { useApi } from '../hooks/useApi';
 import { PERMISSIONS } from '../lib/permissions';
@@ -36,7 +37,8 @@ export const JournalDetailPage: React.FC = () => {
     const { t, i18n } = useTranslation();
     const [entry, setEntry] = useState<JournalEntry | null>(null);
     const [accounts, setAccounts] = useState<Account[]>([]);
-    const [lines, setLines] = useState<JournalLine[]>([]);
+    const [lines, setLines, linesRef] = useSnapshotState<JournalLine[]>([]);
+    const { session: numericSession } = useNumericEditSession();
     const [date, setDate] = useState('');
     const [description, setDescription] = useState('');
     const [unbalancedReason, setUnbalancedReason] = useState('');
@@ -131,28 +133,34 @@ export const JournalDetailPage: React.FC = () => {
         }).format(date);
     }, [locale, t]);
 
-    const handleSave = async () => {
-        if (!id) return;
+    const handleSave = async (): Promise<boolean> => {
+        if (!id) return false;
         setError('');
-        if (hasNumericErrors) {
+        // Commit raw cell text first; everything below reads the committed snapshot.
+        const rawError = numericSession.flush();
+        const snapshot = linesRef.current;
+        const snapshotDebit = snapshot.reduce((sum, line) => sum + (Number(line.debit) || 0), 0);
+        const snapshotCredit = snapshot.reduce((sum, line) => sum + (Number(line.credit) || 0), 0);
+        const balanced = Math.abs(snapshotDebit - snapshotCredit) < 0.001;
+        if (rawError || hasNumericErrors) {
             setError(t('errors.journals.invalidNumericValue', 'يوجد حقول رقمية غير صالحة في سطور القيد. يرجى مراجعتها قبل الحفظ.'));
-            return;
+            return false;
         }
         if (!description.trim()) {
             setError(t('errors.journals.descriptionRequired'));
-            return;
+            return false;
         }
-        if (lines.length < 2) {
+        if (snapshot.length < 2) {
             setError(t('errors.journals.minimumLines'));
-            return;
+            return false;
         }
-        if (lines.some((line) => !line.account_id)) {
+        if (snapshot.some((line) => !line.account_id)) {
             setError(t('errors.journals.accountRequired'));
-            return;
+            return false;
         }
         setIsSaving(true);
         try {
-            const reason = unbalancedReason.trim() || (!totals.balanced ? t('journals.defaultUnbalancedReason', 'مسودة قيد قيد التعديل والموازنة') : undefined);
+            const reason = unbalancedReason.trim() || (!balanced ? t('journals.defaultUnbalancedReason', 'مسودة قيد قيد التعديل والموازنة') : undefined);
             await api(`/accounting/entries/${id}`, {
                 method: 'PUT',
                 body: JSON.stringify({
@@ -161,7 +169,7 @@ export const JournalDetailPage: React.FC = () => {
                     allowUnbalanced: true,
                     unbalancedReason: reason,
                     unbalanced_reason: reason,
-                    lines: lines.map((line) => ({
+                    lines: snapshot.map((line) => ({
                         account_id: line.account_id,
                         debit: Number(line.debit || 0),
                         credit: Number(line.credit || 0),
@@ -171,10 +179,12 @@ export const JournalDetailPage: React.FC = () => {
             });
             toast.success(t('toast.journals.draftUpdated'));
             loadEntry();
+            return true;
         } catch (err: any) {
             const message = err?.message || t('errors.journals.draftSaveFailed');
             setError(message);
             toast.error(message);
+            return false;
         } finally {
             setIsSaving(false);
         }
@@ -182,6 +192,11 @@ export const JournalDetailPage: React.FC = () => {
 
     const handlePost = async () => {
         if (!id) return;
+        // Posting must act on what is on screen, so the draft is saved from the same snapshot first.
+        if (!(await handleSave())) {
+            setShowPostConfirm(false);
+            return;
+        }
         setIsSaving(true);
         try {
             await api(`/accounting/entries/${id}/post`, { method: 'POST' });
@@ -235,7 +250,7 @@ export const JournalDetailPage: React.FC = () => {
                         ) : (
                             <>
                                 <PermissionGate perm={PERMISSIONS.ACC_CREATE_JOURNAL} tooltip={t('errors.journals.saveDenied')}>
-                                    <Button variant="secondary" onClick={handleSave} isLoading={isSaving} disabled={hasNumericErrors}>
+                                    <Button variant="secondary" onClick={() => void handleSave()} isLoading={isSaving} disabled={hasNumericErrors}>
                                         {t('journals.actions.saveDraft')}
                                     </Button>
                                 </PermissionGate>
@@ -354,13 +369,15 @@ export const JournalDetailPage: React.FC = () => {
                     <CardTitle>{t('journals.entry.linesTitle')}</CardTitle>
                 </CardHeader>
                 <CardContent>
-                    <JournalLinesEditor
-                        accounts={accounts}
-                        lines={lines}
-                        onChange={setLines}
-                        disabled={Boolean(entry?.posted)}
-                        onNumericErrorChange={setHasNumericErrors}
-                    />
+                    <NumericEditSessionContext.Provider value={numericSession}>
+                        <JournalLinesEditor
+                            accounts={accounts}
+                            lines={lines}
+                            onChange={setLines}
+                            disabled={Boolean(entry?.posted)}
+                            onNumericErrorChange={setHasNumericErrors}
+                        />
+                    </NumericEditSessionContext.Provider>
                 </CardContent>
             </Card>
 

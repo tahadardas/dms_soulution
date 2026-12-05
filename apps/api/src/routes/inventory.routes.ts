@@ -209,6 +209,20 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
         });
     });
 
+    fastify.get('/inventory/products/match', {
+        preHandler: [authenticate, requireAnyPermission([PERMISSIONS.PRD_VIEW, PERMISSIONS.INV_PURCHASE, PERMISSIONS.INV_SALES_INV])]
+    }, async (request, reply) => {
+        const query = request.query as Record<string, unknown>;
+        const reference = typeof query.query === 'string' ? query.query.trim() : '';
+        if (!reference || reference.length > 200) {
+            reply.status(422).send({ code: 'VALIDATION_ERROR', error: 'query is required.' });
+            return;
+        }
+        return inventoryService.matchProductExact(reference, {
+            type: query.type ? String(query.type).toUpperCase() : undefined
+        });
+    });
+
     fastify.get('/inventory/items', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.INV_VIEW)]
     }, async (request, reply) => {

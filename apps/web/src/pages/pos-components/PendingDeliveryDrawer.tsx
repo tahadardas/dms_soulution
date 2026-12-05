@@ -23,7 +23,8 @@ import {
 import { generateOperationUuid } from '../../lib/operationUuid';
 import {
     requireVerifiedServerIdentity,
-    resolveActiveApiBaseUrl
+    resolveActiveApiBaseUrl,
+    dispatchOwnedFinancialOperation
 } from '../../services/outboxSyncService';
 
 interface PendingDeliveryDrawerProps {
@@ -121,7 +122,7 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
                         `/operations/POS_DELIVERY_COLLECTION/${encodeURIComponent(operation.operationId)}`
                     );
                     if (lookup?.status === 'COMMITTED') {
-                        await pendingFinancialOperationService.markCommitted(operation.operationId, lookup.result || lookup, { reconciliationVerified: true });
+                        await pendingFinancialOperationService.applyServerLookup(operation.operationId, lookup);
                         setPendingCollectOp(null);
                         toast.success(t('pos.pendingOrders.collectSuccess'));
                         setCollectingOrder(null);
@@ -131,7 +132,7 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
                         return;
                     }
                     if (lookup?.status === 'REJECTED') {
-                        await pendingFinancialOperationService.markRejected(operation.operationId, lookup.errorCode, { serverConfirmedRejection: true });
+                        await pendingFinancialOperationService.applyServerLookup(operation.operationId, lookup);
                         setPendingCollectOp(null);
                         setError(lookup.errorCode || t('pos.pendingOrders.collectFailed'));
                         return;
@@ -148,21 +149,17 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
                 throw new Error('SUBMISSION_LEASE_MISMATCH');
             }
 
-            const res = await api(`/pos/orders/${operation.resourceId || collectingOrder.id}/collect-delivery`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-DMS-Database-Epoch': operation.databaseEpoch,
-                    'X-DMS-Installation-Id': operation.installationId
-                },
-                body: JSON.stringify({
+            await dispatchOwnedFinancialOperation({
+                operationId: operation.operationId,
+                lease: deliveryLease,
+                path: `/pos/orders/${operation.resourceId || collectingOrder.id}/collect-delivery`,
+                body: {
                     amount: sendPayload.amount,
                     paymentMethod: sendPayload.paymentMethod,
                     sessionId: operation.sessionId,
                     clientOperationUuid: operation.operationId
-                })
+                }
             });
-            await pendingFinancialOperationService.markCommitted(operation.operationId, res, deliveryLease);
             setPendingCollectOp(null);
             toast.success(t('pos.pendingOrders.collectSuccess'));
             setCollectingOrder(null);

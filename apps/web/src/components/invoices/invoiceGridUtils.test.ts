@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
     normalizeArabicDigitsText,
     parseExcelTsvPaste,
-    parseLocalizedNumberStrict
+    parseLocalizedNumberStrict,
+    validateNumericDomain
 } from './invoiceGridUtils';
 
 describe('invoiceGridUtils (FIN-03)', () => {
@@ -93,5 +94,18 @@ describe('invoiceGridUtils (FIN-03)', () => {
             '3:unitPrice:AMBIGUOUS',
             '3:discountRate:INVALID'
         ]);
+    });
+});
+
+describe('1.4.26 FIX-09: numeric domain', () => {
+    it('rejects values the document cannot hold exactly instead of rounding them', () => {
+        expect(validateNumericDomain('9007199254740993', 'amount')).not.toBeNull();
+        expect(validateNumericDomain('1234567890.1234567', 'price')).not.toBeNull();
+        expect(validateNumericDomain('1.23456', 'quantity')).not.toBeNull();
+        expect(validateNumericDomain('100.001', 'percent')).not.toBeNull();
+        expect(validateNumericDomain('100.5', 'percent')).not.toBeNull();
+        expect(validateNumericDomain('1.234500', 'quantity')).toBeNull();
+        expect(validateNumericDomain('450000', 'price')).toBeNull();
+        expect(validateNumericDomain('100', 'percent')).toBeNull();
     });
 });

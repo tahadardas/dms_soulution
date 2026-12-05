@@ -1,3 +1,4 @@
+import { resolveCurrencyPolicy } from '@dms/shared';
 import { describe, expect, it } from 'vitest';
 import {
     calculateCartTotals,
@@ -65,19 +66,21 @@ describe('posPricing (FIN-01)', () => {
         expect(result.finalTotal).toBe(2500);
     });
 
-    it('detects server preview total mismatches outside tolerance cleanly', () => {
-        expect(compareServerPreviewTotal(59.61, 59.61)).toEqual({
-            mismatched: false,
-            previewTotal: 59.61,
-            serverTotal: 59.61,
-            difference: 0
-        });
+    it('separates matched, mismatched and unverifiable server totals using the currency policy', () => {
+        const policy = resolveCurrencyPolicy('SYP');
+        expect(compareServerPreviewTotal(59.61, 59.61, policy)).toMatchObject({ status: 'MATCHED', mismatched: false });
+        expect(compareServerPreviewTotal(59.61, 59.615, policy).status).toBe('MATCHED');
 
-        const diff = compareServerPreviewTotal(100, 105.5);
-        expect(diff.mismatched).toBe(true);
-        expect(diff.serverTotal).toBe(105.5);
-        expect(diff.difference).toBe(5.5);
+        const diff = compareServerPreviewTotal(100, 105.5, policy);
+        expect(diff).toMatchObject({ status: 'MISMATCHED', serverTotal: 105.5, difference: 5.5 });
 
-        expect(compareServerPreviewTotal(100, null).mismatched).toBe(false);
+        // A coarser currency tolerates a coarser rounding gap, and no wider one.
+        const whole = resolveCurrencyPolicy('XXX', { moneyScale: 0 });
+        expect(compareServerPreviewTotal(100, 100.5, whole).status).toBe('MATCHED');
+        expect(compareServerPreviewTotal(100, 102, whole).status).toBe('MISMATCHED');
+
+        expect(compareServerPreviewTotal(100, null, policy).status).toBe('UNVERIFIABLE');
+        expect(compareServerPreviewTotal(100, 'abc', policy).status).toBe('UNVERIFIABLE');
+        expect(compareServerPreviewTotal(100, 100).status).toBe('UNVERIFIABLE');
     });
 });

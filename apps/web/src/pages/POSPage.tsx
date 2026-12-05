@@ -46,7 +46,8 @@ import { generateOperationUuid } from '../lib/operationUuid';
 import {
     ensureServerIdentityInfo,
     requireVerifiedServerIdentity,
-    resolveActiveApiBaseUrl
+    resolveActiveApiBaseUrl,
+    dispatchOwnedFinancialOperation
 } from '../services/outboxSyncService';
 import { compareServerPreviewTotal } from '../lib/posPricing';
 
@@ -56,7 +57,7 @@ import '../components/pos-layout/POSLayoutBuilder.css';
 
 export const POSPage: React.FC = () => {
     const {
-        session, stationConflict, cart, cartTotals, addToCart, submitOrder, openSession, closeSession, pendingSyncCount, needsAttentionCount,
+        session, stationConflict, cart, cartTotals, currencyPolicy, addToCart, submitOrder, openSession, closeSession, pendingSyncCount, needsAttentionCount,
         lastOrder, updateItemNote, setTable, setOrderType
     } = usePOS();
     const { formatCurrency } = useCurrencyFormatter();
@@ -354,8 +355,10 @@ export const POSPage: React.FC = () => {
                 toast.success(t('toast.pos.orderSubmittedGeneric'));
             }
             if (!result?.offline && !Array.isArray(result?.addedLineIds) && result?.totalAmount !== undefined) {
-                const comparison = compareServerPreviewTotal(localPreviewTotal, result.totalAmount);
-                if (comparison.mismatched) {
+                const comparison = compareServerPreviewTotal(localPreviewTotal, result.totalAmount, currencyPolicy);
+                if (comparison.status === 'UNVERIFIABLE') {
+                    toast.info(t('toast.pos.serverTotalUnverified', 'تعذر التحقق من مطابقة الإجمالي مع الخادم؛ راجع الإيصال.'));
+                } else if (comparison.mismatched) {
                     toast.warning(
                         t(
                             'toast.pos.serverTotalAdjusted',
@@ -860,7 +863,7 @@ export const POSPage: React.FC = () => {
                         `/operations/${operationType}/${encodeURIComponent(operation.operationId)}`
                     );
                     if (lookup?.status === 'COMMITTED') {
-                        await pendingFinancialOperationService.markCommitted(operation.operationId, lookup, { reconciliationVerified: true });
+                        await pendingFinancialOperationService.applyServerLookup(operation.operationId, lookup);
                         setActiveCashMovementOp(null);
                         toast.success(cashMovementType === 'CASH_IN' ? t('toast.pos.cashInSaved') : t('toast.pos.cashOutSaved'));
                         setCashMovementType(null);
@@ -870,7 +873,7 @@ export const POSPage: React.FC = () => {
                         return;
                     }
                     if (lookup?.status === 'REJECTED') {
-                        await pendingFinancialOperationService.markRejected(operation.operationId, lookup.errorCode, { serverConfirmedRejection: true });
+                        await pendingFinancialOperationService.applyServerLookup(operation.operationId, lookup);
                         setActiveCashMovementOp(null);
                         toast.error(lookup.errorCode || t('errors.pos.cashMovementFailed'));
                         return;
@@ -887,21 +890,17 @@ export const POSPage: React.FC = () => {
                 throw new Error('SUBMISSION_LEASE_MISMATCH');
             }
 
-            const res = await api(cashMovementType === 'CASH_IN' ? '/pos/cash-in' : '/pos/cash-out', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-DMS-Database-Epoch': operation.databaseEpoch,
-                    'X-DMS-Installation-Id': operation.installationId
-                },
-                body: JSON.stringify({
+            await dispatchOwnedFinancialOperation({
+                operationId: operation.operationId,
+                lease: cashLease,
+                path: cashMovementType === 'CASH_IN' ? '/pos/cash-in' : '/pos/cash-out',
+                body: {
                     ...stablePayload,
                     clientOperationUuid: operation.operationId,
                     managerUsername: managerCreds?.managerUsername,
                     managerPassword: managerCreds?.managerPassword
-                })
+                }
             });
-            await pendingFinancialOperationService.markCommitted(operation.operationId, res, cashLease);
             setActiveCashMovementOp(null);
             toast.success(cashMovementType === 'CASH_IN' ? t('toast.pos.cashInSaved') : t('toast.pos.cashOutSaved'));
             setCashMovementType(null);

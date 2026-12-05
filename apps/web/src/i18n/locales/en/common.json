@@ -1905,7 +1905,8 @@
       "uncertain": "Uncertain",
       "needsReview": "Needs Review",
       "offlineOrder": "Offline Order",
-      "epochMismatchHint": "Database epoch changed — review before retrying"
+      "epochMismatchHint": "Database epoch changed — review before retrying",
+      "restoreBlocked": "Blocked by a data restore"
     },
     "openCart": "Cart & Pay"
   },
@@ -3250,7 +3251,8 @@
       "settingsSaved": "Settings saved.",
       "whatsappOpenedNotSent": "WhatsApp was opened. The message is not recorded as sent until you send it manually.",
       "orderSavedOfflinePending": "Order saved locally, pending sync.",
-      "operationUncertain": "Operation outcome is uncertain. Track it from the Pending Operations Center."
+      "operationUncertain": "Operation outcome is uncertain. Track it from the Pending Operations Center.",
+      "serverTotalUnverified": "The total could not be verified against the server; check the receipt."
     },
     "printJobs": {
       "processingStarted": "Processing started.",

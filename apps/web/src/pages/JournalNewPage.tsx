@@ -3,6 +3,7 @@ import { Button, Card, CardContent, CardHeader, CardTitle, Input, PageHeader, St
 import { useNavigate } from 'react-router-dom';
 import { BackButton } from '../components/BackButton';
 import JournalLinesEditor from '../components/journals/JournalLinesEditor';
+import { NumericEditSessionContext, useNumericEditSession, useSnapshotState } from '../components/invoices/numericEditSession';
 import PermissionGate from '../components/PermissionGate';
 import { useApi } from '../hooks/useApi';
 import { PERMISSIONS } from '../lib/permissions';
@@ -30,7 +31,8 @@ export const JournalNewPage: React.FC = () => {
     const navigate = useNavigate();
     const { t } = useTranslation();
     const [accounts, setAccounts] = useState<Account[]>([]);
-    const [lines, setLines] = useState<JournalLine[]>(createInitialLines());
+    const [lines, setLines, linesRef] = useSnapshotState<JournalLine[]>(createInitialLines());
+    const { session: numericSession } = useNumericEditSession();
     const [date, setDate] = useState(() => toLocalDateInputValue());
     const [description, setDescription] = useState('');
     const [unbalancedReason, setUnbalancedReason] = useState('');
@@ -92,7 +94,13 @@ export const JournalNewPage: React.FC = () => {
 
     const handleSave = async () => {
         setError('');
-        if (hasNumericErrors) {
+        // Commit raw cell text first; everything below reads the committed snapshot.
+        const rawError = numericSession.flush();
+        const snapshot = linesRef.current;
+        const snapshotDebit = snapshot.reduce((sum, line) => sum + (Number(line.debit) || 0), 0);
+        const snapshotCredit = snapshot.reduce((sum, line) => sum + (Number(line.credit) || 0), 0);
+        const balanced = Math.abs(snapshotDebit - snapshotCredit) < 0.001;
+        if (rawError || hasNumericErrors) {
             setError(t('errors.journals.invalidNumericValue', 'يوجد حقول رقمية غير صالحة في سطور القيد. يرجى مراجعتها قبل الحفظ.'));
             return;
         }
@@ -100,17 +108,17 @@ export const JournalNewPage: React.FC = () => {
             setError(t('errors.journals.descriptionRequired'));
             return;
         }
-        if (lines.length < 2) {
+        if (snapshot.length < 2) {
             setError(t('errors.journals.minimumLines'));
             return;
         }
-        if (lines.some((line) => !line.account_id)) {
+        if (snapshot.some((line) => !line.account_id)) {
             setError(t('errors.journals.accountRequired'));
             return;
         }
         setIsSaving(true);
         try {
-            const reason = unbalancedReason.trim() || (!totals.balanced ? t('journals.defaultUnbalancedReason', 'مسودة قيد قيد المراجعة والموازنة') : undefined);
+            const reason = unbalancedReason.trim() || (!balanced ? t('journals.defaultUnbalancedReason', 'مسودة قيد قيد المراجعة والموازنة') : undefined);
             const payload = {
                 date: toIso(date),
                 description: description.trim(),
@@ -119,7 +127,7 @@ export const JournalNewPage: React.FC = () => {
                 allowUnbalanced: true,
                 unbalancedReason: reason,
                 unbalanced_reason: reason,
-                lines: lines.map((line) => ({
+                lines: snapshot.map((line) => ({
                     account_id: line.account_id,
                     debit: Number(line.debit || 0),
                     credit: Number(line.credit || 0),
@@ -218,7 +226,9 @@ export const JournalNewPage: React.FC = () => {
                     <CardTitle>{t('journals.entry.linesTitle')}</CardTitle>
                 </CardHeader>
                 <CardContent>
-                    <JournalLinesEditor accounts={accounts} lines={lines} onChange={setLines} onNumericErrorChange={setHasNumericErrors} />
+                    <NumericEditSessionContext.Provider value={numericSession}>
+                        <JournalLinesEditor accounts={accounts} lines={lines} onChange={setLines} onNumericErrorChange={setHasNumericErrors} />
+                    </NumericEditSessionContext.Provider>
                 </CardContent>
             </Card>
         </div>

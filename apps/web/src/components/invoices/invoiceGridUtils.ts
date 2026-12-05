@@ -452,3 +452,38 @@ export function handleInvoiceGridKeyDown(
         }
     }
 }
+
+export type NumericFieldKind = 'quantity' | 'price' | 'amount' | 'percent';
+
+export interface NumericDomainPolicy {
+    maximum: number;
+    scale: number;
+}
+
+export const NUMERIC_DOMAIN_POLICIES: Record<NumericFieldKind, NumericDomainPolicy> = {
+    quantity: { maximum: 1_000_000_000, scale: 4 },
+    price: { maximum: 1_000_000_000_000, scale: 4 },
+    amount: { maximum: 1_000_000_000_000, scale: 3 },
+    percent: { maximum: 100, scale: 2 }
+};
+
+const MAX_SIGNIFICANT_DIGITS = 15;
+
+/**
+ * Rejects values the document cannot hold exactly. `normalized` is the parser's plain decimal
+ * text, so precision is judged on what the user typed rather than on the rounded Number.
+ */
+export function validateNumericDomain(normalized: string, kind?: NumericFieldKind): string | null {
+    const [integerPart = '', fractionPart = ''] = normalized.replace(/^[+-]/, '').split('.');
+    const fraction = fractionPart.replace(/0+$/, '');
+    const significant = `${integerPart}${fraction}`.replace(/^0+/, '');
+    const value = Math.abs(Number(normalized));
+    if (significant.length > MAX_SIGNIFICANT_DIGITS || value > Number.MAX_SAFE_INTEGER) {
+        return 'القيمة أكبر من الدقة الرقمية الآمنة.';
+    }
+    if (!kind) return null;
+    const policy = NUMERIC_DOMAIN_POLICIES[kind];
+    if (value > policy.maximum) return `القيمة يجب ألا تتجاوز ${policy.maximum}.`;
+    if (fraction.length > policy.scale) return `عدد المنازل العشرية يجب ألا يتجاوز ${policy.scale}.`;
+    return null;
+}

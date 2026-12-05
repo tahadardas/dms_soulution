@@ -47,6 +47,28 @@ function appendProductSearchFilter(
     return { joinSearch: 'JOIN products_fts fts ON p.id = fts.rowid' };
 }
 
+export interface ProductExactMatch {
+    status: 'MATCHED' | 'AMBIGUOUS' | 'NOT_FOUND';
+    matchType?: 'SKU' | 'BARCODE' | 'NAME';
+    matchCount: number;
+    candidates: Array<{
+        id: number;
+        name: string;
+        sku: string;
+        type: string;
+        price: number;
+        cost: number;
+        is_active: number;
+        unit_id: number | null;
+        unit_name: string | null;
+        unit_abbr: string | null;
+    }>;
+}
+
+export function normalizeProductReference(value: unknown): string {
+    return String(value ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
 export interface ProductFilters {
     search?: string;
     categoryId?: number;
@@ -496,6 +518,42 @@ export class InventoryService {
         `).all(...params, pageSize, offset);
 
         return { items, total: countRow.count || 0, page, pageSize };
+    }
+
+    /**
+     * Proves a product reference against the whole catalog: exact SKU first, then exact normalized
+     * name. Counts come from SQLite, so uniqueness never depends on a search result page.
+     * Barcodes are not part of the product schema.
+     */
+    matchProductExact(rawQuery: string, filters: { type?: string } = {}): ProductExactMatch {
+        const needle = normalizeProductReference(rawQuery);
+        if (!needle) return { status: 'NOT_FOUND', matchCount: 0, candidates: [] };
+        this.db.function('dms_product_reference', { deterministic: true }, (value: unknown) => normalizeProductReference(value));
+
+        const clauses = ['p.is_active = 1'];
+        const params: unknown[] = [];
+        if (filters.type) {
+            clauses.push('p.type = ?');
+            params.push(filters.type);
+        }
+
+        for (const [matchType, column] of [['SKU', 'p.sku'], ['NAME', 'p.name']] as const) {
+            const where = `WHERE ${[...clauses, `dms_product_reference(${column}) = ?`].join(' AND ')}`;
+            const matchCount = (this.db.prepare(`SELECT COUNT(*) AS count FROM products p ${where}`)
+                .get(...params, needle) as { count: number }).count;
+            if (matchCount === 0) continue;
+            const candidates = this.db.prepare(`
+                SELECT p.id, p.name, p.sku, p.type, p.price, p.cost, p.is_active, p.unit_id,
+                       u.name AS unit_name, u.abbreviation AS unit_abbr
+                FROM products p
+                LEFT JOIN units u ON u.id = p.unit_id
+                ${where}
+                ORDER BY p.id
+                LIMIT 20
+            `).all(...params, needle) as ProductExactMatch['candidates'];
+            return { status: matchCount === 1 ? 'MATCHED' : 'AMBIGUOUS', matchType, matchCount, candidates };
+        }
+        return { status: 'NOT_FOUND', matchCount: 0, candidates: [] };
     }
 
     getPOSProducts(search: string, page: number, pageSize: number, categoryId?: number) {
@@ -1848,9 +1906,14 @@ export class InventoryService {
         );
 
         for (const row of rows) {
-            const allocated = Number(row.allocated_quantity || 0);
-            const alreadyReturned = Number(row.returned_quantity || 0);
-            const availableUnreturned = Math.max(0, allocated - alreadyReturned);
+            const details = { sourceLineId, targetLineId, allocationId: row.id };
+            const allocated = this.requireRecordedAmount(row.allocated_quantity, { ...details, reason: 'invalid_allocated_quantity' });
+            const alreadyReturned = this.requireRecordedAmount(row.returned_quantity, { ...details, reason: 'invalid_returned_quantity' });
+            const historicalUnitCost = this.requireRecordedAmount(row.unit_cost, { ...details, reason: 'invalid_historical_unit_cost' });
+            if (alreadyReturned - allocated > 0.0001) {
+                throw this.lineageError({ ...details, reason: 'returned_quantity_exceeds_allocated_quantity' });
+            }
+            const availableUnreturned = alreadyReturned >= allocated ? 0 : allocated - alreadyReturned;
             const desiredMoved = Math.min(availableUnreturned, Number((allocated * moveRatio).toFixed(6)));
             const remainingForSource = Number((allocated - desiredMoved).toFixed(6));
             if (remainingForSource + 0.000001 < alreadyReturned) {
@@ -1867,13 +1930,82 @@ export class InventoryService {
                         targetLineId,
                         row.inventory_movement_id,
                         desiredMoved,
-                        Number(row.unit_cost || 0),
+                        historicalUnitCost,
                         Number(row.is_restorable ?? 1),
                         row.movement_type || 'SALE'
                     );
                 } else {
-                    insertTarget.run(targetLineId, row.inventory_movement_id, desiredMoved, Number(row.unit_cost || 0));
+                    insertTarget.run(targetLineId, row.inventory_movement_id, desiredMoved, historicalUnitCost);
                 }
+            }
+        }
+    }
+
+    private lineageError(details: Record<string, string | number | boolean | null>): AppError {
+        return new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, details);
+    }
+
+    /** A historical quantity or cost must be recorded; a missing value is never read as zero. */
+    private requireRecordedAmount(value: unknown, details: Record<string, string | number | boolean | null>): number {
+        const parsed = value === null || value === undefined || value === '' ? Number.NaN : Number(value);
+        if (!Number.isFinite(parsed) || parsed < 0) {
+            throw this.lineageError(details);
+        }
+        return parsed;
+    }
+
+    private requireMovementQuantity(orderId: string, movement: { id: string; quantity: number | null; base_quantity?: number | null }): number {
+        const raw = movement.base_quantity ?? movement.quantity;
+        return this.requireRecordedAmount(
+            raw === null || raw === undefined ? null : Math.abs(Number(raw)),
+            { orderId, movementId: movement.id, reason: 'missing_original_movement_quantity' }
+        );
+    }
+
+    /** Orders connected through split/merge, whose lines may legitimately share original movements. */
+    private getOrderLineageFamily(orderId: string): Set<string> {
+        const family = new Set<string>([orderId]);
+        const queue = [orderId];
+        const links = this.db.prepare(`
+            SELECT split_from_order_id AS linked FROM orders WHERE id = ? AND split_from_order_id IS NOT NULL
+            UNION SELECT merged_into_order_id FROM orders WHERE id = ? AND merged_into_order_id IS NOT NULL
+            UNION SELECT id FROM orders WHERE split_from_order_id = ? OR merged_into_order_id = ?
+        `);
+        while (queue.length > 0) {
+            const current = queue.pop()!;
+            for (const row of links.all(current, current, current, current) as Array<{ linked: string }>) {
+                if (!family.has(row.linked)) {
+                    family.add(row.linked);
+                    queue.push(row.linked);
+                }
+            }
+        }
+        return family;
+    }
+
+    /** Allocations across every order must never exceed the quantity the original movement consumed. */
+    private assertMovementsNotOverAllocated(orderId: string, movementIds: string[]): void {
+        if (movementIds.length === 0) return;
+        const totals = this.db.prepare(`
+            SELECT a.inventory_movement_id AS movement_id,
+                   SUM(a.allocated_quantity) AS allocated,
+                   COALESCE(im.base_quantity, im.quantity) AS consumed
+            FROM order_line_inventory_allocations a
+            JOIN inventory_movements im ON im.id = a.inventory_movement_id
+            WHERE a.inventory_movement_id IN (${movementIds.map(() => '?').join(', ')})
+            GROUP BY a.inventory_movement_id
+        `).all(...movementIds) as Array<{ movement_id: string; allocated: number; consumed: number | null }>;
+        for (const total of totals) {
+            const consumed = this.requireRecordedAmount(
+                total.consumed === null ? null : Math.abs(Number(total.consumed)),
+                { orderId, movementId: total.movement_id, reason: 'missing_original_movement_quantity' }
+            );
+            if (Number(total.allocated) - consumed > 0.0001) {
+                throw this.lineageError({
+                    orderId,
+                    movementId: total.movement_id,
+                    reason: 'allocated_quantity_exceeds_movement'
+                });
             }
         }
     }
@@ -1923,7 +2055,10 @@ export class InventoryService {
                    ${hasLineageMeta ? 'COALESCE(a.is_restorable, 1)' : '1'} AS is_restorable,
                    ${hasLineageMeta ? "COALESCE(a.movement_type, 'SALE')" : "'SALE'"} AS movement_type,
                    ${cols.size > 0 ? 'im.branch_id' : 'NULL'} AS movement_branch_id,
-                   ${cols.size > 0 ? 'im.type' : 'NULL'} AS actual_movement_type
+                   ${cols.size > 0 ? 'im.type' : 'NULL'} AS actual_movement_type,
+                   ${cols.size > 0 ? 'im.id' : 'NULL'} AS movement_id,
+                   ${cols.size > 0 ? 'im.product_id' : 'NULL'} AS movement_product_id,
+                   ${cols.size > 0 ? 'im.reference_id' : 'NULL'} AS movement_reference_id
             FROM order_lines ol
             JOIN products p ON p.id = ol.product_id
             ${cols.size > 0 ? 'LEFT JOIN order_line_inventory_allocations a ON a.order_line_id = ol.id' : ''}
@@ -1945,8 +2080,13 @@ export class InventoryService {
             movement_type: string;
             movement_branch_id: number | null;
             actual_movement_type: string | null;
+            movement_id: string | null;
+            movement_product_id: number | null;
+            movement_reference_id: string | null;
         }>;
 
+        const family = this.getOrderLineageFamily(orderId);
+        const allocatedMovementIds = new Set<string>();
         const linesWithAlloc = new Set<number>();
         const allocatedProductIds = new Set<number>();
         const unallocatedLines: typeof lineRows = [];
@@ -1958,12 +2098,26 @@ export class InventoryService {
             if (row.allocation_id !== null && row.allocation_id !== undefined) {
                 linesWithAlloc.add(Number(row.order_line_id));
                 allocatedProductIds.add(Number(row.product_id));
+                const lineDetails = { orderId, orderLineId: row.order_line_id };
+                if (!row.movement_id) {
+                    throw this.lineageError({ ...lineDetails, reason: 'allocation_movement_missing' });
+                }
+                if (!row.movement_reference_id || !family.has(String(row.movement_reference_id))) {
+                    throw this.lineageError({ ...lineDetails, reason: 'allocation_movement_not_owned_by_order' });
+                }
+                if (
+                    String(row.movement_type) !== 'RECIPE_CONSUMPTION'
+                    && Number(row.movement_product_id) !== Number(row.product_id)
+                ) {
+                    throw this.lineageError({ ...lineDetails, reason: 'allocation_movement_product_mismatch' });
+                }
+                allocatedMovementIds.add(row.movement_id);
                 if (
                     orderRow.branch_id !== null
                     && orderRow.branch_id !== undefined
-                    && row.movement_branch_id !== null
-                    && row.movement_branch_id !== undefined
-                    && Number(row.movement_branch_id) !== Number(orderRow.branch_id)
+                    && (row.movement_branch_id === null
+                        || row.movement_branch_id === undefined
+                        || Number(row.movement_branch_id) !== Number(orderRow.branch_id))
                 ) {
                     throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
                         orderId,
@@ -1978,8 +2132,9 @@ export class InventoryService {
                         reason: 'unexpected_allocation_movement_type'
                     });
                 }
-                const allocatedQty = Number(row.allocated_quantity || 0);
-                const returnedQty = Number(row.returned_quantity || 0);
+                const allocatedQty = this.requireRecordedAmount(row.allocated_quantity, { ...lineDetails, reason: 'invalid_allocated_quantity' });
+                const returnedQty = this.requireRecordedAmount(row.returned_quantity, { ...lineDetails, reason: 'invalid_returned_quantity' });
+                const unitCost = this.requireRecordedAmount(row.unit_cost, { ...lineDetails, reason: 'invalid_historical_unit_cost' });
                 if (returnedQty - allocatedQty > 0.0001) {
                     throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
                         orderId,
@@ -1987,8 +2142,9 @@ export class InventoryService {
                         reason: 'returned_quantity_exceeds_allocated_quantity'
                     });
                 }
-                const unreturnedQty = Math.max(0, allocatedQty - returnedQty);
-                const cost = Number((unreturnedQty * Number(row.unit_cost || 0)).toFixed(6));
+                // Within rounding tolerance only; real inconsistencies were rejected above.
+                const unreturnedQty = returnedQty >= allocatedQty ? 0 : allocatedQty - returnedQty;
+                const cost = Number((unreturnedQty * unitCost).toFixed(6));
                 totalCost += cost;
                 if (Number(row.is_restorable ?? 1) === 1) {
                     restorableCost += cost;
@@ -1997,6 +2153,8 @@ export class InventoryService {
                 }
             }
         }
+
+        this.assertMovementsNotOverAllocated(orderId, [...allocatedMovementIds]);
 
         for (const row of lineRows) {
             if (!linesWithAlloc.has(Number(row.order_line_id))) {
@@ -2106,7 +2264,7 @@ export class InventoryService {
                             reason: 'movement_allocated_to_other_order'
                         });
                     }
-                    const consumedQty = Math.abs(Number(m.base_quantity ?? m.quantity ?? 0));
+                    const consumedQty = this.requireMovementQuantity(orderId, m);
                     const alreadyAllocated = allocInfo?.totalAllocated ?? 0;
                     if (alreadyAllocated > 0.0001) {
                         // Movement was already allocated (partially or fully): never add full movement or guess residual split.
@@ -2121,7 +2279,7 @@ export class InventoryService {
                     }
 
                     // Completely unallocated movement on this order: prove exclusive attribution to unallocated lines.
-                    if (m.unit_cost === null || m.unit_cost === undefined || !Number.isFinite(Number(m.unit_cost))) {
+                    if (m.unit_cost === null || m.unit_cost === undefined || !Number.isFinite(Number(m.unit_cost)) || Number(m.unit_cost) < 0) {
                         throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
                             orderId,
                             movementId: m.id,
@@ -2165,28 +2323,28 @@ export class InventoryService {
                             reason: 'unexpected_allocation_on_legacy_movement'
                         });
                     }
-                    if (m.unit_cost === null || m.unit_cost === undefined || !Number.isFinite(Number(m.unit_cost))) {
+                    if (m.unit_cost === null || m.unit_cost === undefined || !Number.isFinite(Number(m.unit_cost)) || Number(m.unit_cost) < 0) {
                         throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
                             orderId,
                             movementId: m.id,
                             reason: 'missing_historical_unit_cost'
                         });
                     }
-                    const consumedQty = Math.abs(Number(m.base_quantity ?? m.quantity ?? 0));
+                    const consumedQty = this.requireMovementQuantity(orderId, m);
                     consumedByProduct.set(Number(m.product_id), (consumedByProduct.get(Number(m.product_id)) || 0) + consumedQty);
                     legacyConsumedCost += Number((consumedQty * Number(m.unit_cost)).toFixed(6));
                 }
 
                 let legacyReturnedCost = 0;
                 for (const ret of returnMovements) {
-                    if (ret.unit_cost === null || ret.unit_cost === undefined || !Number.isFinite(Number(ret.unit_cost))) {
+                    if (ret.unit_cost === null || ret.unit_cost === undefined || !Number.isFinite(Number(ret.unit_cost)) || Number(ret.unit_cost) < 0) {
                         throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
                             orderId,
                             movementId: ret.id,
                             reason: 'missing_historical_return_unit_cost'
                         });
                     }
-                    const retQty = Math.abs(Number(ret.base_quantity ?? ret.quantity ?? 0));
+                    const retQty = this.requireMovementQuantity(orderId, ret);
                     const availableConsumed = consumedByProduct.get(Number(ret.product_id)) || 0;
                     if (retQty - availableConsumed > 0.0001) {
                         throw new AppError('INVENTORY_LINEAGE_REVIEW_REQUIRED', 409, {
@@ -2292,13 +2450,17 @@ export class InventoryService {
 
                     for (const alloc of directAllocs) {
                         if (remainingToRestore <= 0.000001) break;
-                        const allocRemaining = Math.max(
-                            0,
-                            Number(alloc.allocated_quantity || 0) - Number(alloc.returned_quantity || 0)
-                        );
+                        const details = { orderId: orderId ?? null, orderLineId, allocationId: alloc.id };
+                        const allocatedQty = this.requireRecordedAmount(alloc.allocated_quantity, { ...details, reason: 'invalid_allocated_quantity' });
+                        const returnedQty = this.requireRecordedAmount(alloc.returned_quantity, { ...details, reason: 'invalid_returned_quantity' });
+                        if (returnedQty - allocatedQty > 0.0001) {
+                            throw this.lineageError({ ...details, reason: 'returned_quantity_exceeds_allocated_quantity' });
+                        }
+                        const allocRemaining = allocatedQty - returnedQty;
                         if (allocRemaining <= 0.000001) continue;
+                        this.assertMovementsNotOverAllocated(orderId ?? String(orderLineId), [alloc.inventory_movement_id]);
                         const usedQty = Math.min(remainingToRestore, allocRemaining);
-                        const allocUnitCost = Number(alloc.unit_cost || 0);
+                        const allocUnitCost = this.requireRecordedAmount(alloc.unit_cost, { ...details, reason: 'invalid_historical_unit_cost' });
                         const res = this.returnStock({
                             branchId: alloc.branch_id ?? branchId ?? null,
                             productId,

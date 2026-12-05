@@ -60,72 +60,80 @@ describe('productResolution (FIN-02)', () => {
         expect(resolveExactUniqueProduct('missing-sku', [])).toEqual({ status: 'NOT_FOUND' });
     });
 
-    it('deduplicates 100 paste queries, caps concurrency <= 4, verifies server uniqueness, and propagates API errors without guessing', async () => {
+    it('deduplicates 100 paste queries, caps concurrency <= 4, trusts only the server exact match, and propagates API errors', async () => {
         const queries: string[] = [];
         for (let i = 0; i < 100; i += 1) {
             queries.push(`SKU-${(i % 10) + 1}`);
         }
-        queries.push('DUP-NAME');
-        queries.push('FAIL-QUERY');
+        queries.push('DUP-NAME', 'SECOND-PAGE', 'UNKNOWN', 'FAIL-QUERY');
 
         let activeCalls = 0;
         let maxActiveCalls = 0;
-        const callCounts = new Map<string, number>();
 
-        const fetchServerCandidates = vi.fn(async (query: string) => {
+        const fetchExactMatch = vi.fn(async (query: string) => {
             activeCalls += 1;
             maxActiveCalls = Math.max(maxActiveCalls, activeCalls);
-            callCounts.set(query, (callCounts.get(query) || 0) + 1);
-            await new Promise(resolve => setTimeout(resolve, 10));
-            try {
-                if (query === 'FAIL-QUERY') {
-                    throw new Error('Backend search failed');
-                }
-                if (query === 'DUP-NAME') {
-                    return [
-                        makeProduct({ id: 501, name: 'DUP-NAME', sku: 'D-1' }),
-                        makeProduct({ id: 502, name: 'DUP-NAME', sku: 'D-2' })
-                    ];
-                }
-                return [
-                    makeProduct({ id: Number(query.split('-')[1]), name: `Item ${query}`, sku: query })
-                ];
-            } finally {
-                activeCalls -= 1;
+            await new Promise(resolve => setTimeout(resolve, 5));
+            activeCalls -= 1;
+            if (query === 'FAIL-QUERY') throw new Error('Backend search failed');
+            if (query === 'UNKNOWN') return { status: 'NOT_FOUND' as const, matchCount: 0, candidates: [] };
+            if (query === 'DUP-NAME' || query === 'SECOND-PAGE') {
+                // The server counts every match, even ones a ten item search page would have hidden.
+                return {
+                    status: 'AMBIGUOUS' as const,
+                    matchType: 'NAME' as const,
+                    matchCount: query === 'SECOND-PAGE' ? 12 : 2,
+                    candidates: [
+                        makeProduct({ id: 501, name: query, sku: 'D-1' }),
+                        makeProduct({ id: 502, name: query, sku: 'D-2' })
+                    ]
+                };
             }
+            return {
+                status: 'MATCHED' as const,
+                matchType: 'SKU' as const,
+                matchCount: 1,
+                candidates: [makeProduct({ id: Number(query.split('-')[1]), name: `Item ${query}`, sku: query })]
+            };
         });
 
-        const results = await resolveProductsForPaste({
-            queries,
-            localProducts: [],
-            fetchServerCandidates,
-            concurrency: 4
-        });
+        const results = await resolveProductsForPaste({ queries, fetchExactMatch, concurrency: 4 });
 
         expect(maxActiveCalls).toBeLessThanOrEqual(4);
-        // 10 unique SKUs + DUP-NAME + FAIL-QUERY = 12 distinct network calls instead of 102
-        expect(fetchServerCandidates).toHaveBeenCalledTimes(12);
-        expect(callCounts.get('SKU-1')).toBe(1);
+        expect(fetchExactMatch).toHaveBeenCalledTimes(14);
         expect(results.get('sku-3')?.status).toBe('MATCHED');
         expect(results.get('dup-name')?.status).toBe('AMBIGUOUS');
-        expect(results.get('fail-query')).toEqual({
-            status: 'ERROR',
-            message: 'Backend search failed'
+        expect(results.get('second-page')?.status).toBe('AMBIGUOUS');
+        expect(results.get('unknown')?.status).toBe('NOT_FOUND');
+        expect(results.get('fail-query')).toEqual({ status: 'ERROR', message: 'Backend search failed' });
+    });
+
+    it('never auto-selects a product the caller cannot use', async () => {
+        const results = await resolveProductsForPaste({
+            queries: ['SKU-1'],
+            fetchExactMatch: async () => ({
+                status: 'MATCHED' as const,
+                matchType: 'SKU' as const,
+                matchCount: 1,
+                candidates: [makeProduct({ id: 1, name: 'Old', sku: 'SKU-1' })]
+            }),
+            filterCandidate: () => false
         });
+        expect(results.get('sku-1')?.status).toBe('NOT_FOUND');
     });
 
     it('stops immediately without calling server or emitting partial matches when aborted', async () => {
         const controller = new AbortController();
         controller.abort();
 
-        const fetchServerCandidates = vi.fn(async () => []);
+        const fetchExactMatch = vi.fn(async () => ({ status: 'NOT_FOUND' as const, matchCount: 0, candidates: [] }));
         const results = await resolveProductsForPaste({
             queries: ['SKU-1', 'SKU-2'],
-            fetchServerCandidates,
+            fetchExactMatch,
             signal: controller.signal
         });
 
-        expect(fetchServerCandidates).not.toHaveBeenCalled();
+        expect(fetchExactMatch).not.toHaveBeenCalled();
         expect(results.size).toBe(0);
     });
 });

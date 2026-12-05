@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Button, LoadingState, Modal } from '@dms/ui';
 import type { Product } from '../../types/products';
 import { EntityLookup, type LookupOption } from '../lookups/EntityLookup';
@@ -62,10 +62,17 @@ export const ExcelPastePreviewModal: React.FC<ExcelPastePreviewModalProps> = ({
 }) => {
     const includedRows = rows.filter(r => !r.excluded);
     const blockingCount = includedRows.filter(r => getPreviewRowBlockingReason(r) !== null).length;
+    // Applying a paste that was cut at the size limit needs its own explicit consent.
+    const [acceptTruncated, setAcceptTruncated] = useState(false);
+    useEffect(() => {
+        setAcceptTruncated(false);
+    }, [isOpen, truncatedReason]);
+
     const canApply = !isResolving
         && includedRows.length > 0
         && blockingCount === 0
-        && (!hasExistingTargetData || confirmOverwrite);
+        && (!hasExistingTargetData || confirmOverwrite)
+        && (!truncatedReason || acceptTruncated);
 
     return (
         <Modal
@@ -89,6 +96,16 @@ export const ExcelPastePreviewModal: React.FC<ExcelPastePreviewModalProps> = ({
                 <div className="excel-paste-modal__warning" role="alert">
                     {truncatedReason}
                 </div>
+            )}
+            {truncatedReason && (
+                <label style={{ display: 'flex', gap: 8, alignItems: 'center', marginBlock: 8 }}>
+                    <input
+                        type="checkbox"
+                        checked={acceptTruncated}
+                        onChange={(event) => setAcceptTruncated(event.target.checked)}
+                    />
+                    <span>أوافق على لصق الأسطر ضمن الحد فقط، ولن تُضاف الأسطر المتبقية.</span>
+                </label>
             )}
 
             <div className="excel-paste-modal__meta">

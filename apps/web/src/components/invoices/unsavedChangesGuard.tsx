@@ -1,5 +1,5 @@
-import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { UNSAFE_NavigationContext as NavigationContext, useLocation } from 'react-router-dom';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useBlocker, useLocation, type BlockerFunction } from 'react-router-dom';
 import { Button, Modal } from '@dms/ui';
 
 export interface UseUnsavedChangesGuardOptions {
@@ -11,12 +11,14 @@ export interface UseUnsavedChangesGuardOptions {
 
 export interface UnsavedChangesGuardResult {
     requestNavigation: (action: () => void) => void;
+    /** Runs a navigation the editor itself initiates after a confirmed save. */
+    allowNavigation: (action: () => void) => void;
     unsavedChangesModal: React.ReactNode;
 }
 
 /**
- * Intercepts internal React Router navigation (push/replace/Link clicks), browser popstate/back,
- * explicit imperative callbacks, and window unload when an accounting document has unsaved edits.
+ * Blocks React Router navigation (links, programmatic navigation, back and forward) through the
+ * router's own blocker, plus window unload, while an accounting document has unsaved edits.
  */
 export function useUnsavedChangesGuard({
     isDirty,
@@ -24,14 +26,31 @@ export function useUnsavedChangesGuard({
     onSaveDraft,
     onDiscard
 }: UseUnsavedChangesGuardOptions): UnsavedChangesGuardResult {
-    const navigationCtx = useContext(NavigationContext);
     const location = useLocation();
     const shouldBlock = isDirty && !disabled;
+    const shouldBlockRef = useRef(shouldBlock);
+    shouldBlockRef.current = shouldBlock;
 
     const [promptOpen, setPromptOpen] = useState(false);
     const [savingDraft, setSavingDraft] = useState(false);
     const pendingActionRef = useRef<(() => void) | null>(null);
     const bypassRef = useRef(false);
+
+    const blocker = useBlocker(useCallback<BlockerFunction>(({ currentLocation, nextLocation }) => (
+        shouldBlockRef.current
+        && !bypassRef.current
+        // A forced sign-out must never be held back by a dirty document.
+        && nextLocation.pathname !== '/login'
+        && (currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search)
+    ), []));
+
+    useEffect(() => {
+        bypassRef.current = false;
+    }, [location.key]);
+
+    useEffect(() => {
+        if (blocker.state === 'blocked') setPromptOpen(true);
+    }, [blocker.state]);
 
     useEffect(() => {
         if (!shouldBlock) return;
@@ -44,122 +63,53 @@ export function useUnsavedChangesGuard({
         return () => window.removeEventListener('beforeunload', onBeforeUnload);
     }, [shouldBlock]);
 
-    useEffect(() => {
-        if (!shouldBlock || !navigationCtx?.navigator) return;
-        const nav = navigationCtx.navigator as unknown as {
-            push: (...args: any[]) => void;
-            replace: (...args: any[]) => void;
-            go: (delta: number) => void;
-        };
-        const origPush = nav.push.bind(nav);
-        const origReplace = nav.replace.bind(nav);
-
-        const wrapNav = (fn: (...args: any[]) => void) => (...args: any[]) => {
-            if (bypassRef.current) {
-                fn(...args);
-                return;
-            }
-            pendingActionRef.current = () => {
-                bypassRef.current = true;
-                try {
-                    fn(...args);
-                } finally {
-                    queueMicrotask(() => {
-                        bypassRef.current = false;
-                    });
-                }
-            };
-            setPromptOpen(true);
-        };
-
-        nav.push = wrapNav(origPush);
-        nav.replace = wrapNav(origReplace);
-
-        const onPopState = () => {
-            if (bypassRef.current) return;
-            // Re-push current URL to keep document mounted until user decides.
-            bypassRef.current = true;
-            try {
-                origPush(location.pathname + location.search);
-            } finally {
-                queueMicrotask(() => {
-                    bypassRef.current = false;
-                });
-            }
-            pendingActionRef.current = () => {
-                bypassRef.current = true;
-                try {
-                    nav.go(-2);
-                } finally {
-                    window.setTimeout(() => {
-                        bypassRef.current = false;
-                    }, 50);
-                }
-            };
-            setPromptOpen(true);
-        };
-
-        window.addEventListener('popstate', onPopState);
-        return () => {
-            nav.push = origPush;
-            nav.replace = origReplace;
-            window.removeEventListener('popstate', onPopState);
-        };
-    }, [location.pathname, location.search, navigationCtx, shouldBlock]);
+    const allowNavigation = useCallback((action: () => void) => {
+        bypassRef.current = true;
+        action();
+    }, []);
 
     const requestNavigation = useCallback((action: () => void) => {
-        if (!shouldBlock) {
+        if (!shouldBlockRef.current) {
             action();
             return;
         }
         pendingActionRef.current = action;
         setPromptOpen(true);
-    }, [shouldBlock]);
+    }, []);
+
+    /** Performs the originally blocked navigation exactly once. */
+    const continueNavigation = () => {
+        const nextAction = pendingActionRef.current;
+        pendingActionRef.current = null;
+        setPromptOpen(false);
+        if (blocker.state === 'blocked') blocker.proceed();
+        else if (nextAction) allowNavigation(nextAction);
+    };
 
     const handleStay = () => {
         if (savingDraft) return;
         pendingActionRef.current = null;
         setPromptOpen(false);
+        if (blocker.state === 'blocked') blocker.reset();
     };
 
     const handleDiscardAndContinue = () => {
         if (savingDraft) return;
-        const nextAction = pendingActionRef.current;
-        pendingActionRef.current = null;
-        bypassRef.current = true;
         onDiscard?.();
-        setPromptOpen(false);
-        try {
-            nextAction?.();
-        } finally {
-            queueMicrotask(() => {
-                bypassRef.current = false;
-            });
-        }
+        continueNavigation();
     };
 
     const handleSaveDraftAndContinue = async () => {
         if (savingDraft) return;
-        const nextAction = pendingActionRef.current;
         if (!onSaveDraft) {
             handleStay();
             return;
         }
         setSavingDraft(true);
         try {
-            const savedOk = await onSaveDraft();
-            if (!savedOk) {
-                return;
-            }
-            pendingActionRef.current = null;
-            bypassRef.current = true;
-            setPromptOpen(false);
-            nextAction?.();
+            if (await onSaveDraft()) continueNavigation();
         } finally {
             setSavingDraft(false);
-            queueMicrotask(() => {
-                bypassRef.current = false;
-            });
         }
     };
 
@@ -201,6 +151,7 @@ export function useUnsavedChangesGuard({
 
     return {
         requestNavigation,
+        allowNavigation,
         unsavedChangesModal
     };
 }

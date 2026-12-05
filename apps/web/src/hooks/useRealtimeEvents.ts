@@ -18,6 +18,8 @@ export const useRealtimeEvents = (
     onEvent: (event: RealtimeEvent) => void,
     options?: {
         onConnectionChange?: (state: RealtimeConnectionState) => void;
+        /** Identity of the data scope; a change replaces the stream. */
+        scopeKey?: string;
     }
 ) => {
     const { apiUrl } = useAppConfig();
@@ -60,6 +62,8 @@ export const useRealtimeEvents = (
 
                 for (const type of types) {
                     source.addEventListener(type, (message: MessageEvent) => {
+                        // A frame still queued from a replaced stream belongs to the old scope.
+                        if (disposed) return;
                         try {
                             onEventRef.current(JSON.parse(message.data) as RealtimeEvent);
                         } catch {
@@ -106,5 +110,5 @@ export const useRealtimeEvents = (
                 source = null;
             }
         };
-    }, [accessToken, apiUrl, path, typesKey]);
+    }, [accessToken, apiUrl, path, typesKey, options?.scopeKey]);
 };

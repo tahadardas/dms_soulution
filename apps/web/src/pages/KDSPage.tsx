@@ -4,6 +4,8 @@ import { Button, useToast } from '@dms/ui';
 import { AlertTriangle, Maximize2, Minimize2, RefreshCw, Volume2, VolumeX } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../hooks/useApi';
+import { useAppConfig } from '../context/AppConfigContext';
+import { useAuth } from '../context/AuthContext';
 import { useRealtimeEvents, type RealtimeConnectionState } from '../hooks/useRealtimeEvents';
 import './KDSPage.css';
 
@@ -40,6 +42,11 @@ const waitMinutes = (createdAt: string) => {
 
 const KDSPage: React.FC = () => {
     const api = useApi();
+    const { apiUrl } = useAppConfig();
+    const { user } = useAuth();
+    const scopeKey = `${apiUrl}|${user?.id ?? ''}|${user?.branch_id ?? ''}`;
+    const scopeKeyRef = useRef(scopeKey);
+    scopeKeyRef.current = scopeKey;
     const toast = useToast();
     const { t, i18n } = useTranslation();
     const [tickets, setTickets] = useState<Ticket[]>([]);
@@ -108,6 +115,7 @@ const KDSPage: React.FC = () => {
         const generation = loadGenerationRef.current + 1;
         loadGenerationRef.current = generation;
         const requestedFilter = statusFilter;
+        const requestedScope = scopeKey;
 
         if (!hasLoadedRef.current) setLoading(true);
         else if (options.isReconnect) setConnectionState('RECONNECTING');
@@ -123,6 +131,7 @@ const KDSPage: React.FC = () => {
                 controller.signal.aborted
                 || loadGenerationRef.current !== generation
                 || statusFilterRef.current !== requestedFilter
+                || scopeKeyRef.current !== requestedScope
             ) {
                 return;
             }
@@ -148,11 +157,14 @@ const KDSPage: React.FC = () => {
                 setLoading(false);
             }
         }
-    }, [api, statusFilter, t]);
+    }, [api, scopeKey, statusFilter, t]);
 
     useEffect(() => {
-        // When filter changes, invalidate in-flight loads & highlight timers before fetching.
+        // A new filter, user, branch or server starts empty: nothing from the old scope may linger.
         setTickets([]);
+        setLastUpdatedAt(null);
+        setLoadError('');
+        setConnectionState('LOADING');
         hasLoadedRef.current = false;
         void loadTickets();
         return () => {
@@ -256,7 +268,8 @@ const KDSPage: React.FC = () => {
     }, [loadError, loadTickets]);
 
     useRealtimeEvents('/kds/events', eventTypes, handleRealtimeEvent, {
-        onConnectionChange: handleRealtimeConnectionChange
+        onConnectionChange: handleRealtimeConnectionChange,
+        scopeKey
     });
 
     const toggleFullscreen = async () => {
@@ -272,11 +285,13 @@ const KDSPage: React.FC = () => {
         if (ticketLockRef.current.has(ticketId) || busyTicketIds[ticketId]) return;
         ticketLockRef.current.add(ticketId);
         setBusyTicketIds(prev => ({ ...prev, [ticketId]: true }));
+        const requestedScope = scopeKeyRef.current;
         try {
             await api(`/kds/tickets/${ticketId}/status`, {
                 method: 'PATCH',
                 body: JSON.stringify({ status })
             });
+            if (scopeKeyRef.current !== requestedScope) return;
             mutationGenerationRef.current = loadGenerationRef.current + 1;
             setTickets(prev => {
                 if (statusFilterRef.current && status !== statusFilterRef.current) {
@@ -284,9 +299,9 @@ const KDSPage: React.FC = () => {
                 }
                 return prev.map(item => (item.id === ticketId ? { ...item, status } : item));
             });
-            setLastUpdatedAt(new Date());
-            setConnectionState('LIVE');
+            scheduleRefreshRef.current();
         } catch (err: any) {
+            if (scopeKeyRef.current !== requestedScope) return;
             toast.error(err?.message || t('kds.errors.update'));
         } finally {
             ticketLockRef.current.delete(ticketId);
@@ -302,13 +317,15 @@ const KDSPage: React.FC = () => {
         if (ticketLockRef.current.has(ticketId) || busyTicketIds[ticketId]) return;
         ticketLockRef.current.add(ticketId);
         setBusyTicketIds(prev => ({ ...prev, [ticketId]: true }));
+        const requestedScope = scopeKeyRef.current;
         try {
             await api(`/kds/tickets/${ticketId}/serve`, { method: 'POST' });
+            if (scopeKeyRef.current !== requestedScope) return;
             mutationGenerationRef.current = loadGenerationRef.current + 1;
             setTickets(prev => prev.filter(item => item.id !== ticketId));
-            setLastUpdatedAt(new Date());
-            setConnectionState('LIVE');
+            scheduleRefreshRef.current();
         } catch (err: any) {
+            if (scopeKeyRef.current !== requestedScope) return;
             toast.error(err?.message || t('kds.errors.serve'));
         } finally {
             ticketLockRef.current.delete(ticketId);

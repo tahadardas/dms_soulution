@@ -1459,6 +1459,7 @@ export class POSService {
                     operationType: 'POS_ORDER',
                     resourceType: 'ORDER',
                     resourceId: orderRow.id,
+                    branchId: Number(orderRow.branch_id),
                     result: this.mapStoredOrderResult(orderRow.id)
                 };
             }
@@ -1498,11 +1499,25 @@ export class POSService {
             });
         }
 
-        const authoritativeOrder = this.db.prepare('SELECT id, branch_id FROM orders WHERE id = ?').get(orderId) as {
+        const authoritativeOrder = this.db.prepare(`
+            SELECT o.*, ps.branch_id AS session_branch_id
+            FROM orders o
+            LEFT JOIN pos_sessions ps ON ps.id = o.session_id
+            WHERE o.id = ?
+        `).get(orderId) as {
             id: string;
             branch_id: number | null;
+            session_branch_id: number | null;
+            service_charge?: number | null;
+            base_service_charge?: number | null;
         } | undefined;
-        const orderBranchId = authoritativeOrder?.branch_id ?? orderRow?.branch_id ?? null;
+        const orderBranchId = authoritativeOrder?.branch_id ?? authoritativeOrder?.session_branch_id ?? null;
+        if (orderBranchId === null || orderBranchId === undefined) {
+            throw new AppError('HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED', 409, {
+                orderId,
+                reason: 'unproven_order_branch'
+            });
+        }
 
         const cancelledClause = this.hasColumn('journal_entries', 'cancelled_at')
             ? 'AND je.cancelled_at IS NULL'
@@ -1517,9 +1532,24 @@ export class POSService {
               ${cancelledClause}
         `).all(orderId) as Array<{ id: string; branch_id?: number | null }>;
 
+        // Original stock movements are the structural evidence linking journals to this order.
+        const movements = this.db.prepare(`
+            SELECT branch_id, COALESCE(base_quantity, quantity) AS qty, unit_cost
+            FROM inventory_movements
+            WHERE reference_id = ?
+              AND type IN ('SALE', 'RECIPE_CONSUMPTION', 'OUT')
+              AND quantity < 0
+        `).all(orderId) as Array<{ branch_id: number | null; qty: number | null; unit_cost: number | null }>;
+        const movementsInBranch = movements.length > 0
+            && movements.every(m => m.branch_id !== null && Number(m.branch_id) === Number(orderBranchId));
+        const movementCost = movementsInBranch
+            && movements.every(m => m.qty !== null && m.unit_cost !== null && Number(m.unit_cost) >= 0)
+            ? movements.reduce((sum, m) => sum + Math.abs(Number(m.qty)) * Number(m.unit_cost), 0)
+            : null;
+
+        // A journal without a branch is only in scope when the order's own movements prove it.
         const branchMatchedEntries = entries.filter((entry) => {
-            if (orderBranchId === null || orderBranchId === undefined) return true;
-            if (entry.branch_id === null || entry.branch_id === undefined) return true;
+            if (entry.branch_id === null || entry.branch_id === undefined) return movementsInBranch;
             return Number(entry.branch_id) === Number(orderBranchId);
         });
 
@@ -1534,7 +1564,8 @@ export class POSService {
 
         const entryPlaceholders = branchMatchedEntries.map(() => '?').join(', ');
         const lines = this.db.prepare(`
-            SELECT jl.entry_id, jl.account_id, jl.debit, jl.credit, jl.description, a.type AS account_type
+            SELECT jl.entry_id, jl.account_id, jl.debit, jl.credit, jl.description,
+                   a.type AS account_type, a.branch_id AS account_branch_id
             FROM journal_lines jl
             JOIN accounts a ON a.id = jl.account_id
             WHERE jl.entry_id IN (${entryPlaceholders})
@@ -1545,15 +1576,36 @@ export class POSService {
             credit: number;
             description: string | null;
             account_type: string;
+            account_branch_id: number | null;
         }>;
+
+        // General (branch-less) accounts are legitimate; another branch's account is not.
+        if (lines.some(l => l.account_branch_id !== null && Number(l.account_branch_id) !== Number(orderBranchId))) {
+            throw new AppError('HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED', 409, {
+                orderId,
+                reason: 'historical_account_branch_mismatch'
+            });
+        }
 
         const uniqueIds = (rows: Array<{ account_id: number }>) =>
             Array.from(new Set(rows.map(r => Number(r.account_id)).filter(Boolean)));
 
         const revenueCreditLines = lines.filter(l => Number(l.credit || 0) > 0 && String(l.account_type).toUpperCase() === 'REVENUE');
-        const primarySalesLines = revenueCreditLines.filter(l => !String(l.description || '').toLowerCase().includes('service charge'));
-        const salesCandidates = uniqueIds(primarySalesLines.length > 0 ? primarySalesLines : revenueCreditLines);
-        if (requirements?.requireSalesAccount !== false && salesCandidates.length !== 1) {
+        let salesCandidates = uniqueIds(revenueCreditLines);
+        if (salesCandidates.length > 1) {
+            // A service charge account is excluded only when its label AND the order's recorded amount agree.
+            const recorded = [authoritativeOrder?.service_charge, authoritativeOrder?.base_service_charge]
+                .map(value => Number(value || 0))
+                .filter(value => value > 0);
+            const remaining = salesCandidates.filter(accountId => {
+                const own = revenueCreditLines.filter(l => Number(l.account_id) === accountId);
+                const labelled = own.every(l => String(l.description || '').toLowerCase().includes('service charge'));
+                const total = own.reduce((sum, l) => sum + Number(l.credit || 0), 0);
+                return !(labelled && recorded.some(value => Math.abs(value - total) <= 0.01));
+            });
+            salesCandidates = remaining;
+        }
+        if (salesCandidates.length > 1 || (requirements?.requireSalesAccount !== false && salesCandidates.length !== 1)) {
             throw new AppError('HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED', 409, {
                 orderId,
                 reason: salesCandidates.length > 1
@@ -1561,16 +1613,10 @@ export class POSService {
                     : 'missing_historical_sales_account'
             });
         }
-        if (requirements?.requireSalesAccount === false && salesCandidates.length > 1) {
-            throw new AppError('HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED', 409, {
-                orderId,
-                reason: 'ambiguous_historical_sales_account'
-            });
-        }
         const salesId = salesCandidates.length === 1 ? salesCandidates[0] : null;
 
-        // Structural proof for COGS & Inventory accounts: within the same posted entry on the same branch,
-        // look for paired positive EXPENSE debit and ASSET credit lines matching by amount (not arbitrary single expenses/assets).
+        // COGS/Inventory proof: every equal-amount EXPENSE-debit/ASSET-credit pairing is a candidate, and a
+        // candidate is accepted only when its total reproduces the cost of the original stock movements.
         const linesByEntry = new Map<string, typeof lines>();
         for (const line of lines) {
             const group = linesByEntry.get(line.entry_id) || [];
@@ -1578,51 +1624,42 @@ export class POSService {
             linesByEntry.set(line.entry_id, group);
         }
 
-        const pairedCogsLines: typeof lines = [];
-        const pairedInventoryLines: typeof lines = [];
-
+        const candidatePairs = new Map<string, { cogsId: number; inventoryId: number; total: number }>();
         for (const entryLines of linesByEntry.values()) {
             const expenseDebits = entryLines.filter(l => Number(l.debit || 0) > 0 && String(l.account_type).toUpperCase() === 'EXPENSE');
             const assetCredits = entryLines.filter(l => Number(l.credit || 0) > 0 && String(l.account_type).toUpperCase() === 'ASSET');
+            const matchedInEntry = new Map<string, number>();
             for (const exp of expenseDebits) {
-                const desc = String(exp.description || '').toLowerCase();
-                const matchingAsset = assetCredits.find((asset) => {
-                    const assetDesc = String(asset.description || '').toLowerCase();
-                    if (desc.includes('cogs') && assetDesc.includes('inventory')) {
-                        return Math.abs(Number(exp.debit) - Number(asset.credit)) <= 0.01;
-                    }
-                    return Math.abs(Number(exp.debit) - Number(asset.credit)) <= 0.01;
-                });
-                if (matchingAsset) {
-                    pairedCogsLines.push(exp);
-                    pairedInventoryLines.push(matchingAsset);
+                for (const asset of assetCredits) {
+                    if (Math.abs(Number(exp.debit) - Number(asset.credit)) > 0.000001) continue;
+                    const key = `${exp.account_id}:${asset.account_id}`;
+                    matchedInEntry.set(key, Number(exp.debit));
                 }
+            }
+            for (const [key, amount] of matchedInEntry) {
+                const [cogsAccount, inventoryAccount] = key.split(':').map(Number);
+                const pair = candidatePairs.get(key) || { cogsId: cogsAccount, inventoryId: inventoryAccount, total: 0 };
+                pair.total += amount;
+                candidatePairs.set(key, pair);
             }
         }
 
-        const inventoryCandidates = uniqueIds(pairedInventoryLines);
-        const cogsCandidates = uniqueIds(pairedCogsLines);
-        const needInventoryAccounts = Boolean(requirements?.requireInventoryAccounts);
+        const provenPairs = movementCost === null
+            ? []
+            : [...candidatePairs.values()].filter(pair => Math.abs(pair.total - movementCost) <= 0.01);
+        const proven = provenPairs.length === 1 ? provenPairs[0] : null;
 
-        if (inventoryCandidates.length > 1 || (needInventoryAccounts && inventoryCandidates.length !== 1)) {
+        if (!proven && Boolean(requirements?.requireInventoryAccounts)) {
             throw new AppError('HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED', 409, {
                 orderId,
-                reason: inventoryCandidates.length > 1
+                reason: provenPairs.length > 1
                     ? 'ambiguous_historical_inventory_account'
-                    : 'missing_historical_inventory_account'
-            });
-        }
-        if (cogsCandidates.length > 1 || (needInventoryAccounts && cogsCandidates.length !== 1)) {
-            throw new AppError('HISTORICAL_ACCOUNT_RECONCILIATION_REQUIRED', 409, {
-                orderId,
-                reason: cogsCandidates.length > 1
-                    ? 'ambiguous_historical_cogs_account'
-                    : 'missing_historical_cogs_account'
+                    : (candidatePairs.size > 0 ? 'unproven_historical_inventory_role' : 'missing_historical_inventory_account')
             });
         }
 
-        const inventoryId = inventoryCandidates.length === 1 ? inventoryCandidates[0] : null;
-        const cogsId = cogsCandidates.length === 1 ? cogsCandidates[0] : null;
+        const inventoryId = proven?.inventoryId ?? null;
+        const cogsId = proven?.cogsId ?? null;
 
         const accountingSettings = this.settingsService.getSettings('accounting') || {};
         return {

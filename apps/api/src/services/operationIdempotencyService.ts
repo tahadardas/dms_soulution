@@ -288,6 +288,7 @@ export class OperationIdempotencyService {
         operationType: string;
         resourceType?: string;
         resourceId?: string;
+        branchId?: number;
         errorCode?: string;
         result?: unknown;
     } {
@@ -340,6 +341,7 @@ export class OperationIdempotencyService {
             operationType: row.operation_scope,
             resourceType: row.resource_type,
             resourceId: row.resource_id,
+            branchId: Number(ownerBranchId),
             errorCode: row.error_code ?? undefined,
             result: normalizedStatus === 'COMMITTED' && row.response_json
                 ? JSON.parse(row.response_json)

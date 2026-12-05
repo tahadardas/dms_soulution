@@ -95,105 +95,86 @@ export function resolveExactUniqueProduct<T extends ProductWithOptionalBarcode>(
     return { status: 'NOT_FOUND' };
 }
 
+/** The server's exact-match answer: counted across the whole catalogue, not one search page. */
+export interface ExactProductMatch<T extends Product = Product> {
+    status: 'MATCHED' | 'AMBIGUOUS' | 'NOT_FOUND';
+    matchType?: 'SKU' | 'BARCODE' | 'NAME';
+    matchCount: number;
+    candidates: T[];
+}
+
 export interface BatchResolveOptions<T extends Product> {
     queries: readonly string[];
-    localProducts?: readonly T[];
-    fetchServerCandidates: (query: string, signal: AbortSignal) => Promise<T[]>;
+    fetchExactMatch: (query: string, signal: AbortSignal) => Promise<ExactProductMatch<T>>;
     filterCandidate?: (product: T) => boolean;
     concurrency?: number;
     signal?: AbortSignal;
-    /** When true, always verify non-SKU exact matches with the server even if present in local subset. */
-    localCatalogIncomplete?: boolean;
+}
+
+function toResolution<T extends Product>(
+    query: string,
+    match: ExactProductMatch<T>,
+    isUsable: (product: T) => boolean
+): ProductResolution<T> {
+    const usable = (match.candidates || []).filter(isUsable);
+    if (match.status === 'MATCHED' && match.matchCount === 1 && usable.length === 1 && match.matchType) {
+        return { status: 'MATCHED', product: usable[0], matchType: match.matchType };
+    }
+    if (match.status === 'AMBIGUOUS' && usable.length > 0) {
+        return {
+            status: 'AMBIGUOUS',
+            candidates: usable,
+            reason: `يوجد ${match.matchCount} أصناف مطابقة لـ "${query}"؛ يلزم اختيار يدوي.`
+        };
+    }
+    return { status: 'NOT_FOUND' };
 }
 
 /**
- * Deduplicates lookup queries, caches results across the paste operation, bounds concurrency,
- * and proves uniqueness against server results.
+ * Deduplicates lookup queries, bounds concurrency, and accepts a product only on the server's
+ * proof of uniqueness. Locally cached products are never used to auto-select.
  */
 export async function resolveProductsForPaste<T extends Product>({
     queries,
-    localProducts = [],
-    fetchServerCandidates,
+    fetchExactMatch,
     filterCandidate,
     concurrency = 4,
-    signal,
-    localCatalogIncomplete = true
+    signal
 }: BatchResolveOptions<T>): Promise<Map<string, ProductResolution<T>>> {
     const results = new Map<string, ProductResolution<T>>();
-    const uniqueQueries = Array.from(
-        new Set(queries.map(q => q.trim()).filter(Boolean))
-    );
-
-    const serverCache = new Map<string, Promise<T[]>>();
-    const safeFilter = filterCandidate ?? (() => true);
-
-    const fetchDeduped = (query: string): Promise<T[]> => {
-        const key = normalizeCode(query);
-        const existing = serverCache.get(key);
-        if (existing) return existing;
-
-        const requestSignal = signal ?? new AbortController().signal;
-        const promise = fetchServerCandidates(query, requestSignal).then(items =>
-            items.filter(safeFilter)
-        );
-        serverCache.set(key, promise);
-        return promise;
-    };
+    const uniqueQueries = new Map<string, string>();
+    for (const raw of queries) {
+        const query = raw.trim();
+        if (query && !uniqueQueries.has(normalizeCode(query))) uniqueQueries.set(normalizeCode(query), query);
+    }
+    const pending = Array.from(uniqueQueries.entries());
+    const isUsable = filterCandidate ?? (() => true);
+    const requestSignal = signal ?? new AbortController().signal;
 
     const resolveSingle = async (query: string): Promise<ProductResolution<T>> => {
-        if (signal?.aborted) {
-            return { status: 'ERROR', message: 'تم إلغاء البحث.' };
-        }
-        const filteredLocal = localProducts.filter(safeFilter);
-        const localResolution = resolveExactUniqueProduct(query, filteredLocal);
-
-        // If local catalog is complete and matched uniquely, no roundtrip needed.
-        if (!localCatalogIncomplete && localResolution.status === 'MATCHED') {
-            return localResolution;
-        }
-
         try {
-            const serverCandidates = await fetchDeduped(query);
-            if (signal?.aborted) {
-                return { status: 'ERROR', message: 'تم إلغاء البحث.' };
-            }
-            const combined = [...serverCandidates];
-            // Merge local matches if server didn't return them (e.g. inactive historical item in local cache)
-            // without duplicating IDs, while letting serverCandidates prove uniqueness.
-            const serverIds = new Set(serverCandidates.map(c => String(c.id)));
-            for (const lp of filteredLocal) {
-                if (serverIds.has(String(lp.id))) continue;
-                const q = normalizeCode(query);
-                if (normalizeCode(lp.sku) === q || normalizeCode(lp.name) === q) {
-                    combined.push(lp);
-                }
-            }
-            return resolveExactUniqueProduct(query, combined);
+            const match = await fetchExactMatch(query, requestSignal);
+            if (requestSignal.aborted) return { status: 'ERROR', message: 'تم إلغاء البحث.' };
+            return toResolution(query, match, isUsable);
         } catch (err: any) {
-            if (signal?.aborted || err?.name === 'AbortError') {
+            if (requestSignal.aborted || err?.name === 'AbortError') {
                 return { status: 'ERROR', message: 'تم إلغاء العملية.' };
             }
-            return {
-                status: 'ERROR',
-                message: err?.message || 'تعذر الاتصال بالخادم للتحقق من الصنف.'
-            };
+            return { status: 'ERROR', message: err?.message || 'تعذر الاتصال بالخادم للتحقق من الصنف.' };
         }
     };
 
-    const maxWorkers = Math.max(1, Math.min(concurrency, uniqueQueries.length || 1));
     let cursor = 0;
-
     const worker = async () => {
-        while (cursor < uniqueQueries.length) {
-            if (signal?.aborted) return;
-            const index = cursor;
+        while (cursor < pending.length) {
+            if (requestSignal.aborted) return;
+            const [key, query] = pending[cursor];
             cursor += 1;
-            const query = uniqueQueries[index];
-            const res = await resolveSingle(query);
-            results.set(normalizeCode(query), res);
+            results.set(key, await resolveSingle(query));
         }
     };
 
-    await Promise.all(Array.from({ length: maxWorkers }, () => worker()));
+    const workers = Math.max(1, Math.min(concurrency, pending.length || 1));
+    await Promise.all(Array.from({ length: workers }, () => worker()));
     return results;
 }

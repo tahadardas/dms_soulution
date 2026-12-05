@@ -29,9 +29,11 @@ import {
     setOutboxRuntimeScopeProvider,
     ensureServerIdentityInfo,
     requireVerifiedServerIdentity,
-    resolveActiveApiBaseUrl
+    resolveActiveApiBaseUrl,
+    dispatchOwnedFinancialOperation
 } from '../services/outboxSyncService';
 import type { OutboxScope } from '../services/outboxStore';
+import { resolveCurrencyPolicy, type CurrencyPolicy } from '@dms/shared';
 import { closeSharedOutboxDB } from '../services/outboxStore';
 import {
     pendingFinancialOperationService,
@@ -152,6 +154,7 @@ interface POSContextType {
     tipsAmount: number;
     setTipsAmount: (amount: number) => void;
     cartTotals: CartTotalsResult;
+    currencyPolicy?: CurrencyPolicy;
     openSession: (openingCash: number) => Promise<void>;
     closeSession: (closingCash: number, options?: {
         notes?: string;
@@ -173,6 +176,13 @@ interface POSContextType {
     clearCustomerDiscount: () => void;
     selectCustomerDiscount: (item: any, type: 'RULE' | 'COUPON') => void;
 }
+
+/** The durable queue refused to store a new request; callers must keep the cart. */
+const offlineQueueBlockedError = (outcome: { status: string; reason?: string }) =>
+    Object.assign(
+        new Error(`تعذر حفظ العملية محلياً (${outcome.reason || outcome.status}). لم تُمسح السلة؛ راجع العمليات المعلقة.`),
+        { code: 'OFFLINE_QUEUE_BLOCKED' }
+    );
 
 const POSContext = createContext<POSContextType | undefined>(undefined);
 
@@ -340,6 +350,23 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         await syncPendingOrders();
     }, []);
 
+    /** Order currency policy from the server; undefined until it has actually been confirmed. */
+    const [currencyPolicy, setCurrencyPolicy] = useState<CurrencyPolicy | undefined>(undefined);
+
+    useEffect(() => {
+        let mounted = true;
+        setCurrencyPolicy(undefined);
+        if (!user || user.mustChangePassword) return;
+        api<{ currencyCode?: string }>('/pos/currency')
+            .then((data) => {
+                if (mounted && data?.currencyCode) setCurrencyPolicy(resolveCurrencyPolicy(data.currencyCode));
+            })
+            .catch((error) => console.warn('[pos] order currency could not be confirmed', error));
+        return () => {
+            mounted = false;
+        };
+    }, [api, user]);
+
     useEffect(() => {
         let mounted = true;
         if (!user || user.mustChangePassword) return;
@@ -425,7 +452,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             return;
         }
 
-        const subtotal = calculateCartTotals({ items: cart }).subtotal;
+        const subtotal = calculateCartTotals({ items: cart, currencyPolicy }).subtotal;
         if (subtotal <= 0) {
             // Still fetch applicable for display even with 0 subtotal (for min amount 0 rules)
         }
@@ -489,7 +516,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             cancelled = true;
             clearTimeout(timer);
         };
-    }, [customerId, cart, api]);
+    }, [customerId, cart, api, currencyPolicy]);
 
     const addToCart = (product: Product, addons: CartAddon[] = []) => {
         const addonSignature = addons
@@ -732,7 +759,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         const hadApprovalCreds = Boolean(orderData.managerUsername || orderData.managerPassword || operation.requiresApproval);
         const scope = await buildImmutableOperationScope(operation, true, lease);
         const clientOrderUuid = operation.operationId;
-        await saveOrderOffline(orderData, clientOrderUuid, scope, {
+        const outcome = await saveOrderOffline(orderData, clientOrderUuid, scope, {
             initialStatus: hadApprovalCreds ? 'needs-attention' : 'pending',
             requiresApproval: hadApprovalCreds,
             intentId: operation.intentId,
@@ -740,8 +767,24 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             errorCode: hadApprovalCreds ? 'MANAGER_APPROVAL_REQUIRED' : 'OPERATION_UNCERTAIN',
             error: hadApprovalCreds
                 ? 'تم حفظ العملية دون بيانات المدير؛ سيتم التحقق من حالتها أو طلب موافقة جديدة عند عودة الاتصال.'
-                : 'لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.'
+                : 'لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.',
+            lease
         });
+        if (outcome.status === 'ALREADY_COMMITTED') {
+            const committed = (outcome.result || {}) as { orderId?: string; orderNumber?: string; totalAmount?: number };
+            pendingOrderSubmissionRef.current = null;
+            setLastOrder({
+                orderId: committed.orderId ?? clientOrderUuid,
+                orderNumber: committed.orderNumber ?? clientOrderUuid.slice(0, 8),
+                totalAmount: committed.totalAmount ?? 0
+            });
+            resetOrderState();
+            return committed;
+        }
+        if (outcome.status !== 'QUEUED') {
+            // Not stored as a new local request: the cart must survive.
+            throw offlineQueueBlockedError(outcome);
+        }
         if (typeof indexedDB === 'undefined') {
             await pendingFinancialOperationService.markUncertain(
                 clientOrderUuid,
@@ -826,16 +869,12 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
                 throw new Error('SUBMISSION_LEASE_MISMATCH');
             }
             markedSubmitting = true;
-            const data = await api<any>(`/pos/orders/${orderId}/add-items`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-DMS-Database-Epoch': operation.databaseEpoch,
-                    'X-DMS-Installation-Id': operation.installationId
-                },
-                body: JSON.stringify(body)
+            const { result: data } = await dispatchOwnedFinancialOperation<any>({
+                operationId: operation.operationId,
+                lease: addLease,
+                path: `/pos/orders/${orderId}/add-items`,
+                body: body
             });
-            await pendingFinancialOperationService.markCommitted(clientOperationUuid, data, addLease);
             pendingAddItemsSubmissionRef.current = null;
             setIsOnline(true);
             setLastOrder({
@@ -865,10 +904,20 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             if (isNetworkError) {
                 setIsOnline(false);
                 const scope = await buildImmutableOperationScope(operation, true, addLease);
-                await saveAddItemsOffline(orderId, body as Record<string, unknown>, clientOperationUuid, scope, {
+                const outcome = await saveAddItemsOffline(orderId, body as Record<string, unknown>, clientOperationUuid, scope, {
                     atomicWithOperation: true,
-                    errorCode: 'OPERATION_UNCERTAIN'
+                    errorCode: 'OPERATION_UNCERTAIN',
+                    lease: addLease
                 });
+                if (outcome.status === 'ALREADY_COMMITTED') {
+                    pendingAddItemsSubmissionRef.current = null;
+                    clearCart();
+                    clearNotes();
+                    return outcome.result;
+                }
+                if (outcome.status !== 'QUEUED') {
+                    throw offlineQueueBlockedError(outcome);
+                }
                 if (markedSubmitting && typeof indexedDB === 'undefined') {
                     await pendingFinancialOperationService.markUncertain(clientOperationUuid, 'OPERATION_UNCERTAIN', undefined, addLease);
                 }
@@ -1060,20 +1109,16 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
                 setIsOnline(false);
                 return await queueOfflineOrder(payloadToSend, operation, orderLease);
             }
-            const data = await api<any>('/pos/orders', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-DMS-Database-Epoch': operation.databaseEpoch,
-                    'X-DMS-Installation-Id': operation.installationId
-                },
-                body: JSON.stringify(payloadToSend)
+            const { result: data } = await dispatchOwnedFinancialOperation<any>({
+                operationId: operation.operationId,
+                lease: orderLease,
+                path: '/pos/orders',
+                body: payloadToSend
             });
 
             setIsOnline(true);
 
             if (data?.orderId) {
-                await pendingFinancialOperationService.markCommitted(clientOrderUuid, data, orderLease);
                 pendingOrderSubmissionRef.current = null;
                 setLastOrder({
                     orderId: data.orderId,
@@ -1151,9 +1196,10 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             items: cart,
             discount,
             serviceCharge,
-            tipsAmount
+            tipsAmount,
+            currencyPolicy
         }),
-        [cart, discount, serviceCharge, tipsAmount]
+        [cart, discount, serviceCharge, tipsAmount, currencyPolicy]
     );
 
     return (
@@ -1162,6 +1208,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
             stationConflict,
             cart,
             cartTotals,
+            currencyPolicy,
             activeTable,
             activeTableId,
             notes,

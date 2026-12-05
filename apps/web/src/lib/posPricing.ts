@@ -113,31 +113,35 @@ export function calculateCartTotals(input: CartTotalsInput): CartTotalsResult {
 }
 
 export interface ServerTotalComparison {
+    status: 'MATCHED' | 'MISMATCHED' | 'UNVERIFIABLE';
     mismatched: boolean;
     previewTotal: number;
     serverTotal: number;
     difference: number;
 }
 
+/** One minor unit of the order currency: the largest gap rounding alone can explain. */
+export function currencyComparisonTolerance(policy: CurrencyPolicy): number {
+    return 10 ** -policy.moneyScale;
+}
+
 export function compareServerPreviewTotal(
     previewTotal: number,
     rawServerTotal: unknown,
-    tolerance = 0.01
+    policy?: CurrencyPolicy
 ): ServerTotalComparison {
-    if (
-        rawServerTotal === null
+    const missing = rawServerTotal === null
         || rawServerTotal === undefined
-        || (typeof rawServerTotal === 'string' && rawServerTotal.trim() === '')
-    ) {
-        return { mismatched: false, previewTotal: Number(previewTotal) || 0, serverTotal: 0, difference: 0 };
-    }
-    const serverTotal = Number(rawServerTotal);
-    if (!Number.isFinite(serverTotal) || !Number.isFinite(previewTotal)) {
-        return { mismatched: false, previewTotal: Number(previewTotal) || 0, serverTotal: 0, difference: 0 };
+        || (typeof rawServerTotal === 'string' && rawServerTotal.trim() === '');
+    const serverTotal = missing ? Number.NaN : Number(rawServerTotal);
+    if (!policy || !Number.isFinite(serverTotal) || !Number.isFinite(previewTotal)) {
+        return { status: 'UNVERIFIABLE', mismatched: false, previewTotal: Number(previewTotal) || 0, serverTotal: 0, difference: 0 };
     }
     const difference = Math.abs(serverTotal - previewTotal);
+    const mismatched = difference - currencyComparisonTolerance(policy) > 1e-9;
     return {
-        mismatched: difference > tolerance,
+        status: mismatched ? 'MISMATCHED' : 'MATCHED',
+        mismatched,
         previewTotal,
         serverTotal,
         difference

@@ -24,7 +24,8 @@ import {
 import { generateOperationUuid } from '../lib/operationUuid';
 import {
     requireVerifiedServerIdentity,
-    resolveActiveApiBaseUrl
+    resolveActiveApiBaseUrl,
+    dispatchOwnedFinancialOperation
 } from '../services/outboxSyncService';
 import '../styles/InventoryPage.css';
 import '../styles/RestaurantTableBoardPage.css';
@@ -444,12 +445,12 @@ export const RestaurantTableBoardPage: React.FC = () => {
                             `/operations/POS_TABLE_SETTLEMENT/${encodeURIComponent(operation.operationId)}`
                         );
                         if (lookup?.status === 'COMMITTED') {
-                            await pendingFinancialOperationService.markCommitted(operation.operationId, lookup.result || lookup, { reconciliationVerified: true });
+                            await pendingFinancialOperationService.applyServerLookup(operation.operationId, lookup);
                             setPendingSettleOp(null);
                             return;
                         }
                         if (lookup?.status === 'REJECTED') {
-                            await pendingFinancialOperationService.markRejected(operation.operationId, lookup.errorCode, { serverConfirmedRejection: true });
+                            await pendingFinancialOperationService.applyServerLookup(operation.operationId, lookup);
                             setPendingSettleOp(null);
                             throw new Error(lookup.errorCode || 'تم رفض العملية على الخادم.');
                         }
@@ -468,22 +469,18 @@ export const RestaurantTableBoardPage: React.FC = () => {
                 }
 
                 try {
-                    const res = await api(`/pos/orders/${settleOrderId}/settle`, {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'X-DMS-Database-Epoch': operation.databaseEpoch,
-                            'X-DMS-Installation-Id': operation.installationId
-                        },
-                        body: JSON.stringify({
+                    await dispatchOwnedFinancialOperation({
+                        operationId: operation.operationId,
+                        lease: settleLease,
+                        path: `/pos/orders/${settleOrderId}/settle`,
+                        body: {
                             paymentMethod: sendPayload.paymentMethod,
                             amount: sendPayload.amount,
                             sessionId: operation.sessionId,
                             customerId: sendPayload.customerId,
                             clientOperationUuid: operation.operationId
-                        })
+                        }
                     });
-                    await pendingFinancialOperationService.markCommitted(operation.operationId, res, settleLease);
                     setPendingSettleOp(null);
                 } catch (err: any) {
                     if (activeOpId && isUncertainSubmissionError(err)) {
