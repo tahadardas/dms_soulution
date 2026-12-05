@@ -7,6 +7,7 @@ import { requirePermission } from '../middleware/rbac';
 import { auditAction } from '../middleware/audit';
 import { PERMISSIONS } from '../config/permissions';
 import { parseBody } from './validation';
+import { AppError, sendAppError } from '../errors/errorContract';
 
 const WasteBodySchema = z.object({
     branchId: z.coerce.number().int().positive().optional().nullable(),
@@ -15,7 +16,8 @@ const WasteBodySchema = z.object({
     reason: z.string().trim().min(1, 'سبب الهدر مطلوب.'),
     reasonCode: z.enum(['EXPIRED', 'DAMAGED', 'KITCHEN_WASTE', 'STAFF_MEAL', 'OTHER']),
     referenceId: z.string().trim().optional().nullable(),
-    notes: z.string().trim().optional().nullable()
+    notes: z.string().trim().optional().nullable(),
+    clientOperationUuid: z.string().uuid().optional()
 }).strict();
 
 export async function wasteRoutes(fastify: FastifyInstance) {
@@ -42,6 +44,7 @@ export async function wasteRoutes(fastify: FastifyInstance) {
         try {
             return service.createWaste(body, userId);
         } catch (err: any) {
+            if (err instanceof AppError) return sendAppError(reply, err);
             reply.status(400).send({ error: err.message });
         }
     });

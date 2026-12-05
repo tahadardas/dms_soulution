@@ -31,7 +31,7 @@ function fakeServer() {
             if (!hit) return json(200, { status: 'NOT_FOUND' });
             return json(200, {
                 status: 'COMMITTED', operationId: id, operationType: type,
-                installationId: 'inst-1', databaseEpoch: 'epoch-1', branchId: hit.branchId, result: { success: true }
+                installationId: 'inst-1', databaseEpoch: 'epoch-1', branchId: hit.branchId, result: { success: true, id: `record-${id}` }
             });
         }
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -46,7 +46,7 @@ function fakeServer() {
             network.loseResponses -= 1;
             throw new TypeError('Failed to fetch');
         }
-        return json(200, { success: true });
+        return json(200, { success: true, id: `record-${id}` });
     });
     return {
         committed, posts, network, fetchStub,
@@ -95,6 +95,26 @@ const CASES: Array<{ path: string; submission: TrackedSubmission; changed: Recor
         path: '/inventory/settle',
         submission: { operationType: 'INVENTORY_SETTLE', resourceId: '9', branchId: 1, payload: { product_id: 9, branch_id: 1, actualQuantity: 4, reason: 'جرد' } },
         changed: { actualQuantity: 5 }
+    },
+    {
+        path: '/customers/5/receipts',
+        submission: { operationType: 'CUSTOMER_RECEIPT', resourceId: '5', branchId: 1, payload: { customer_id: 5, branch_id: 1, ...money } },
+        changed: { amount: 60 }
+    },
+    {
+        path: '/delivery-couriers/4/pay-commission',
+        submission: { operationType: 'COURIER_COMMISSION_PAY', resourceId: '4', branchId: undefined, payload: { courierId: 4 } },
+        changed: {}
+    },
+    {
+        path: '/inventory/waste',
+        submission: { operationType: 'INVENTORY_WASTE', resourceId: '9', branchId: undefined, payload: { productId: 9, quantity: 2, reasonCode: 'DAMAGED', reason: 'تلف' } },
+        changed: { quantity: 3 }
+    },
+    {
+        path: '/accounting/opening-balances',
+        submission: { operationType: 'OPENING_BALANCE_POST', resourceId: 'opening-balances', branchId: undefined, payload: { date: '2026-01-01T00:00:00.000Z', lines: [{ account_id: 3, debit: 500, credit: 0 }] } },
+        changed: { date: '2026-01-02T00:00:00.000Z' }
     }
 ];
 
@@ -120,6 +140,14 @@ describe('lost responses on tracked money and stock posts', () => {
         pendingFinancialOperationService.enableMemoryStoreForTest(false);
         vi.unstubAllGlobals();
         vi.restoreAllMocks();
+    });
+
+    it.each([0, 1])('hands back the created record when %i responses were lost', async loseResponses => {
+        server.expect('OPENING_BALANCE_POST');
+        server.network.loseResponses = loseResponses;
+        const outcome = await submitFinancialOperation(CASES[CASES.length - 1].submission);
+        const [id] = [...server.committed.keys()];
+        expect(outcome).toEqual({ status: 'CONFIRMED', result: { success: true, id: `record-${id}` } });
     });
 
     describe.each(CASES)('$submission.operationType', ({ path, submission, changed }) => {

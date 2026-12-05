@@ -827,6 +827,25 @@ export class InvoiceService {
         payment_method: string;
         reference_number?: string;
         notes?: string;
+        clientOperationUuid?: string;
+    }, userId?: number) {
+        const opScope = { operationType: 'CUSTOMER_RECEIPT', userId: Number(userId || 0), branchId: Number(data.branch_id) };
+        const intent = { customerId: Number(data.customer_id), ...this.paymentIntent(data) };
+        return this.operationIdempotency.executeOnce(opScope, data.clientOperationUuid, intent, 'CUSTOMER_RECEIPT', () => {
+            const response = this.createCustomerReceipt(data, userId);
+            return { resourceId: response.receipt_id, response };
+        });
+    }
+
+    private createCustomerReceipt(data: {
+        customer_id: number;
+        branch_id: number;
+        account_id: number;
+        amount: number;
+        date: string;
+        payment_method: string;
+        reference_number?: string;
+        notes?: string;
     }, userId?: number) {
         return this.db.transaction(() => {
             const customer = this.db.prepare('SELECT name, receivable_account_id FROM customers WHERE id = ?').get(data.customer_id) as { name: string, receivable_account_id: number } | undefined;

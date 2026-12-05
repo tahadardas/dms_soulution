@@ -72,6 +72,14 @@ export class AccessScopeService {
         throw new AppError('BRANCH_ACCESS_DENIED', 403, { reason: 'user_branch_unassigned' });
     }
 
+    /**
+     * Branch that owns a tracked operation when the request does not choose one: the actor's own,
+     * or 0 for a user without a branch, which is what the web records for the same action.
+     */
+    actorOperationBranch(userId: number): number {
+        return this.resolveUserScope(userId).branchId ?? 0;
+    }
+
     resolveBranch(userId: number, requestedBranchId?: unknown): number | undefined {
         const scope = this.resolveUserScope(userId);
         let parsedRequested: number | undefined;

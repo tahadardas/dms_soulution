@@ -5,6 +5,16 @@ import { authenticate } from '../middleware/auth';
 import { requirePermission } from '../middleware/rbac';
 import { auditAction } from '../middleware/audit';
 import { PERMISSIONS } from '../config/permissions';
+import { AppError, sendAppError } from '../errors/errorContract';
+import { parseBody } from './validation';
+import z from 'zod';
+
+const PayCommissionBodySchema = z.object({
+    fromDate: z.string().optional(),
+    toDate: z.string().optional(),
+    orderIds: z.array(z.string().min(1)).optional(),
+    clientOperationUuid: z.string().uuid().optional()
+}).passthrough();
 
 export async function deliveryCourierRoutes(fastify: FastifyInstance) {
     const db = getDB();
@@ -86,17 +96,19 @@ export async function deliveryCourierRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.DELIVERY_COURIER_COMMISSION_PAY), auditAction('Courier.PayCommission')]
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
-        const body = request.body as any;
+        const body = parseBody(PayCommissionBodySchema, request.body ?? {}, reply);
+        if (!body) return;
         try {
-            const userId = (request as any).user?.userId;
             return service.markCommissionsPaid({
                 courierId: Number(id),
                 fromDate: body.fromDate,
                 toDate: body.toDate,
-                orderIds: body.orderIds
-            }, userId);
-        } catch (err: any) {
-            reply.status(400).send({ error: err.message });
+                orderIds: body.orderIds,
+                clientOperationUuid: body.clientOperationUuid
+            }, request.user!.userId);
+        } catch (err: unknown) {
+            if (err instanceof AppError) return sendAppError(reply, err);
+            reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
         }
     });
 }

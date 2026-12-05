@@ -21,7 +21,11 @@ const ENDPOINTS = {
     PURCHASE_INVOICE_RETURN: payload => `/purchase-invoices/${payload.invoiceId}/return`,
     SUPPLIER_PAYMENT: payload => `/suppliers/${payload.supplier_id}/payments`,
     JOURNAL_POST: payload => `/accounting/entries/${payload.entryId}/post`,
-    INVENTORY_SETTLE: () => '/inventory/settle'
+    INVENTORY_SETTLE: () => '/inventory/settle',
+    CUSTOMER_RECEIPT: payload => `/customers/${payload.customer_id}/receipts`,
+    COURIER_COMMISSION_PAY: payload => `/delivery-couriers/${payload.courierId}/pay-commission`,
+    INVENTORY_WASTE: () => '/inventory/waste',
+    OPENING_BALANCE_POST: () => '/accounting/opening-balances'
 } satisfies Partial<Record<FinancialOperationType, (payload: Record<string, unknown>) => string>>;
 
 export const UNCONFIRMED_MESSAGE = 'لم يتم تأكيد نتيجة العملية. أعد المحاولة للتحقق منها دون تنفيذها مرتين.';
@@ -38,7 +42,8 @@ export interface TrackedSubmission {
 }
 
 export type TrackedOutcome =
-    | { status: 'CONFIRMED' }
+    /** `result` is the server's answer, whether it arrived directly or through the status lookup. */
+    | { status: 'CONFIRMED'; result: unknown }
     /** An earlier unconfirmed attempt turned out to be applied; this submission was not sent. */
     | { status: 'PREVIOUS_CONFIRMED'; message: string };
 
@@ -49,26 +54,27 @@ const unconfirmed = () => Object.assign(new Error(UNCONFIRMED_MESSAGE), { code: 
 
 const previousConfirmed: TrackedOutcome = { status: 'PREVIOUS_CONFIRMED', message: PREVIOUS_ATTEMPT_CONFIRMED_MESSAGE };
 
-/** True once the server shows the operation as applied. An unreachable server proves nothing. */
-async function confirmByLookup(operation: PendingFinancialOperation): Promise<boolean> {
+/** Returns the result once the server shows the operation as applied, else null. An unreachable server proves nothing. */
+async function confirmByLookup(operation: PendingFinancialOperation): Promise<{ result: unknown } | null> {
     try {
         const lookup = await lookupTrackedOperation(operation);
-        if (lookup.status !== 'COMMITTED') return false;
+        if (lookup.status !== 'COMMITTED') return null;
         await pendingFinancialOperationService.applyServerLookup(operation.operationId, lookup);
-        return true;
+        return { result: lookup.result };
     } catch (error) {
         console.warn('[financial] operation could not be confirmed yet', error);
-        return false;
+        return null;
     }
 }
 
-async function dispatch(operation: PendingFinancialOperation, payload: Record<string, unknown>, key: string): Promise<void> {
+async function dispatch(operation: PendingFinancialOperation, payload: Record<string, unknown>, key: string): Promise<unknown> {
     const path = ENDPOINTS[operation.operationType as keyof typeof ENDPOINTS](payload);
     try {
-        await sendTrackedOperation(operation, path, payload);
+        return await sendTrackedOperation(operation, path, payload);
     } catch (error) {
         if (!isUncertainSubmissionError(error)) throw error;
-        if (await confirmByLookup(operation)) return;
+        const confirmed = await confirmByLookup(operation);
+        if (confirmed) return confirmed.result;
         reportedUnconfirmed.set(key, operation.operationId);
         throw unconfirmed();
     }
@@ -91,9 +97,9 @@ export async function submitFinancialOperation(submission: TrackedSubmission): P
         operationType, payload, submission.branchId === null ? 0 : submission.branchId, { resourceId }
     );
     if (!blockedByUnresolved) {
-        await dispatch(operation, payload, key);
+        const result = await dispatch(operation, payload, key);
         reportedUnconfirmed.delete(key);
-        return { status: 'CONFIRMED' };
+        return { status: 'CONFIRMED', result };
     }
 
     // The submission was edited while an earlier one is unconfirmed: settle that one first.

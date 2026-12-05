@@ -69,7 +69,8 @@ const JournalLineBodySchema = z.object({
 const OpeningBalanceBodySchema = z.object({
     date: z.string().min(1),
     description: z.string().trim().min(1).optional(),
-    lines: z.array(JournalLineBodySchema).min(1)
+    lines: z.array(JournalLineBodySchema).min(1),
+    clientOperationUuid: z.string().uuid().optional()
 }).strict();
 
 const JournalEntryBodySchema = z.object({
@@ -249,13 +250,13 @@ export async function accountingRoutes(fastify: FastifyInstance) {
         if (!body) return;
         try {
             const branchId = accessScope.resolveRequiredBranch(request.user!.userId);
-            return accountingService.createOpeningBalanceEntry({
+            return accountingService.createOpeningBalanceAsOperation({
                 date: body.date,
                 description: body.description,
                 branchId,
-                createdBy: request.user?.userId ?? null,
+                createdBy: request.user!.userId,
                 lines: body.lines
-            });
+            }, request.user!.userId, body.clientOperationUuid);
         } catch (error: any) {
             return handleRouteError(reply, error);
         }

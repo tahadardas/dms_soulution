@@ -3,6 +3,8 @@ import type { Database } from 'better-sqlite3';
 import { InventoryService } from './inventoryService';
 import { AccountingService } from './accountingService';
 import { SettingsService } from './settingsService';
+import { OperationIdempotencyService } from './operationIdempotencyService';
+import { AccessScopeService } from './accessScopeService';
 
 type WasteReasonCode = 'EXPIRED' | 'DAMAGED' | 'KITCHEN_WASTE' | 'STAFF_MEAL' | 'OTHER';
 
@@ -14,6 +16,7 @@ type WasteInput = {
     reasonCode: WasteReasonCode;
     referenceId?: string | null;
     notes?: string | null;
+    clientOperationUuid?: string;
 };
 
 export class WasteService {
@@ -57,7 +60,21 @@ export class WasteService {
         return { items };
     }
 
+    /** Records waste once per tracked client operation; a replay returns the first result. */
     createWaste(input: WasteInput, userId?: number | null) {
+        const { clientOperationUuid, ...intent } = input;
+        const opScope = {
+            operationType: 'INVENTORY_WASTE',
+            userId: Number(userId || 0),
+            branchId: clientOperationUuid ? new AccessScopeService(this.db).actorOperationBranch(Number(userId)) : 0
+        };
+        return new OperationIdempotencyService(this.db).executeOnce(opScope, clientOperationUuid, intent, 'WASTE_EVENT', () => {
+            const response = this.recordWaste(input, userId);
+            return { resourceId: response.id, response };
+        });
+    }
+
+    private recordWaste(input: WasteInput, userId?: number | null) {
         const productId = Number(input.productId);
         const quantity = Number(input.quantity);
         const reason = String(input.reason || '').trim();

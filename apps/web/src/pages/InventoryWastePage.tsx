@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Button, Input, useToast } from '@dms/ui';
 import { useApi } from '../hooks/useApi';
+import { useFinancialSubmission } from '../hooks/useFinancialSubmission';
 import '../styles/InventoryPage.css';
 
 type WasteRow = {
@@ -25,6 +26,7 @@ const reasonOptions = [
 const InventoryWastePage: React.FC = () => {
     const api = useApi();
     const toast = useToast();
+    const submitFinancial = useFinancialSubmission();
     const [items, setItems] = useState<WasteRow[]>([]);
     const [form, setForm] = useState({ productId: '', quantity: '', reasonCode: 'KITCHEN_WASTE', reason: '', notes: '' });
 
@@ -39,18 +41,25 @@ const InventoryWastePage: React.FC = () => {
 
     const submit = async () => {
         try {
-            await api('/inventory/waste', {
-                method: 'POST',
-                body: JSON.stringify({
+            const outcome = await submitFinancial({
+                operationType: 'INVENTORY_WASTE',
+                resourceId: form.productId,
+                branchId: undefined,
+                payload: {
                     productId: Number(form.productId),
                     quantity: Number(form.quantity),
                     reasonCode: form.reasonCode,
                     reason: form.reason,
                     notes: form.notes || undefined
-                })
+                }
             });
-            toast.success('تم تسجيل الهدر وخصم المخزون.');
-            setForm({ productId: '', quantity: '', reasonCode: 'KITCHEN_WASTE', reason: '', notes: '' });
+            if (outcome.status === 'PREVIOUS_CONFIRMED') {
+                // This entry was not sent, so it stays in the form.
+                toast.info(outcome.message);
+            } else {
+                toast.success('تم تسجيل الهدر وخصم المخزون.');
+                setForm({ productId: '', quantity: '', reasonCode: 'KITCHEN_WASTE', reason: '', notes: '' });
+            }
             await load();
         } catch (err: any) {
             toast.error(err?.message || 'تعذر تسجيل الهدر.');

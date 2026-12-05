@@ -1,4 +1,6 @@
 import { Database } from 'better-sqlite3';
+import { OperationIdempotencyService } from './operationIdempotencyService';
+import { AccessScopeService } from './accessScopeService';
 
 export interface CourierInput {
     name: string;
@@ -212,11 +214,30 @@ export class DeliveryCourierService {
         fromDate?: string;
         toDate?: string;
         orderIds?: string[];
+        clientOperationUuid?: string;
     }, userId: number) {
+        const { clientOperationUuid, ...intent } = input;
+        const opScope = {
+            operationType: 'COURIER_COMMISSION_PAY',
+            userId,
+            branchId: clientOperationUuid ? new AccessScopeService(this.db).actorOperationBranch(userId) : 0
+        };
+        // "All earned" covers more orders over time, so a late replay must not run the update again.
+        return new OperationIdempotencyService(this.db).executeOnce(opScope, clientOperationUuid, intent, 'DELIVERY_COURIER', () => ({
+            resourceId: String(input.courierId),
+            response: this.settleEarnedCommissions(input)
+        }));
+    }
+
+    private settleEarnedCommissions(input: {
+        courierId: number;
+        fromDate?: string;
+        toDate?: string;
+        orderIds?: string[];
+    }) {
         let sql = `
             UPDATE orders
-            SET delivery_commission_status = 'PAID',
-                updated_at = CURRENT_TIMESTAMP
+            SET delivery_commission_status = 'PAID'
             WHERE delivery_courier_id = ?
               AND delivery_commission_status = 'EARNED'
         `;

@@ -14,6 +14,7 @@ import { CurrencyService } from './currencyService';
 import { normalizePagination, paginationMeta } from '../utils/pagination';
 import { AppError } from '../errors/errorContract';
 import { OperationIdempotencyService } from './operationIdempotencyService';
+import { AccessScopeService } from './accessScopeService';
 
 const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -380,6 +381,24 @@ export class AccountingService {
             this.postEntry(entry.id!, input.createdBy ?? undefined);
             return this.getJournalEntry(entry.id!);
         })();
+    }
+
+    /** Records opening balances once per tracked client operation; a replay returns the same entry. */
+    createOpeningBalanceAsOperation(
+        input: Parameters<AccountingService['createOpeningBalanceEntry']>[0],
+        userId: number,
+        clientOperationUuid?: string
+    ) {
+        const opScope = {
+            operationType: 'OPENING_BALANCE_POST',
+            userId,
+            branchId: new AccessScopeService(this.db).actorOperationBranch(userId)
+        };
+        const intent = { date: input.date, description: input.description ?? null, branchId: input.branchId ?? null, lines: input.lines };
+        return new OperationIdempotencyService(this.db).executeOnce(opScope, clientOperationUuid, intent, 'JOURNAL_ENTRY', () => {
+            const entry = this.createOpeningBalanceEntry(input) as { id: string };
+            return { resourceId: entry.id, response: entry };
+        });
     }
 
     listOpeningBalanceEntries(branchId?: number) {

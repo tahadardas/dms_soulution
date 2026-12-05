@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { BackButton } from '../components/BackButton';
 import JournalLinesEditor from '../components/journals/JournalLinesEditor';
 import { useApi } from '../hooks/useApi';
+import { useFinancialSubmission } from '../hooks/useFinancialSubmission';
 import { Account } from '../types/accounting';
 import { JournalEntry, JournalLine } from '../types/journal';
 import { toLocalDateInputValue } from '../utils/format';
@@ -14,6 +15,7 @@ const emptyLine = (): JournalLine => ({ account_id: 0, debit: 0, credit: 0, desc
 const OpeningBalancesPage: React.FC = () => {
     const api = useApi();
     const toast = useToast();
+    const submitFinancial = useFinancialSubmission();
     const navigate = useNavigate();
     const [accounts, setAccounts] = useState<Account[]>([]);
     const [entries, setEntries] = useState<JournalEntry[]>([]);
@@ -65,12 +67,19 @@ const OpeningBalancesPage: React.FC = () => {
         setSaving(true);
         setError('');
         try {
-            const entry = await api<JournalEntry>('/accounting/opening-balances', {
-                method: 'POST',
-                body: JSON.stringify({ date: new Date(`${date}T00:00:00`).toISOString(), description: description.trim() || undefined, lines: validLines })
+            const outcome = await submitFinancial({
+                operationType: 'OPENING_BALANCE_POST',
+                resourceId: 'opening-balances',
+                branchId: undefined,
+                payload: { date: new Date(`${date}T00:00:00`).toISOString(), description: description.trim() || undefined, lines: validLines }
             });
+            if (outcome.status === 'PREVIOUS_CONFIRMED') {
+                toast.info(outcome.message);
+                await load();
+                return;
+            }
             toast.success('تم ترحيل قيد الأرصدة الافتتاحية بنجاح.');
-            navigate(`/journals/${entry.id}`);
+            navigate(`/journals/${(outcome.result as JournalEntry).id}`);
         } catch (cause: any) {
             const message = cause?.message || 'تعذر حفظ الأرصدة الافتتاحية.';
             setError(message);

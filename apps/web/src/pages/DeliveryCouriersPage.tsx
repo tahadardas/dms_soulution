@@ -18,6 +18,7 @@ import {
 } from '@dms/ui';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../hooks/useApi';
+import { useFinancialSubmission } from '../hooks/useFinancialSubmission';
 import { useCurrencyFormatter } from '../hooks/useCurrencyFormatter';
 
 interface Courier {
@@ -34,6 +35,7 @@ const DeliveryCouriersPage: React.FC = () => {
     const api = useApi();
     const { formatCurrency } = useCurrencyFormatter();
     const toast = useToast();
+    const submitFinancial = useFinancialSubmission();
     const { confirm, confirmationDialog } = useConfirmDialog();
     
     const [couriers, setCouriers] = useState<Courier[]>([]);
@@ -131,10 +133,14 @@ const DeliveryCouriersPage: React.FC = () => {
             confirmLabel: t('common.confirm'), cancelLabel: t('common.cancel')
         })) return;
         try {
-            await api(`/delivery-couriers/${courierId}/pay-commission`, {
-                method: 'POST',
-                body: JSON.stringify({}) // Pays all earned
+            // Pays all earned
+            const outcome = await submitFinancial({
+                operationType: 'COURIER_COMMISSION_PAY',
+                resourceId: String(courierId),
+                branchId: undefined,
+                payload: { courierId }
             });
+            if (outcome.status === 'PREVIOUS_CONFIRMED') toast.info(outcome.message);
             loadData();
         } catch (err: any) {
             toast.error(err.message || 'Error settling commission');

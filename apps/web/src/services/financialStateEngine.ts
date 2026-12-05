@@ -23,7 +23,11 @@ export type FinancialOperationType =
     | 'PURCHASE_INVOICE_RETURN'
     | 'SUPPLIER_PAYMENT'
     | 'JOURNAL_POST'
-    | 'INVENTORY_SETTLE';
+    | 'INVENTORY_SETTLE'
+    | 'CUSTOMER_RECEIPT'
+    | 'COURIER_COMMISSION_PAY'
+    | 'INVENTORY_WASTE'
+    | 'OPENING_BALANCE_POST';
 
 export type FinancialOperationStatus =
     | 'DRAFT'

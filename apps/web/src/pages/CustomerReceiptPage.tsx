@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Button, Card, CardContent, CardHeader, CardTitle, PageHeader, Input, Select, useToast } from '@dms/ui';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useApi } from '../hooks/useApi';
+import { useFinancialSubmission } from '../hooks/useFinancialSubmission';
 import { useTranslation } from 'react-i18next';
 import { toLocalDateInputValue } from '../utils/format';
 import { BackButton } from '../components/BackButton';
@@ -16,7 +17,8 @@ export const CustomerReceiptPage: React.FC = () => {
     const api = useApi();
     const navigate = useNavigate();
     const { t } = useTranslation();
-    const { success, error: showError } = useToast();
+    const { success, info, error: showError } = useToast();
+    const submitFinancial = useFinancialSubmission();
     
     const [isSaving, setIsSaving] = useState(false);
     
@@ -75,17 +77,20 @@ export const CustomerReceiptPage: React.FC = () => {
 
         setIsSaving(true);
         try {
-            await api(`/customers/${formData.customer_id}/receipts`, {
-                method: 'POST',
-                body: JSON.stringify({
+            const outcome = await submitFinancial({
+                operationType: 'CUSTOMER_RECEIPT',
+                resourceId: formData.customer_id,
+                branchId: Number(formData.branch_id),
+                payload: {
                     ...formData,
                     customer_id: Number(formData.customer_id),
                     branch_id: Number(formData.branch_id),
                     account_id: Number(formData.account_id),
                     amount: Number(formData.amount)
-                })
+                }
             });
-            success('Receipt recorded successfully');
+            if (outcome.status === 'PREVIOUS_CONFIRMED') info(outcome.message);
+            else success('Receipt recorded successfully');
             navigate('/customers');
         } catch (err: any) {
             showError(err?.message || 'Failed to record receipt');
