@@ -36,8 +36,8 @@ export default async function userRoutes(fastify: FastifyInstance) {
 
     fastify.get('/users', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.SET_MANAGE_USERS)]
-    }, async () => {
-        return service.listUsers();
+    }, async (request) => {
+        return service.listUsers(actorFrom(request));
     });
 
     fastify.get('/users/roles', {
@@ -56,7 +56,7 @@ export default async function userRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.SET_MANAGE_ROLES)]
     }, async (request) => {
         const { id } = request.params as { id: string };
-        return service.getUserPermissions(Number(id));
+        return service.getUserPermissions(Number(id), actorFrom(request));
     });
 
     fastify.put('/users/:id/permissions', {

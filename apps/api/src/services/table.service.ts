@@ -435,7 +435,11 @@ export class TableService {
     private setTableStatus(tableId: number, status: RestaurantTableStatus): void {
         this.db.prepare('UPDATE restaurant_tables SET status = ?, updated_at = datetime(\'now\') WHERE id = ?')
             .run(status, tableId);
-        RealtimeService.emit('table.status.changed', { tableId, status });
+        try {
+            RealtimeService.emitAfterCommit(this.db, 'table.status.changed', { tableId, status });
+        } catch (err) {
+            console.error('[RealtimeService] Failed to emit table.status.changed:', err);
+        }
     }
 
     private getOrderFamilyBills(rootOrderId: string): any[] {

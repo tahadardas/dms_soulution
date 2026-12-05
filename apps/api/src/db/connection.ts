@@ -39,7 +39,7 @@ export function getDatabaseInstance(factory: () => DatabaseType): DatabaseType {
     return dbInstance;
 }
 
-export function resetDatabaseInstance(): void {
+export function resetDatabaseInstance(options: { preserveRestoreLock?: boolean } = {}): void {
     if (dbInstance) {
         try {
             if (dbInstance.open) {
@@ -49,5 +49,5 @@ export function resetDatabaseInstance(): void {
             dbInstance = undefined;
         }
     }
-    resetLifecycleState();
+    resetLifecycleState(options);
 }

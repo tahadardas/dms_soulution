@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Modal, PageHeader, Select, StatusBadge, useToast } from '@dms/ui';
 import {
     MergePOSOrdersBody,
@@ -13,6 +13,20 @@ import { useApi } from '../hooks/useApi';
 import { useNavigate } from 'react-router-dom';
 import { useRealtimeEvents, RealtimeEvent } from '../hooks/useRealtimeEvents';
 import { useAuth } from '../context/AuthContext';
+import {
+    pendingFinancialOperationService,
+    getSubmissionRuntimeOwnerId,
+    verifyOwnedActiveLease,
+    isUncertainSubmissionError,
+    isDefinitePreCommitRejection,
+    type PendingFinancialOperation
+} from '../services/pendingFinancialOperationService';
+import { generateOperationUuid } from '../lib/operationUuid';
+import {
+    requireVerifiedServerIdentity,
+    resolveActiveApiBaseUrl,
+    dispatchOwnedFinancialOperation
+} from '../services/outboxSyncService';
 import '../styles/InventoryPage.css';
 import '../styles/RestaurantTableBoardPage.css';
 
@@ -68,18 +82,11 @@ const statusLabels: Record<TableStatus, string> = {
     DISABLED: 'معطلة'
 };
 
-const statusVariant = (status: TableStatus) => {
-    if (status === 'FREE') return 'success';
-    if (status === 'OCCUPIED') return 'danger';
-    if (status === 'RESERVED' || status === 'CLEANING') return 'warning';
-    return 'info';
-};
-
 export const RestaurantTableBoardPage: React.FC = () => {
     const api = useApi();
     const navigate = useNavigate();
     const toast = useToast();
-    const { hasPermission } = useAuth();
+    const { hasPermission, user } = useAuth();
     const [board, setBoard] = useState<BoardResponse>({ areas: [], unassignedTables: [] });
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState('');
@@ -87,6 +94,12 @@ export const RestaurantTableBoardPage: React.FC = () => {
     const [settleTable, setSettleTable] = useState<BoardTable | null>(null);
     const [settleOrderId, setSettleOrderId] = useState('');
     const [settleMethod, setSettleMethod] = useState<'CASH' | 'CARD' | 'TRANSFER' | 'CREDIT'>('CASH');
+    const [settleCustomerId, setSettleCustomerId] = useState<number | null>(null);
+    const [settleCustomerName, setSettleCustomerName] = useState<string>('');
+    const [settleCustomerQuery, setSettleCustomerQuery] = useState('');
+    const [settleCustomers, setSettleCustomers] = useState<Array<{ id: number; name: string; phone?: string | null }>>([]);
+    const [pendingSettleOp, setPendingSettleOp] = useState<PendingFinancialOperation | null>(null);
+    const settleLockRef = useRef<boolean>(false);
     const [transferTable, setTransferTable] = useState<BoardTable | null>(null);
     const [transferTargetId, setTransferTargetId] = useState('');
     const [splitTable, setSplitTable] = useState<BoardTable | null>(null);
@@ -334,19 +347,163 @@ export const RestaurantTableBoardPage: React.FC = () => {
         navigate(`/pos?tableId=${table.id}`);
     };
 
+    useEffect(() => {
+        if (!settleTable || !settleOrderId) {
+            setSettleCustomerId(null);
+            setSettleCustomerName('');
+            setSettleCustomerQuery('');
+            setSettleCustomers([]);
+            setPendingSettleOp(null);
+            return;
+        }
+        let cancelled = false;
+        void api<{ customer_id?: number | null; customer_name_snapshot?: string | null }>(`/pos/orders/${settleOrderId}`)
+            .then((detail) => {
+                if (cancelled) return;
+                const cid = detail?.customer_id ?? null;
+                setSettleCustomerId(cid);
+                setSettleCustomerName(detail?.customer_name_snapshot || '');
+                setSettleCustomerQuery(detail?.customer_name_snapshot || '');
+            })
+            .catch(() => undefined);
+        return () => { cancelled = true; };
+    }, [api, settleOrderId, settleTable]);
+
+    useEffect(() => {
+        if (!settleTable || settleMethod !== 'CREDIT') return;
+        let cancelled = false;
+        const q = settleCustomerQuery.trim();
+        const timer = setTimeout(() => {
+            void api<{ items: Array<{ id: number; name: string; phone?: string | null }> }>(
+                `/customers?search=${encodeURIComponent(q)}&pageSize=20`
+            ).then((res) => {
+                if (!cancelled) setSettleCustomers(res.items || []);
+            }).catch(() => {
+                if (!cancelled) setSettleCustomers([]);
+            });
+        }, 180);
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
+    }, [api, settleCustomerQuery, settleMethod, settleTable]);
+
     const confirmSettle = async () => {
-        if (!settleTable || !settleOrderId) return;
+        if (settleLockRef.current || !settleTable || !settleOrderId || !user) return;
         const selectedBill = getUnpaidBills(settleTable).find(bill => bill.id === settleOrderId);
         if (!selectedBill) return;
-        const succeeded = await runAction(`settle-${settleOrderId}`, async () => {
-            await api(`/pos/orders/${settleOrderId}/settle`, {
-                method: 'POST',
-                body: JSON.stringify({ paymentMethod: settleMethod, amount: Number(selectedBill.total_amount || 0) })
-            });
-        }, 'تم تحصيل الفاتورة المحددة بالكامل.');
-        if (succeeded) {
-            setSettleTable(null);
-            setSettleOrderId('');
+        if (settleMethod === 'CREDIT' && !settleCustomerId) {
+            const msg = 'اختيار العميل مطلوب عند التحصيل الآجل.';
+            setError(msg);
+            toast.error(msg);
+            return;
+        }
+        settleLockRef.current = true;
+        let activeOpId = pendingSettleOp?.operationId;
+        try {
+            const succeeded = await runAction(`settle-${settleOrderId}`, async () => {
+                const stationId = (typeof localStorage !== 'undefined' ? localStorage.getItem('pos_station_id') : null) || undefined;
+                const sessionQuery = stationId ? `?stationId=${encodeURIComponent(stationId)}&strictStation=true` : '';
+                const activeSession = await api<{ id: string; branch_id: number; station_id?: string | null; status: string } | null>(
+                    `/pos/sessions/active${sessionQuery}`
+                );
+                if (!activeSession || activeSession.status !== 'OPEN') {
+                    throw new Error('لا توجد جلسة صندوق مفتوحة على هذه المحطة؛ افتح جلسة صندوق أولاً.');
+                }
+
+                const identity = await requireVerifiedServerIdentity(resolveActiveApiBaseUrl(), { requireLiveIdentity: true });
+                const rawPayload = {
+                    orderId: settleOrderId,
+                    sessionId: activeSession.id,
+                    paymentMethod: settleMethod,
+                    amount: Number(selectedBill.total_amount || 0),
+                    customerId: settleCustomerId ?? undefined
+                };
+
+                const { operation, blockedByUnresolved } = await pendingFinancialOperationService.prepareOperation({
+                    operationType: 'POS_TABLE_SETTLEMENT',
+                    installationId: identity.installationId,
+                    databaseEpoch: identity.databaseEpoch,
+                    userId: Number(user.id),
+                    branchId: Number(activeSession.branch_id ?? user.branch_id ?? 1),
+                    stationId: activeSession.station_id ?? stationId,
+                    sessionId: activeSession.id,
+                    resourceId: settleOrderId,
+                    payload: rawPayload,
+                    existingOperationId: pendingSettleOp?.operationId
+                });
+                activeOpId = operation.operationId;
+                setPendingSettleOp(operation);
+
+                if (blockedByUnresolved) {
+                    throw new Error('OPERATION_UNCERTAIN');
+                }
+
+                if (operation.status === 'UNCERTAIN') {
+                    try {
+                        const lookup = await api<{ status?: string; errorCode?: string; result?: any }>(
+                            `/operations/POS_TABLE_SETTLEMENT/${encodeURIComponent(operation.operationId)}`
+                        );
+                        if (lookup?.status === 'COMMITTED') {
+                            await pendingFinancialOperationService.applyServerLookup(operation.operationId, lookup);
+                            setPendingSettleOp(null);
+                            return;
+                        }
+                        if (lookup?.status === 'REJECTED') {
+                            await pendingFinancialOperationService.applyServerLookup(operation.operationId, lookup);
+                            setPendingSettleOp(null);
+                            throw new Error(lookup.errorCode || 'تم رفض العملية على الخادم.');
+                        }
+                    } catch (lookupErr) {
+                        if (lookupErr instanceof Error && lookupErr.message && lookupErr.message !== 'OPERATION_UNCERTAIN') {
+                            throw lookupErr;
+                        }
+                    }
+                }
+
+                const sendPayload = operation.status === 'UNCERTAIN' ? operation.payload : rawPayload;
+                const settleLease = { ownerId: getSubmissionRuntimeOwnerId(), attemptId: generateOperationUuid() };
+                const leasedOp = await pendingFinancialOperationService.markSubmitting(operation.operationId, settleLease);
+                if (!verifyOwnedActiveLease(leasedOp, settleLease.ownerId, settleLease.attemptId)) {
+                    throw new Error('SUBMISSION_LEASE_MISMATCH');
+                }
+
+                try {
+                    await dispatchOwnedFinancialOperation({
+                        operationId: operation.operationId,
+                        lease: settleLease,
+                        path: `/pos/orders/${settleOrderId}/settle`,
+                        body: {
+                            paymentMethod: sendPayload.paymentMethod,
+                            amount: sendPayload.amount,
+                            sessionId: operation.sessionId,
+                            customerId: sendPayload.customerId,
+                            clientOperationUuid: operation.operationId
+                        }
+                    });
+                    setPendingSettleOp(null);
+                } catch (err: any) {
+                    if (activeOpId && isUncertainSubmissionError(err)) {
+                        const updated = await pendingFinancialOperationService.markUncertain(activeOpId, err?.code || 'OPERATION_UNCERTAIN', undefined, settleLease);
+                        if (updated) setPendingSettleOp(updated);
+                    } else if (activeOpId && isDefinitePreCommitRejection(err)) {
+                        await pendingFinancialOperationService.markRejected(activeOpId, err?.code, { serverConfirmedRejection: true, ...settleLease });
+                        setPendingSettleOp(null);
+                    } else if (activeOpId && (err?.code === 'DATABASE_EPOCH_MISMATCH' || err?.code === 'DATABASE_EPOCH_UNVERIFIED')) {
+                        const updated = await pendingFinancialOperationService.markNeedsAttention(activeOpId, err.code, settleLease);
+                        if (updated) setPendingSettleOp(updated);
+                    }
+                    throw err;
+                }
+            }, 'تم تحصيل الفاتورة المحددة بالكامل.');
+            if (succeeded) {
+                setSettleTable(null);
+                setSettleOrderId('');
+                setSettleCustomerId(null);
+                setPendingSettleOp(null);
+            }
+        } finally {
+            settleLockRef.current = false;
         }
     };
 
@@ -423,18 +580,31 @@ export const RestaurantTableBoardPage: React.FC = () => {
         const balance = table.session?.order_id && !settled
             ? Number(table.session.total_amount || 0)
             : 0;
+        const operationalStatus = (() => {
+            if (table.status === 'FREE') return { label: statusLabels.FREE, variant: 'success' as const };
+            if (table.status === 'OCCUPIED') {
+                if (table.session?.order_id && !settled) {
+                    return { label: 'بانتظار التحصيل', variant: 'warning' as const };
+                }
+                return { label: statusLabels.OCCUPIED, variant: 'danger' as const };
+            }
+            if (table.status === 'RESERVED' || table.status === 'CLEANING') {
+                return { label: `${statusLabels[table.status]} · تحتاج مراجعة`, variant: 'warning' as const };
+            }
+            return { label: statusLabels[table.status], variant: 'info' as const };
+        })();
         return (
         <div key={table.id} className={`table-board-tile table-board-tile--${table.status.toLowerCase()}`}>
             <div className="table-board-tile__header">
                 <div>
                     <div className="table-board-tile__number">{table.display_name || table.table_number}</div>
                     <div className="table-board-tile__meta">
-                        {table.seats} مقاعد
-                        {table.session?.opened_at ? ` • مفتوحة منذ ${formatOpenDuration(table.session.opened_at)}` : ''}
+                        <bdi dir="ltr">{table.seats}</bdi> مقاعد
+                        {table.session?.opened_at ? <> • مفتوحة منذ <bdi dir="ltr">{formatOpenDuration(table.session.opened_at)}</bdi></> : null}
                     </div>
                 </div>
-                <StatusBadge variant={statusVariant(table.status)} size="sm">
-                    {statusLabels[table.status]}
+                <StatusBadge variant={operationalStatus.variant} size="sm">
+                    {operationalStatus.label}
                 </StatusBadge>
             </div>
             {table.session?.order_number && (
@@ -574,15 +744,27 @@ export const RestaurantTableBoardPage: React.FC = () => {
 
             <Modal
                 isOpen={Boolean(settleTable)}
-                onClose={() => { setSettleTable(null); setSettleOrderId(''); }}
+                onClose={() => {
+                    if (busyAction?.startsWith('settle-')) return;
+                    setSettleTable(null);
+                    setSettleOrderId('');
+                }}
                 title="تحصيل فاتورة الطاولة"
                 closeLabel="إلغاء"
+                critical
+                preventClose={Boolean(busyAction?.startsWith('settle-'))}
+                closeOnOverlayClick={false}
+                closeOnEscape={!busyAction?.startsWith('settle-')}
                 footer={(
                     <div className="printer-jobs-page__modal-actions">
-                        <Button variant="secondary" onClick={() => { setSettleTable(null); setSettleOrderId(''); }}>
+                        <Button
+                            variant="secondary"
+                            disabled={Boolean(busyAction?.startsWith('settle-'))}
+                            onClick={() => { setSettleTable(null); setSettleOrderId(''); }}
+                        >
                             إلغاء
                         </Button>
-                        <Button disabled={!selectedSettlementBill} isLoading={busyAction === `settle-${settleOrderId}`} onClick={() => void confirmSettle()}>
+                        <Button disabled={!selectedSettlementBill || Boolean(busyAction?.startsWith('settle-'))} isLoading={busyAction === `settle-${settleOrderId}`} onClick={() => void confirmSettle()}>
                             تأكيد التحصيل الكامل
                         </Button>
                     </div>
@@ -593,6 +775,7 @@ export const RestaurantTableBoardPage: React.FC = () => {
                         <Select
                             label="الفاتورة المراد تحصيلها"
                             value={settleOrderId}
+                            disabled={Boolean(busyAction?.startsWith('settle-'))}
                             onChange={(event) => setSettleOrderId(event.target.value)}
                         >
                             {(settleTable ? getUnpaidBills(settleTable) : []).map(bill => (
@@ -618,22 +801,72 @@ export const RestaurantTableBoardPage: React.FC = () => {
                         <option value="TRANSFER">تحويل</option>
                         <option value="CREDIT">آجل (يتطلب عميل الحساب)</option>
                     </Select>
+                    {settleMethod === 'CREDIT' && (
+                        <div style={{ marginTop: '0.75rem', display: 'grid', gap: '0.5rem' }}>
+                            <Input
+                                label="بحث واختيار العميل للتحصيل الآجل"
+                                placeholder="اكتب اسم العميل أو رقم هاتفه..."
+                                value={settleCustomerQuery}
+                                onChange={(e) => {
+                                    setSettleCustomerQuery(e.target.value);
+                                    if (!e.target.value.trim()) {
+                                        setSettleCustomerId(null);
+                                        setSettleCustomerName('');
+                                    }
+                                }}
+                            />
+                            {settleCustomerId && settleCustomerName && (
+                                <div style={{ fontSize: '0.85rem', color: 'var(--color-success-600, #16a34a)' }}>
+                                    العميل المحدد: <strong>{settleCustomerName}</strong>
+                                </div>
+                            )}
+                            {settleCustomers.length > 0 && (
+                                <Select
+                                    label="قائمة العملاء"
+                                    value={settleCustomerId ? String(settleCustomerId) : ''}
+                                    onChange={(event) => {
+                                        const pickedId = Number(event.target.value);
+                                        const picked = settleCustomers.find(c => Number(c.id) === pickedId);
+                                        if (picked) {
+                                            setSettleCustomerId(picked.id);
+                                            setSettleCustomerName(picked.name);
+                                            setSettleCustomerQuery(picked.name);
+                                        } else {
+                                            setSettleCustomerId(null);
+                                            setSettleCustomerName('');
+                                        }
+                                    }}
+                                >
+                                    <option value="">— اختر العميل —</option>
+                                    {settleCustomers.map(c => (
+                                        <option key={c.id} value={String(c.id)}>
+                                            {c.name}{c.phone ? ` (${c.phone})` : ''}
+                                        </option>
+                                    ))}
+                                </Select>
+                            )}
+                        </div>
+                    )}
                 </div>
             </Modal>
 
             <Modal
                 isOpen={Boolean(splitTable)}
-                onClose={closeSplit}
+                onClose={() => { if (busyAction !== `split-${splitOrder?.id}`) closeSplit(); }}
                 title="تقسيم فاتورة الطاولة"
                 subtitle="حدد الكمية التي ستُنقل إلى فاتورة جديدة. لا يعاد خصم المخزون ولا إرسال الأصناف للمطبخ."
                 size="xl"
                 closeLabel="إلغاء"
+                critical
+                preventClose={busyAction === `split-${splitOrder?.id}`}
+                closeOnOverlayClick={false}
+                closeOnEscape={busyAction !== `split-${splitOrder?.id}`}
                 bodyClassName="table-board-operation-modal"
                 footer={(
                     <div className="printer-jobs-page__modal-actions">
-                        <Button variant="secondary" onClick={closeSplit}>إلغاء</Button>
+                        <Button variant="secondary" disabled={busyAction === `split-${splitOrder?.id}`} onClick={closeSplit}>إلغاء</Button>
                         <Button
-                            disabled={!splitValidation.valid || splitLoading}
+                            disabled={!splitValidation.valid || splitLoading || busyAction === `split-${splitOrder?.id}`}
                             isLoading={busyAction === `split-${splitOrder?.id}`}
                             onClick={() => void confirmSplit()}
                         >
@@ -647,6 +880,7 @@ export const RestaurantTableBoardPage: React.FC = () => {
                         <Select
                             label="الفاتورة الأصلية"
                             value={splitOrderId}
+                            disabled={splitLoading || busyAction === `split-${splitOrder?.id}`}
                             onChange={(event) => {
                                 const orderId = event.target.value;
                                 setSplitOrderId(orderId);
@@ -713,17 +947,21 @@ export const RestaurantTableBoardPage: React.FC = () => {
 
             <Modal
                 isOpen={Boolean(mergeTable)}
-                onClose={closeMerge}
+                onClose={() => { if (busyAction !== `merge-${mergeTable?.id}`) closeMerge(); }}
                 title="دمج فواتير الطاولات"
                 subtitle="اختر الطاولات التي ستُنقل فواتيرها إلى الطاولة الحالية. لا تُقبل الفواتير المدفوعة أو المقسمة إلى عدة فواتير."
                 size="lg"
                 closeLabel="إلغاء"
+                critical
+                preventClose={busyAction === `merge-${mergeTable?.id}`}
+                closeOnOverlayClick={false}
+                closeOnEscape={busyAction !== `merge-${mergeTable?.id}`}
                 bodyClassName="table-board-operation-modal"
                 footer={(
                     <div className="printer-jobs-page__modal-actions">
-                        <Button variant="secondary" onClick={closeMerge}>إلغاء</Button>
+                        <Button variant="secondary" disabled={busyAction === `merge-${mergeTable?.id}`} onClick={closeMerge}>إلغاء</Button>
                         <Button
-                            disabled={mergeSourceOrderIds.length === 0}
+                            disabled={mergeSourceOrderIds.length === 0 || busyAction === `merge-${mergeTable?.id}`}
                             isLoading={busyAction === `merge-${mergeTable?.id}`}
                             onClick={() => void confirmMerge()}
                         >
@@ -768,15 +1006,31 @@ export const RestaurantTableBoardPage: React.FC = () => {
 
             <Modal
                 isOpen={Boolean(transferTable)}
-                onClose={() => { setTransferTable(null); setTransferTargetId(''); }}
+                onClose={() => {
+                    if (busyAction === `transfer-${transferTable?.id}`) return;
+                    setTransferTable(null);
+                    setTransferTargetId('');
+                }}
                 title="نقل الطاولة"
                 closeLabel="إلغاء"
+                critical
+                preventClose={busyAction === `transfer-${transferTable?.id}`}
+                closeOnOverlayClick={false}
+                closeOnEscape={busyAction !== `transfer-${transferTable?.id}`}
                 footer={(
                     <div className="printer-jobs-page__modal-actions">
-                        <Button variant="secondary" onClick={() => { setTransferTable(null); setTransferTargetId(''); }}>
+                        <Button
+                            variant="secondary"
+                            disabled={busyAction === `transfer-${transferTable?.id}`}
+                            onClick={() => { setTransferTable(null); setTransferTargetId(''); }}
+                        >
                             إلغاء
                         </Button>
-                        <Button disabled={!transferTargetId} isLoading={busyAction === `transfer-${transferTable?.id}`} onClick={() => void confirmTransfer()}>
+                        <Button
+                            disabled={!transferTargetId || busyAction === `transfer-${transferTable?.id}`}
+                            isLoading={busyAction === `transfer-${transferTable?.id}`}
+                            onClick={() => void confirmTransfer()}
+                        >
                             تأكيد النقل
                         </Button>
                     </div>

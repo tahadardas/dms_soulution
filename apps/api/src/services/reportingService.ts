@@ -144,40 +144,60 @@ export class ReportingService {
         `).all(...params);
     }
 
-    getDailyExceptions() {
+    getDailyExceptions(branchId?: number) {
+        const branchParam = branchId !== undefined && branchId !== null ? Number(branchId) : null;
         const returns = this.db.prepare(`
-            SELECT COUNT(*) AS count, COALESCE(SUM(total_refund), 0) AS amount
-            FROM returns WHERE date(created_at, 'localtime') = date('now', 'localtime')
-        `).get() as { count: number; amount: number };
+            SELECT COUNT(*) AS count, COALESCE(SUM(r.total_refund), 0) AS amount
+            FROM returns r
+            JOIN orders o ON o.id = r.original_order_id
+            LEFT JOIN pos_sessions s ON s.id = o.session_id
+            WHERE date(r.created_at, 'localtime') = date('now', 'localtime')
+              AND (? IS NULL OR COALESCE(o.branch_id, s.branch_id) = ?)
+        `).get(branchParam, branchParam) as { count: number; amount: number };
         const voids = this.db.prepare(`
-            SELECT COUNT(*) AS count, COALESCE(SUM(total_amount), 0) AS amount
-            FROM orders WHERE status = 'VOID' AND date(created_at, 'localtime') = date('now', 'localtime')
-        `).get() as { count: number; amount: number };
+            SELECT COUNT(*) AS count, COALESCE(SUM(o.total_amount), 0) AS amount
+            FROM orders o
+            LEFT JOIN pos_sessions s ON s.id = o.session_id
+            WHERE o.status = 'VOID'
+              AND date(o.created_at, 'localtime') = date('now', 'localtime')
+              AND (? IS NULL OR COALESCE(o.branch_id, s.branch_id) = ?)
+        `).get(branchParam, branchParam) as { count: number; amount: number };
         const highDiscounts = this.db.prepare(`
-            SELECT COUNT(*) AS count, COALESCE(SUM(discount_amount), 0) AS amount
-            FROM orders
-            WHERE status <> 'VOID'
-              AND date(created_at, 'localtime') = date('now', 'localtime')
-              AND COALESCE(discount_amount, 0) > 0
-              AND COALESCE(discount_amount, 0) >= (COALESCE(total_amount, 0) + COALESCE(discount_amount, 0)) * 0.1
-        `).get() as { count: number; amount: number };
+            SELECT COUNT(*) AS count, COALESCE(SUM(o.discount_amount), 0) AS amount
+            FROM orders o
+            LEFT JOIN pos_sessions s ON s.id = o.session_id
+            WHERE o.status <> 'VOID'
+              AND date(o.created_at, 'localtime') = date('now', 'localtime')
+              AND COALESCE(o.discount_amount, 0) > 0
+              AND COALESCE(o.discount_amount, 0) >= (COALESCE(o.total_amount, 0) + COALESCE(o.discount_amount, 0)) * 0.1
+              AND (? IS NULL OR COALESCE(o.branch_id, s.branch_id) = ?)
+        `).get(branchParam, branchParam) as { count: number; amount: number };
         const cashVariance = this.db.prepare(`
             SELECT COUNT(*) AS count, COALESCE(SUM(cash_difference), 0) AS amount
             FROM pos_sessions
             WHERE date(end_time, 'localtime') = date('now', 'localtime')
               AND ABS(COALESCE(cash_difference, 0)) > 0.001
-        `).get() as { count: number; amount: number };
+              AND (? IS NULL OR branch_id = ?)
+        `).get(branchParam, branchParam) as { count: number; amount: number };
         const negativeStock = this.db.prepare(`
-            SELECT COUNT(*) AS count FROM inventory_stock WHERE quantity_on_hand < 0
-        `).get() as { count: number };
+            SELECT COUNT(*) AS count
+            FROM inventory_stock
+            WHERE quantity_on_hand < 0
+              AND (? IS NULL OR branch_id = ?)
+        `).get(branchParam, branchParam) as { count: number };
         const waste = this.db.prepare(`
             SELECT COUNT(*) AS count, COALESCE(SUM(total_cost), 0) AS amount
-            FROM waste_events WHERE date(created_at, 'localtime') = date('now', 'localtime')
-        `).get() as { count: number; amount: number };
+            FROM waste_events
+            WHERE date(created_at, 'localtime') = date('now', 'localtime')
+              AND (? IS NULL OR branch_id = ?)
+        `).get(branchParam, branchParam) as { count: number; amount: number };
         const failedPrinting = this.db.prepare(`
-            SELECT COUNT(*) AS count FROM print_jobs
-            WHERE status = 'FAILED' AND date(updated_at, 'localtime') = date('now', 'localtime')
-        `).get() as { count: number };
+            SELECT COUNT(*) AS count
+            FROM print_jobs
+            WHERE status = 'FAILED'
+              AND date(updated_at, 'localtime') = date('now', 'localtime')
+              AND (? IS NULL OR branch_id = ?)
+        `).get(branchParam, branchParam) as { count: number };
         return {
             returns,
             voids,

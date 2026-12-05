@@ -15,6 +15,9 @@ import {
     sumMoney
 } from '@dms/shared';
 import { normalizePagination, paginationMeta } from '../utils/pagination';
+import { OperationIdempotencyService, hashOperationPayload } from './operationIdempotencyService';
+import { getOrCreateDatabaseEpoch } from '../db/databaseEpoch';
+import { AppError } from '../errors/errorContract';
 
 export interface InvoiceLine {
     product_id: number;
@@ -35,6 +38,8 @@ export interface PurchaseInvoiceInput {
     notes?: string;
     discount_amount?: number;
     landed_cost_amount?: number;
+    /** Stable identity of one creation intent; replays return the original document. */
+    clientOperationUuid?: string;
 }
 
 export interface SalesInvoiceInput {
@@ -46,7 +51,15 @@ export interface SalesInvoiceInput {
     lines: (InvoiceLine & { cost_at_time?: number })[];
     notes?: string;
     discount_amount?: number;
+    /** Stable identity of one creation intent; replays return the original document. */
+    clientOperationUuid?: string;
 }
+
+export type InvoiceOperationType =
+    | 'SALES_INVOICE_CREATE'
+    | 'SALES_INVOICE_POST'
+    | 'PURCHASE_INVOICE_CREATE'
+    | 'PURCHASE_INVOICE_POST';
 
 export interface SalesInvoiceListFilters {
     customerId?: number;
@@ -73,12 +86,58 @@ export class InvoiceService {
     private inventoryService: InventoryService;
     private accountingService: AccountingService;
     private documentService: DocumentService;
+    private operationIdempotency: OperationIdempotencyService;
 
     constructor(db: DatabaseType) {
         this.db = db;
         this.inventoryService = new InventoryService(db);
         this.accountingService = new AccountingService(db);
         this.documentService = new DocumentService(db);
+        this.operationIdempotency = new OperationIdempotencyService(db);
+    }
+
+    private getInstallationId(): string | null {
+        const row = this.db.prepare(
+            'SELECT installation_id FROM server_identity WHERE singleton_id = 1'
+        ).get() as { installation_id?: string } | undefined;
+        return row?.installation_id ?? null;
+    }
+
+    /**
+     * Binds an invoice operation to its installation, database epoch, document type and intent
+     * payload. A restored database or a different payload can never replay the stored result.
+     */
+    private fingerprintInvoiceOperation(operationType: InvoiceOperationType, intent: unknown): string {
+        return hashOperationPayload({
+            installationId: this.getInstallationId(),
+            databaseEpoch: getOrCreateDatabaseEpoch(),
+            operationType,
+            documentType: operationType.startsWith('SALES') ? 'SALES_INVOICE' : 'PURCHASE_INVOICE',
+            intent
+        });
+    }
+
+    private invoiceCreationIntent(input: PurchaseInvoiceInput | SalesInvoiceInput) {
+        const optional = (value: unknown) => value === undefined || value === null ? null : Number(value);
+        return {
+            partyId: Number('supplier_id' in input ? input.supplier_id : (input as SalesInvoiceInput).customer_id),
+            // Sales numbers are server allocated, so a client supplied value is not part of the intent.
+            invoiceNumber: 'supplier_id' in input ? String(input.invoice_number) : null,
+            date: String(input.date),
+            notes: input.notes ?? null,
+            discount: optional(input.discount_amount),
+            landedCost: optional((input as PurchaseInvoiceInput).landed_cost_amount),
+            lines: (input.lines || []).map((line: InvoiceLine & { cost_at_time?: number }) => ({
+                productId: Number(line.product_id),
+                quantity: Number(line.quantity),
+                unitPrice: Number(line.unit_price),
+                tax: optional(line.tax_amount),
+                discount: optional(line.discount_amount),
+                discountRate: optional(line.discount_rate),
+                landedCost: optional(line.landed_cost_amount),
+                costAtTime: optional(line.cost_at_time)
+            }))
+        };
     }
 
     private requirePositiveAmount(value: number, fieldName: string): number {
@@ -791,6 +850,16 @@ export class InvoiceService {
 
     createPurchaseInvoice(input: PurchaseInvoiceInput, userId: number) {
         return this.db.transaction(() => {
+            const opScope = { operationType: 'PURCHASE_INVOICE_CREATE' as const, userId, branchId: Number(input.branch_id) };
+            const payloadHash = this.fingerprintInvoiceOperation(opScope.operationType, this.invoiceCreationIntent(input));
+            // Replay is resolved before rules that may have changed since the original execution.
+            const replay = this.operationIdempotency.lookup<{ id: string }>(opScope, input.clientOperationUuid, payloadHash);
+            if (replay.hit) {
+                const original = this.getPurchaseInvoice(replay.resourceId);
+                if (!original) throw new AppError('OPERATION_UNCERTAIN', 409, { operationType: opScope.operationType });
+                return { ...original, replayed: true };
+            }
+
             this.validatePurchaseInvoiceReferences(input);
             // Check for unique invoice number per supplier
             const existing = this.db.prepare('SELECT id FROM purchase_invoices WHERE supplier_id = ? AND invoice_number = ?').get(input.supplier_id, input.invoice_number);
@@ -879,7 +948,12 @@ export class InvoiceService {
                 createdBy: userId
             });
 
-            return this.getPurchaseInvoice(id);
+            const created = this.getPurchaseInvoice(id)!;
+            this.operationIdempotency.save(
+                opScope, input.clientOperationUuid, payloadHash, 'PURCHASE_INVOICE', id,
+                { id, status: created.status, invoice_number: created.invoice_number }
+            );
+            return created;
         })();
     }
 
@@ -1024,10 +1098,17 @@ export class InvoiceService {
         }
     }
 
-    postPurchaseInvoice(id: string, userId: number) {
+    postPurchaseInvoice(id: string, userId: number, clientOperationUuid?: string) {
         return this.db.transaction(() => {
             const invoice = this.getPurchaseInvoice(id);
             if (!invoice) throw new Error('Invoice not found');
+            const opScope = { operationType: 'PURCHASE_INVOICE_POST' as const, userId, branchId: Number(invoice.branch_id) };
+            const payloadHash = this.fingerprintInvoiceOperation(opScope.operationType, { invoiceId: id });
+            // Only the proven original posting operation (same key, owner, branch and document) may replay.
+            const replay = this.operationIdempotency.lookup<{ success: boolean; invoice_id: string; journal_entry_id: string; status: string }>(
+                opScope, clientOperationUuid, payloadHash
+            );
+            if (replay.hit) return { ...replay.response, status: invoice.status, replayed: true };
             if (invoice.status !== 'DRAFT') throw new Error('Only draft invoices can be posted');
             if (invoice.journal_entry_id) throw new Error('Invoice is already linked to a posted journal entry');
 
@@ -1156,7 +1237,11 @@ export class InvoiceService {
                 postedBy: userId
             });
 
-            return { success: true, journal_entry_id: journal.id };
+            const response = { success: true, invoice_id: id, journal_entry_id: journal.id!, status: 'POSTED' };
+            this.operationIdempotency.save(
+                opScope, clientOperationUuid, payloadHash, 'PURCHASE_INVOICE', id, response
+            );
+            return response;
         })();
     }
 
@@ -1164,6 +1249,15 @@ export class InvoiceService {
 
     createSalesInvoice(input: SalesInvoiceInput, userId: number) {
         return this.db.transaction(() => {
+            const opScope = { operationType: 'SALES_INVOICE_CREATE' as const, userId, branchId: Number(input.branch_id) };
+            const payloadHash = this.fingerprintInvoiceOperation(opScope.operationType, this.invoiceCreationIntent(input));
+            const replay = this.operationIdempotency.lookup<{ id: string }>(opScope, input.clientOperationUuid, payloadHash);
+            if (replay.hit) {
+                const original = this.getSalesInvoice(replay.resourceId);
+                if (!original) throw new AppError('OPERATION_UNCERTAIN', 409, { operationType: opScope.operationType });
+                return { ...original, replayed: true };
+            }
+
             const id = crypto.randomUUID();
             if (!input.lines || input.lines.length === 0) throw new Error('Invoice must have at least one line');
             if (!this.getCustomer(input.customer_id)) throw new Error('Customer not found');
@@ -1249,7 +1343,12 @@ export class InvoiceService {
                 createdBy: userId
             });
 
-            return this.getSalesInvoice(id);
+            const created = this.getSalesInvoice(id)!;
+            this.operationIdempotency.save(
+                opScope, input.clientOperationUuid, payloadHash, 'SALES_INVOICE', id,
+                { id, status: created.status, invoice_number: created.invoice_number }
+            );
+            return created;
         })();
     }
 
@@ -1358,10 +1457,17 @@ export class InvoiceService {
         return { ...invoice, lines };
     }
 
-    postSalesInvoice(id: string, userId: number) {
+    postSalesInvoice(id: string, userId: number, clientOperationUuid?: string) {
         return this.db.transaction(() => {
             const invoice = this.getSalesInvoice(id);
             if (!invoice) throw new Error('Invoice not found');
+            const opScope = { operationType: 'SALES_INVOICE_POST' as const, userId, branchId: Number(invoice.branch_id) };
+            const payloadHash = this.fingerprintInvoiceOperation(opScope.operationType, { invoiceId: id });
+            // Only the proven original posting operation (same key, owner, branch and document) may replay.
+            const replay = this.operationIdempotency.lookup<{ success: boolean; invoice_id: string; journal_entry_id: string; status: string }>(
+                opScope, clientOperationUuid, payloadHash
+            );
+            if (replay.hit) return { ...replay.response, status: invoice.status, replayed: true };
             if (invoice.status !== 'DRAFT') throw new Error('Only draft invoices can be posted');
             if (invoice.journal_entry_id) throw new Error('Invoice is already linked to a posted journal entry');
 
@@ -1517,7 +1623,11 @@ export class InvoiceService {
                 postedBy: userId
             });
 
-            return { success: true, journal_entry_id: journal.id };
+            const response = { success: true, invoice_id: id, journal_entry_id: journal.id!, status: 'POSTED' };
+            this.operationIdempotency.save(
+                opScope, clientOperationUuid, payloadHash, 'SALES_INVOICE', id, response
+            );
+            return response;
         })();
     }
 

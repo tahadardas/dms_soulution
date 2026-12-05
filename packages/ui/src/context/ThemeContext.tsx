@@ -24,7 +24,7 @@ interface ThemeProviderProps {
 export function ThemeProvider({
     children,
     defaultTheme = 'system',
-    defaultAccent = '#2563eb',
+    defaultAccent = '#1D4ED8',
     defaultBorderRadius = 8,
     storageKey = 'dms-theme'
 }: ThemeProviderProps) {
@@ -68,14 +68,14 @@ export function ThemeProvider({
     useEffect(() => {
         // Apply Accent Color Override
         if (accentColor) {
-            document.documentElement.style.setProperty('--brand-primary', accentColor);
-            document.documentElement.style.setProperty('--color-primary', accentColor);
-            document.documentElement.style.setProperty('--border-brand', accentColor);
-            document.documentElement.style.setProperty('--border-focus', accentColor);
-            document.documentElement.style.setProperty('--color-primary-hover', accentColor);
-            // We might want to calculate hover shade darker logic here if needed, 
-            // e.g., using tinycolor2 or manual HSL manipulation. 
-            // For now, let's just set the primary.
+            const root = document.documentElement;
+            root.style.setProperty('--dms-primary', accentColor);
+            root.style.setProperty('--dms-primary-hover', `color-mix(in srgb, ${accentColor} 84%, #000000)`);
+            root.style.setProperty('--brand-primary', accentColor);
+            root.style.setProperty('--color-primary', accentColor);
+            root.style.setProperty('--border-brand', accentColor);
+            root.style.setProperty('--border-focus', accentColor);
+            root.style.setProperty('--color-primary-hover', `color-mix(in srgb, ${accentColor} 84%, #000000)`);
             localStorage.setItem(`${storageKey}-accent`, accentColor);
         }
     }, [accentColor, storageKey]);

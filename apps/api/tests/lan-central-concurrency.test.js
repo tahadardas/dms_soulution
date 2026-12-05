@@ -116,7 +116,7 @@ test('orders, stock, KDS updates and sessions stay isolated by branch', () => {
 
         assert.throws(
             () => pos.openSession({ userId: userA, branchId: branch2, openingCash: 0 }),
-            /فرع آخر/
+            (err) => err && err.code === 'BRANCH_ACCESS_DENIED'
         );
         const sessionA = pos.openSession({ userId: userA, branchId: 1, openingCash: 0 });
         const sessionB = pos.openSession({ userId: userB, branchId: branch2, openingCash: 0 });
@@ -136,10 +136,10 @@ test('orders, stock, KDS updates and sessions stay isolated by branch', () => {
         assert.throws(() => kds.updateTicketStatus(ticketsB[0].id, 'READY', 1), /غير موجودة/);
 
         const lineA = db.prepare('SELECT id FROM order_lines WHERE order_id = ?').get(orderA.orderId);
-        assert.throws(() => pos.updateLineNote(orderA.orderId, lineA.id, 'اختراق فرع', userB), /فرع آخر/);
+        assert.throws(() => pos.updateLineNote(orderA.orderId, lineA.id, 'اختراق فرع', userB), (err) => err && err.code === 'BRANCH_ACCESS_DENIED');
         assert.throws(
             () => createPaidOrder(pos, sessionA.id, userB, productId, '1e008fea-67e7-4947-a8ed-ea00e43ab6f5'),
-            /لا تخص المستخدم/
+            (err) => err && err.code === 'BRANCH_ACCESS_DENIED'
         );
     } finally {
         db.close();

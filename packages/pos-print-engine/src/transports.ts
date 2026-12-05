@@ -7,7 +7,6 @@ import net from 'net';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import crypto from 'crypto';
 import { spawn } from 'child_process';
 import { PrinterProfile } from './types';
 
@@ -130,12 +129,12 @@ export class WinSpoolPrinterTransport implements IPrinterTransport {
 
     async send(profile: PrinterProfile, data: Buffer, docName?: string): Promise<TransportResult> {
         const printerName = profile.target;
-        const tempId = crypto.randomBytes(8).toString('hex');
-        const tempBinPath = path.join(os.tmpdir(), `dms_print_${tempId}.bin`);
+        const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'dms-print-'));
+        const tempBinPath = path.join(tempDir, 'payload.bin');
         const documentTitle = docName || `DMS POS - ${profile.name}`;
 
         try {
-            await fs.promises.writeFile(tempBinPath, data);
+            await fs.promises.writeFile(tempBinPath, data, { mode: 0o600, flag: 'wx' });
 
             const script = this.resolveScriptPath();
             if (!fs.existsSync(script)) {
@@ -227,8 +226,8 @@ export class WinSpoolPrinterTransport implements IPrinterTransport {
                 });
             });
         } finally {
-            // Guarantee cleanup of temp binary file
-            fs.promises.unlink(tempBinPath).catch(() => {});
+            // Guarantee cleanup of isolated temp directory and payload
+            fs.promises.rm(tempDir, { recursive: true, force: true }).catch(() => {});
         }
     }
 }

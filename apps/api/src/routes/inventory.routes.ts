@@ -8,9 +8,11 @@ import { authenticate } from '../middleware/auth';
 import { requireAnyPermission, requirePermission } from '../middleware/rbac';
 import { auditAction } from '../middleware/audit';
 import { PERMISSIONS } from '../config/permissions';
+import { assertFinancialRequestIdentity, isProtectedFinancialMutationRoute } from '../db/databaseEpoch';
 import { resolveUploadsDirectory } from '../config/storagePaths';
 import { StocktakeService } from '../services/stocktakeService';
 import { AccessScopeService } from '../services/accessScopeService';
+import { PermissionService } from '../services/permissionService';
 import { AppError, sendAppError } from '../errors/errorContract';
 import { z } from 'zod';
 
@@ -66,6 +68,17 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
         if (error instanceof AppError) return sendAppError(reply, error);
         return reply.code(400).send({ error: getErrorMessage(error) });
     };
+
+    fastify.addHook('onRequest', async (request, reply) => {
+        if (isProtectedFinancialMutationRoute(request.method, request.url) && !(request as any).__dmsEpochVerified) {
+            try {
+                assertFinancialRequestIdentity(request.headers, db);
+                (request as any).__dmsEpochVerified = true;
+            } catch (err) {
+                return sendScopedError(reply, err);
+            }
+        }
+    });
 
     // Strict numerics: z.number() rejects numeric strings, NaN and Infinity —
     // nothing coerces silently to 0, and actual counts can never be negative.
@@ -193,6 +206,20 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
             isActive,
             page: query.page ? Number(query.page) : 1,
             pageSize: query.pageSize ? Number(query.pageSize) : 20
+        });
+    });
+
+    fastify.get('/inventory/products/match', {
+        preHandler: [authenticate, requireAnyPermission([PERMISSIONS.PRD_VIEW, PERMISSIONS.INV_PURCHASE, PERMISSIONS.INV_SALES_INV])]
+    }, async (request, reply) => {
+        const query = request.query as Record<string, unknown>;
+        const reference = typeof query.query === 'string' ? query.query.trim() : '';
+        if (!reference || reference.length > 200) {
+            reply.status(422).send({ code: 'VALIDATION_ERROR', error: 'query is required.' });
+            return;
+        }
+        return inventoryService.matchProductExact(reference, {
+            type: query.type ? String(query.type).toUpperCase() : undefined
         });
     });
 
@@ -349,7 +376,7 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
 
     const ALLOWED_IMAGE_TYPES = ['image/png', 'image/jpg', 'image/jpeg', 'image/webp'];
     const ALLOWED_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp'];
-    const PRODUCT_IMAGES_DIR = path.join(resolveUploadsDirectory(), 'products');
+    const PRODUCT_IMAGES_DIR = path.resolve(resolveUploadsDirectory(), 'products');
 
     const ensureUploadDir = () => {
         if (!fs.existsSync(PRODUCT_IMAGES_DIR)) {
@@ -359,13 +386,22 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
 
     const removeOldImage = (imageUrl: string | null | undefined) => {
         if (!imageUrl) return;
-        const oldPath = path.resolve(PRODUCT_IMAGES_DIR, path.basename(imageUrl));
+        const baseName = path.basename(String(imageUrl).trim());
+        if (!baseName || baseName === '.' || baseName === '..') return;
+        const oldPath = path.resolve(PRODUCT_IMAGES_DIR, baseName);
+        if (!oldPath.startsWith(PRODUCT_IMAGES_DIR + path.sep)) {
+            throw new Error('Invalid product image path');
+        }
         if (fs.existsSync(oldPath)) {
             fs.unlinkSync(oldPath);
         }
     };
 
     const handleImageUpload = async (request: any, reply: any, productId: number, replaceExisting: boolean) => {
+        if (!Number.isInteger(productId) || productId <= 0) {
+            reply.status(400).send({ error: 'Invalid product id' });
+            return;
+        }
         const product = inventoryService.getProductById(productId);
         if (!product) {
             reply.status(404).send({ error: 'Product not found' });
@@ -434,6 +470,10 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
     }, async (request, reply) => {
         const { id } = request.params as { id: string };
         const productId = Number(id);
+        if (!Number.isInteger(productId) || productId <= 0) {
+            reply.status(400).send({ error: 'Invalid product id' });
+            return;
+        }
         const product = inventoryService.getProductById(productId) as Record<string, unknown> | undefined;
         if (!product) {
             reply.status(404).send({ error: 'Product not found' });
@@ -627,7 +667,8 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
                 description: body.description,
                 reason: body.reason,
                 branch_id: branchId,
-                created_by: user?.userId ?? null
+                created_by: user?.userId ?? null,
+                clientOperationUuid: toOptionalString(body.clientOperationUuid ?? body.client_operation_uuid)
             });
         } catch (error: any) {
             return sendScopedError(reply, error);
@@ -666,7 +707,8 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
                 enteredUnitId: body.enteredUnitId !== undefined ? Number(body.enteredUnitId) : body.entered_unit_id !== undefined ? Number(body.entered_unit_id) : undefined,
                 enteredQuantity: body.enteredQuantity !== undefined ? Number(body.enteredQuantity) : body.entered_quantity !== undefined ? Number(body.entered_quantity) : undefined,
                 description: toOptionalString(body.description),
-                createdBy: user?.userId ?? null
+                createdBy: user?.userId ?? null,
+                clientOperationUuid: toOptionalString(body.clientOperationUuid ?? body.client_operation_uuid)
             });
         } catch (error: unknown) {
             return sendScopedError(reply, error);
@@ -720,15 +762,32 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
                 quantity: Number(item.quantity)
             }));
             const scopedFromBranchId = accessScope.resolveRequiredBranch(user!.userId!, fromBranchId);
+            const destinationBranchId = Number(toBranchId);
+            const actorScope = accessScope.resolveUserScope(user!.userId!);
+            if (!actorScope.isAdmin) {
+                const hasCrossBranchTransferPerm = new PermissionService(db).hasPermission(
+                    actorScope.userId,
+                    actorScope.roleId,
+                    PERMISSIONS.INV_TRANSFER_CROSS_BRANCH
+                );
+                if (!hasCrossBranchTransferPerm) {
+                    throw new AppError('BRANCH_ACCESS_DENIED', 403, {
+                        reason: 'cross_branch_transfer_requires_admin_or_cross_branch_permission',
+                        userBranchId: actorScope.branchId,
+                        toBranchId: destinationBranchId
+                    });
+                }
+            }
             return inventoryService.transferStock({
                 fromBranchId: scopedFromBranchId,
-                toBranchId: Number(toBranchId),
+                toBranchId: destinationBranchId,
                 items,
                 reason: String(reason),
                 referenceId: toOptionalString(body.referenceId ?? body.reference_id),
                 description: toOptionalString(body.description ?? body.notes),
                 date: toOptionalString(body.date),
-                createdBy: user?.userId ?? null
+                createdBy: user?.userId ?? null,
+                clientOperationUuid: toOptionalString(body.clientOperationUuid ?? body.client_operation_uuid)
             });
         } catch (error: unknown) {
             return sendScopedError(reply, error);
@@ -738,14 +797,19 @@ export async function inventoryRoutes(fastify: FastifyInstance) {
     fastify.post('/inventory/rebuild-snapshot', {
         preHandler: [
             authenticate,
-            requireAnyPermission([PERMISSIONS.INV_ADJUST, PERMISSIONS.SET_MANAGE_SETTINGS]),
+            requirePermission(PERMISSIONS.SET_MANAGE_SETTINGS),
             auditAction('Inventory.RebuildSnapshot')
         ]
     }, async (request, reply) => {
         try {
+            const user = getRequestUser(request);
+            const actorScope = accessScope.resolveUserScope(user!.userId!);
+            if (!actorScope.isAdmin) {
+                throw new AppError('FORBIDDEN', 403, { reason: 'admin_only_rebuild_snapshot' });
+            }
             return inventoryService.rebuildStockSnapshot();
         } catch (error: unknown) {
-            reply.status(400).send({ error: getErrorMessage(error) });
+            return sendScopedError(reply, error);
         }
     });
 

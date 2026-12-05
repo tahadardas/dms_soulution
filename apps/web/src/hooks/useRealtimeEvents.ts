@@ -10,20 +10,32 @@ export type RealtimeEvent = {
     payload: Record<string, unknown>;
 };
 
+export type RealtimeConnectionState = 'CONNECTING' | 'CONNECTED' | 'DISCONNECTED';
+
 export const useRealtimeEvents = (
     path: string,
     eventTypes: string[],
-    onEvent: (event: RealtimeEvent) => void
+    onEvent: (event: RealtimeEvent) => void,
+    options?: {
+        onConnectionChange?: (state: RealtimeConnectionState) => void;
+        /** Identity of the data scope; a change replaces the stream. */
+        scopeKey?: string;
+    }
 ) => {
     const { apiUrl } = useAppConfig();
     const { accessToken } = useAuth();
     const onEventRef = useRef(onEvent);
     onEventRef.current = onEvent;
+    const onConnectionChangeRef = useRef(options?.onConnectionChange);
+    onConnectionChangeRef.current = options?.onConnectionChange;
 
     const typesKey = useMemo(() => eventTypes.slice().sort().join(','), [eventTypes]);
 
     useEffect(() => {
-        if (!accessToken) return;
+        if (!accessToken) {
+            onConnectionChangeRef.current?.('DISCONNECTED');
+            return;
+        }
         let source: EventSource | null = null;
         let disposed = false;
         let reconnectTimeout: number | undefined;
@@ -33,6 +45,7 @@ export const useRealtimeEvents = (
 
         const connect = () => {
             if (disposed) return;
+            onConnectionChangeRef.current?.('CONNECTING');
             fetch(buildApiUrl(apiUrl, '/events/ticket'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
@@ -43,9 +56,14 @@ export const useRealtimeEvents = (
                 if (disposed) return;
                 const separator = path.includes('?') ? '&' : '?';
                 source = new EventSource(buildApiUrl(apiUrl, `${path}${separator}ticket=${encodeURIComponent(data.ticket)}`));
+                source.onopen = () => {
+                    if (!disposed) onConnectionChangeRef.current?.('CONNECTED');
+                };
 
                 for (const type of types) {
                     source.addEventListener(type, (message: MessageEvent) => {
+                        // A frame still queued from a replaced stream belongs to the old scope.
+                        if (disposed) return;
                         try {
                             onEventRef.current(JSON.parse(message.data) as RealtimeEvent);
                         } catch {
@@ -59,19 +77,25 @@ export const useRealtimeEvents = (
                         source.close();
                         source = null;
                     }
-                    if (!disposed && !reconnectTimeout) {
+                    if (!disposed) {
+                        onConnectionChangeRef.current?.('DISCONNECTED');
+                        if (!reconnectTimeout) {
+                            reconnectTimeout = window.setTimeout(() => {
+                                reconnectTimeout = undefined;
+                                connect();
+                            }, 5000);
+                        }
+                    }
+                };
+            }).catch(() => {
+                if (!disposed) {
+                    onConnectionChangeRef.current?.('DISCONNECTED');
+                    if (!reconnectTimeout) {
                         reconnectTimeout = window.setTimeout(() => {
                             reconnectTimeout = undefined;
                             connect();
                         }, 5000);
                     }
-                };
-            }).catch(() => {
-                if (!disposed && !reconnectTimeout) {
-                    reconnectTimeout = window.setTimeout(() => {
-                        reconnectTimeout = undefined;
-                        connect();
-                    }, 5000);
                 }
             });
         };
@@ -86,5 +110,5 @@ export const useRealtimeEvents = (
                 source = null;
             }
         };
-    }, [accessToken, apiUrl, path, typesKey]);
+    }, [accessToken, apiUrl, path, typesKey, options?.scopeKey]);
 };

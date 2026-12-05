@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
     DragDropProvider,
     DragOverlay,
@@ -42,7 +42,7 @@ const highlightMatch = (text: string, query: string) => {
     );
 };
 
-const ProductTile = ({
+const ProductTile = memo(({
     product,
     search,
     inCart,
@@ -147,7 +147,7 @@ const ProductTile = ({
             </button>
         </div>
     );
-};
+});
 
 export const OrderPad = ({
     onAdd,
@@ -206,10 +206,12 @@ export const OrderPad = ({
     }, [debouncedSearch, selectedCategoryId]);
 
     useEffect(() => {
+        const controller = new AbortController();
         const loadCategories = async () => {
             setCategoriesLoading(true);
             try {
-                const data = await api<{ items: ProductCategory[] }>('/pos/categories');
+                const data = await api<{ items: ProductCategory[] }>('/pos/categories', { signal: controller.signal });
+                if (controller.signal.aborted) return;
                 const activeCategories = (data.items || []).filter(category => category.is_active !== false && category.is_active !== 0);
                 setCategories(activeCategories);
                 setSelectedCategoryId(currentCategoryId => {
@@ -219,14 +221,16 @@ export const OrderPad = ({
                     return null;
                 });
             } catch (err: any) {
+                if (controller.signal.aborted || err?.name === 'AbortError') return;
                 console.error('Failed to load categories:', err);
                 setCategories([]);
                 setSelectedCategoryId(null);
             } finally {
-                setCategoriesLoading(false);
+                if (!controller.signal.aborted) setCategoriesLoading(false);
             }
         };
-        loadCategories();
+        void loadCategories();
+        return () => controller.abort();
     }, [api]);
 
     const [inventorySettings, setInventorySettings] = useState<any>({});
@@ -240,7 +244,7 @@ export const OrderPad = ({
     }, [api]);
 
     useEffect(() => {
-        let cancelled = false;
+        const controller = new AbortController();
 
         const loadProducts = async () => {
             if (categoriesLoading) return;
@@ -254,9 +258,9 @@ export const OrderPad = ({
                 const effectiveSearch = debouncedSearch.length >= 2 ? debouncedSearch : '';
                 const sanitizedSearch = effectiveSearch.replace(/[*\-"'()]/g, ' ').trim();
                 const data = await api<{ items: Product[]; total: number }>(
-                    `/pos/products?search=${encodeURIComponent(sanitizedSearch)}&page=${requestedPage}&pageSize=${requestedPageSize}${categoryParam}`
+                    `/pos/products?search=${encodeURIComponent(sanitizedSearch)}&page=${requestedPage}&pageSize=${requestedPageSize}${categoryParam}`, { signal: controller.signal }
                 );
-                if (cancelled) return;
+                if (controller.signal.aborted) return;
                 setProducts(previousProducts => {
                     if (isInventoryRefresh || page === 1) return data.items || [];
                     const productsById = new Map(previousProducts.map(product => [product.id, product]));
@@ -266,14 +270,15 @@ export const OrderPad = ({
                 setTotal(data.total || 0);
                 loadedInventoryRevisionRef.current = inventoryRevision;
             } catch (err: any) {
-                if (!cancelled) setError(err?.message || t('errors.pos.loadProductsFailed'));
+                if (controller.signal.aborted || err?.name === 'AbortError') return;
+                if (!controller.signal.aborted && err?.name !== 'AbortError') setError(err?.message || t('errors.pos.loadProductsFailed'));
             } finally {
-                if (!cancelled) setLoading(false);
+                if (!controller.signal.aborted) setLoading(false);
             }
         };
         loadProducts();
         return () => {
-            cancelled = true;
+            controller.abort();
         };
     }, [api, categoriesLoading, debouncedSearch, inventoryRevision, page, selectedCategoryId, t, retryKey]);
 

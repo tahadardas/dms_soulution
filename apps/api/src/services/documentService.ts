@@ -223,6 +223,24 @@ export class DocumentService {
         }
     }
 
+    markCancelled(input: {
+        documentTypeCode: DocumentTypeCode;
+        sourceId: string;
+        cancelledBy?: number | null;
+        cancellationReason?: string | null;
+    }): void {
+        const reason = String(input.cancellationReason || 'Cancelled').trim();
+        this.db.prepare(`
+            UPDATE documents
+            SET status = 'CANCELLED',
+                reversed_by = COALESCE(reversed_by, ?),
+                reversed_at = COALESCE(reversed_at, datetime('now')),
+                reversal_reason = COALESCE(reversal_reason, ?),
+                updated_at = datetime('now')
+            WHERE document_type_code = ? AND source_id = ? AND status = 'DRAFT'
+        `).run(input.cancelledBy ?? null, reason, input.documentTypeCode, input.sourceId);
+    }
+
     linkDocuments(input: SourceDocumentLinkInput) {
         const id = crypto.randomUUID();
         this.db.prepare(`

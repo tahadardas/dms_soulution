@@ -66,6 +66,8 @@ export const ManagerApprovalModal: React.FC<ManagerApprovalModalProps> = ({
             title={title || t('pos.managerApproval', 'Manager Approval')}
             subtitle={description}
             size="sm"
+            critical
+            preventClose={loading}
             closeLabel={t('common.close')}
             closeOnOverlayClick={false}
             closeOnEscape={!loading}

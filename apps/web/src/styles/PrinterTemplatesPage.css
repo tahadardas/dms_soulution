@@ -60,7 +60,6 @@
     display: grid;
     grid-template-columns: minmax(0, 1.08fr) minmax(390px, 0.92fr);
     gap: var(--space-4);
-    direction: rtl;
 }
 
 .printer-template-designer__editor {
@@ -361,7 +360,6 @@
     background: rgb(255 255 255 / 90%);
     border-radius: var(--radius-md);
     text-align: center;
-    direction: rtl;
 }
 
 .printer-template-designer__preview-message.is-error {

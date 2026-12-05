@@ -11,7 +11,7 @@
     "dev:api": "npm run dev --workspace=@dms/api",
     "dev:web": "npm run dev --workspace=@dms/web",
     "dev:desktop": "npm run dev --workspace=@dms/desktop",
-    "build": "npm run build --workspace=@dms/shared && npm run build --workspace=@dms/pos-print-engine && npm run build --workspace=@dms/api && npm run build --workspace=@dms/web && npm run build --workspace=@dms/desktop",
+    "build": "npm run build --workspace=@dms/shared && npm run build --workspace=@dms/ui && npm run build --workspace=@dms/pos-print-engine && npm run build --workspace=@dms/api && npm run build --workspace=@dms/web && npm run build --workspace=@dms/desktop",
     "package:windows": "npm run build && npm run dist --workspace=@dms/desktop && npm rebuild",
     "test:lan-host": "node scripts/lan-host-smoke.js",
     "test:e2e:sales": "playwright test -c playwright.sales.config.js",

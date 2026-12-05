@@ -393,7 +393,11 @@ export async function printingRoutes(fastify: FastifyInstance) {
         preHandler: [authenticate, requirePermission(PERMISSIONS.SET_MANAGE_PRINTERS), auditAction('Printing.RetryJob')]
     }, async (request) => {
         const { id } = request.params as { id: string };
-        return printingService.retryJob(id);
+        const body = (request.body ?? {}) as { reason?: string };
+        return printingService.retryJob(id, {
+            userId: request.user?.userId ?? null,
+            reason: body.reason ? String(body.reason).trim().slice(0, 300) : null
+        });
     });
 
     fastify.post('/jobs/:id/lock', {

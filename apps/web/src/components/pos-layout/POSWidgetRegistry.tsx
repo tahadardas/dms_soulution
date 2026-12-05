@@ -1,5 +1,6 @@
 import React from 'react';
 import type { POSLayoutWidget } from '@dms/shared';
+import type { CartTotalsResult } from '../../lib/posPricing';
 import { POSTopBar } from '../../pages/pos-components/POSTopBar';
 import { POSQuickActions } from '../../pages/pos-components/POSQuickActions';
 import { CartPanel } from '../../pages/pos-components/CartPanel';
@@ -31,6 +32,7 @@ export interface WidgetContext {
     formatCurrency: (amount: number) => string;
     sessionStats?: POSSessionStats;
     cartProductIds?: Set<number>;
+    cartTotals?: CartTotalsResult;
     inventoryRevision?: number;
     canReorderProducts?: boolean;
     isEditorPreview?: boolean;

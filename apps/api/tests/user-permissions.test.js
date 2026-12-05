@@ -155,14 +155,7 @@ test('users API saves profile and permissions in one request and returns stable 
     const db = getDB();
     const admin = db.prepare("SELECT id, username, role_id, branch_id, token_version FROM users WHERE username = 'admin'").get();
     db.prepare('UPDATE users SET must_change_password = 0 WHERE id = ?').run(admin.id);
-    const token = jwt.sign({
-        userId: admin.id,
-        username: admin.username,
-        role: admin.role_id,
-        branchId: admin.branch_id,
-        mustChangePassword: false,
-        tokenVersion: Number(admin.token_version || 0)
-    }, getJwtSecret(), { expiresIn: '5m' });
+    const token = AuthService.generateTokens(admin).accessToken;
     const headers = { authorization: `Bearer ${token}` };
     const app = Fastify({ logger: false });
     registerErrorHandling(app);
@@ -197,6 +190,99 @@ test('users API saves profile and permissions in one request and returns stable 
         assert.equal(typeof selfDeactivate.json().requestId, 'string');
     } finally {
         await app.close();
+        db.close();
+        resetDB();
+    }
+});
+
+test('1.4.23 SEC-01: non-admin manager cannot access admin, cross-branch users, or escalate privileges, and mutations revoke active sessions', async () => {
+    resetDB();
+    const db = getDB();
+    const users = new UserService(db);
+    db.prepare("INSERT OR IGNORE INTO branches (id, name) VALUES (2, 'Branch Two')").run();
+
+    const admin = db.prepare("SELECT * FROM users WHERE username = 'admin'").get();
+    db.prepare('UPDATE users SET must_change_password = 0 WHERE id = ?').run(admin.id);
+
+    // Branch-1 manager with user-management permissions + limited POS permissions (does NOT have all permissions)
+    const manager = users.createUser({
+        username: 'b1-user-mgr',
+        password: 'StrongPass123!',
+        role_id: 'cashier',
+        branch_id: 1,
+        permissions: ['SET.ManageUsers', 'SET.ManageRoles', 'POS.Sale']
+    });
+    const managerRow = db.prepare('SELECT * FROM users WHERE id = ?').get(manager.id);
+    const managerActor = {
+        userId: Number(managerRow.id),
+        username: managerRow.username,
+        role: managerRow.role_id,
+        branchId: Number(managerRow.branch_id)
+    };
+
+    const branch2User = users.createUser({
+        username: 'b2-cashier',
+        password: 'StrongPass123!',
+        role_id: 'cashier',
+        branch_id: 2,
+        permissions: ['POS.Sale']
+    });
+    const peerCashier = users.createUser({
+        username: 'b1-cashier',
+        password: 'StrongPass123!',
+        role_id: 'cashier',
+        branch_id: 1,
+        permissions: ['POS.Sale']
+    });
+    const peerToken = AuthService.generateTokens(db.prepare('SELECT * FROM users WHERE id = ?').get(peerCashier.id)).accessToken;
+
+    try {
+        // Non-admin listing omits admin & branch-2 users
+        const listed = users.listUsers(managerActor);
+        assert.equal(listed.some(u => u.username === 'admin'), false);
+        assert.equal(listed.some(u => u.username === 'b2-cashier'), false);
+        assert.equal(listed.some(u => u.username === 'b1-cashier'), true);
+
+        // Non-admin cannot view, edit, or delete admin account
+        assert.throws(() => users.getUser(Number(admin.id), managerActor), (err) => err?.code === 'ADMIN_ACCOUNT_PROTECTED');
+        assert.throws(() => users.updateUser(Number(admin.id), { username: 'hijacked' }, managerActor), (err) => err?.code === 'ADMIN_ACCOUNT_PROTECTED');
+        assert.throws(() => users.deleteUser(Number(admin.id), managerActor), (err) => err?.code === 'ADMIN_ACCOUNT_PROTECTED');
+
+        // Non-admin cannot touch another branch's user
+        assert.throws(() => users.getUser(Number(branch2User.id), managerActor), (err) => err?.code === 'BRANCH_ACCESS_DENIED');
+
+        // Non-admin cannot grant a permission they do not hold
+        assert.throws(() => users.createUser({
+            username: 'escalated',
+            password: 'StrongPass123!',
+            role_id: 'cashier',
+            branch_id: 1,
+            permissions: ['POS.Sale', 'ACC.PostJournal']
+        }, managerActor), (err) => err?.code === 'TARGET_PRIVILEGE_EXCEEDS_ACTOR');
+
+        // Mutating peer user permissions increments token_version and revokes auth_sessions immediately
+        const beforePeer = db.prepare('SELECT token_version FROM users WHERE id = ?').get(peerCashier.id);
+        const beforeSessions = db.prepare('SELECT COUNT(*) AS cnt FROM auth_sessions WHERE user_id = ? AND revoked_at IS NULL').get(peerCashier.id);
+        assert.ok(beforeSessions.cnt >= 1);
+
+        users.setUserPermissions(Number(peerCashier.id), ['POS.Sale'], managerActor);
+
+        const afterPeer = db.prepare('SELECT token_version FROM users WHERE id = ?').get(peerCashier.id);
+        const afterSessions = db.prepare('SELECT COUNT(*) AS cnt FROM auth_sessions WHERE user_id = ? AND revoked_at IS NULL').get(peerCashier.id);
+        assert.ok(Number(afterPeer.token_version) > Number(beforePeer.token_version));
+        assert.equal(afterSessions.cnt, 0);
+
+        const app = Fastify({ logger: false });
+        registerErrorHandling(app);
+        await app.register(userRoutes);
+        const staleTokenRes = await app.inject({
+            method: 'GET',
+            url: '/users',
+            headers: { authorization: `Bearer ${peerToken}` }
+        });
+        assert.equal(staleTokenRes.statusCode, 401);
+        await app.close();
+    } finally {
         db.close();
         resetDB();
     }
