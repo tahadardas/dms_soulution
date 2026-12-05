@@ -27,7 +27,8 @@ process.env.JWT_SECRET = 'dms-sales-e2e-access-secret-not-for-production';
 process.env.REFRESH_SECRET = 'dms-sales-e2e-refresh-secret-not-for-production';
 process.env.DMS_BOOTSTRAP_ADMIN_PASSWORD = 'DmsE2E!2026';
 
-const { getDB } = require('../apps/api/dist/database.js');
+const { spawn } = require('child_process');
+const { resetDB, getDB } = require('../apps/api/dist/database.js');
 const { InvoiceService } = require('../apps/api/dist/services/invoiceService.js');
 const { InventoryService } = require('../apps/api/dist/services/inventoryService.js');
 
@@ -85,4 +86,11 @@ for (const [product, unitCost] of [[firstProduct, 45000], [secondProduct, 15000]
     });
 }
 
-require('../apps/api/dist/index.js');
+resetDB();
+
+// The API entry point only listens when it is run directly.
+const child = spawn(process.execPath, [path.resolve(__dirname, '../apps/api/dist/index.js')], { stdio: 'inherit', env: process.env });
+for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.on(signal, () => { if (!child.killed) child.kill(signal); });
+}
+child.on('exit', (code) => process.exit(code ?? 0));

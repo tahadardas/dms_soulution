@@ -12,6 +12,7 @@ interface POSSessionStartProps {
     isOpening: boolean;
     stationConflict?: { userName?: string; startedAt?: string; manageable: boolean } | null;
     error?: string;
+    sessionContext?: { branchName?: string; cashierName?: string; stationName?: string };
 }
 
 export const POSSessionStart: React.FC<POSSessionStartProps> = ({
@@ -20,7 +21,8 @@ export const POSSessionStart: React.FC<POSSessionStartProps> = ({
     onOpen,
     isOpening,
     stationConflict,
-    error
+    error,
+    sessionContext
 }) => {
     const { t } = useTranslation();
 
@@ -55,7 +57,14 @@ export const POSSessionStart: React.FC<POSSessionStartProps> = ({
                         <span>{error}</span>
                     </div>
                 )}
-                <form onSubmit={(event) => { event.preventDefault(); onOpen(); }}>
+                {sessionContext && (sessionContext.branchName || sessionContext.cashierName || sessionContext.stationName) && (
+                    <div className="pos-session-start__meta">
+                        {sessionContext.branchName && <span>{sessionContext.branchName}</span>}
+                        {sessionContext.stationName && <span>{sessionContext.stationName}</span>}
+                        {sessionContext.cashierName && <span>{sessionContext.cashierName}</span>}
+                    </div>
+                )}
+                <form onSubmit={(event) => { event.preventDefault(); if (isOpening || stationConflict) return; onOpen(); }}>
                 <div className="pos-operation-field">
                     <label htmlFor="pos-opening-cash">{t('pos.openingCash')}</label>
                     <div className="pos-session-start__input">
@@ -77,10 +86,12 @@ export const POSSessionStart: React.FC<POSSessionStartProps> = ({
                     <Button
                         type="submit"
                         size="lg"
+
+
                         className="pos-session-start__submit"
-                        onClick={onOpen}
+
                         isLoading={isOpening}
-                        disabled={Boolean(stationConflict)}
+                        disabled={Boolean(stationConflict) || isOpening}
                     >
                         {t('pos.startSession')}
                     </Button>
@@ -218,6 +229,7 @@ export const POSCloseSessionDialog: React.FC<POSCloseSessionDialogProps> = ({
     notes,
     reason,
     error,
+
     isClosing,
     totalSales,
     formatCurrency,
@@ -282,7 +294,7 @@ export const POSCloseSessionDialog: React.FC<POSCloseSessionDialogProps> = ({
                     className="pos-operation-form"
                     onSubmit={(event) => {
                         event.preventDefault();
-                        onSubmit();
+                        if (!isClosing) onSubmit();
                     }}
                 >
                     <div className="pos-operation-summary">

@@ -9,6 +9,7 @@ import {
     loadRuntimeConfig,
     requestRuntimeModeSelection,
     resolveRuntimeApiUrl,
+    resolveRuntimeTransport,
     saveRuntimeConfig,
     validateRuntimeServer
 } from './runtimeConfig';
@@ -117,5 +118,54 @@ describe('desktop runtime startup policy', () => {
             installationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
             apiCompatibility: 99
         })).toThrow(/غير متوافق/);
+    });
+
+    it('resolves HOST and WORKSTATION TLS and LAN_HTTP transports uniformly and rejects incomplete TLS configuration', () => {
+        const host = configured('HOST');
+        const httpTransport = resolveRuntimeTransport(host, false, 4780, {}, {});
+        expect(httpTransport).toMatchObject({
+            protocol: 'http',
+            host: '127.0.0.1',
+            port: 4780,
+            baseUrl: 'http://127.0.0.1:4780',
+            tlsEnabled: false,
+            transportSecurity: 'LAN_HTTP'
+        });
+
+        const tlsTransport = resolveRuntimeTransport(host, false, 4780, {
+            tlsEnabled: true,
+            tlsHost: 'localhost',
+            tlsKeyPath: '/certs/host.key',
+            tlsCertPath: '/certs/host.crt',
+            tlsCaPath: '/certs/ca.crt'
+        }, {});
+        expect(tlsTransport).toMatchObject({
+            protocol: 'https',
+            host: 'localhost',
+            port: 4780,
+            baseUrl: 'https://localhost:4780',
+            tlsEnabled: true,
+            caPath: '/certs/ca.crt',
+            transportSecurity: 'TLS'
+        });
+
+        expect(() => resolveRuntimeTransport(host, false, 4780, { tlsEnabled: true }, {})).toThrow(/TLS key and certificate/);
+
+        const httpsWorkstation: RuntimeConfig = {
+            ...configured('WORKSTATION'),
+            serverUrl: 'https://pos-host.local:4780'
+        };
+        const wsTransport = resolveRuntimeTransport(httpsWorkstation, false, 4780, {
+            tlsCaPath: '/certs/lan-ca.crt'
+        }, {});
+        expect(wsTransport).toMatchObject({
+            protocol: 'https',
+            host: 'pos-host.local',
+            port: 4780,
+            baseUrl: 'https://pos-host.local:4780',
+            tlsEnabled: true,
+            caPath: '/certs/lan-ca.crt',
+            transportSecurity: 'TLS'
+        });
     });
 });

@@ -3,6 +3,7 @@ import z from 'zod';
 import { AuthService } from '../services/auth';
 import { AuditService } from '../services/audit';
 import { authenticate } from '../middleware/auth';
+import { AppError, sendAppError } from '../errors/errorContract';
 
 const LoginSchema = z.object({
     username: z.string(),
@@ -137,6 +138,7 @@ export async function authRoutes(fastify: FastifyInstance) {
             const result = await AuthService.forgotPassword(body.username, body.recoveryCode);
             return result;
         } catch (err: any) {
+            if (err instanceof AppError) return sendAppError(reply, err);
             if (err?.retryAfterSeconds) {
                 reply.header('Retry-After', String(err.retryAfterSeconds));
                 return reply.code(429).send({ code: 'RATE_LIMITED', message: err.message, details: { retryAfterSeconds: err.retryAfterSeconds } });
@@ -153,6 +155,7 @@ export async function authRoutes(fastify: FastifyInstance) {
             const result = await AuthService.resetPassword(body.username, body.recoveryCode, body.newPassword);
             return result;
         } catch (err: any) {
+            if (err instanceof AppError) return sendAppError(reply, err);
             if (err?.retryAfterSeconds) {
                 reply.header('Retry-After', String(err.retryAfterSeconds));
                 return reply.code(429).send({ code: 'RATE_LIMITED', message: err.message, details: { retryAfterSeconds: err.retryAfterSeconds } });

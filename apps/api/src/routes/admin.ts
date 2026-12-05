@@ -68,10 +68,11 @@ export async function adminRoutes(fastify: FastifyInstance) {
     // GET Users (for management)
     fastify.get('/admin/users', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.SET_MANAGE_USERS)]
-    }, async (request, reply) => {
-        const db = getDB();
-        // Return without sensitive data
-        return db.prepare('SELECT id, username, role_id, branch_id, created_at FROM users').all();
+    }, async (request) => {
+        return new UserService(getDB()).listUsers({
+            userId: request.user!.userId,
+            roleId: request.user!.role
+        });
     });
 
     // GET Manager Approvals

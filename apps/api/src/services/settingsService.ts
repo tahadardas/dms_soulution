@@ -155,6 +155,14 @@ export class SettingsService {
       }
     }
 
+    if (category === "accounting") {
+      if ("approvedCurrencyConversion" in normalizedInput) {
+        throw new AppError("CURRENCY_CONFIGURATION_INVALID", 409, {
+          reason: "currency_conversion_unsupported",
+        });
+      }
+    }
+
     const schema = schemaMap[category];
     const parsed = schema.safeParse(normalizedInput);
     if (!parsed.success) {
@@ -200,7 +208,7 @@ export class SettingsService {
             LIMIT 1
           `)
           .get();
-        if (hasLedgers && normalizedInput.approvedCurrencyConversion !== true) {
+        if (hasLedgers) {
           throw new AppError("CURRENCY_CONFIGURATION_INVALID", 409, {
             reason: "existing_financial_ledgers",
           });

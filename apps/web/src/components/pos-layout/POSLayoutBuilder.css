@@ -3,7 +3,6 @@
     background: var(--pos-bg-card, #ffffff);
     border-radius: 8px;
     height: 100%;
-    direction: rtl;
 }
 
 .pos-widget-frame > * {

@@ -22,6 +22,7 @@ const OpeningBalancesPage: React.FC = () => {
     const [lines, setLines] = useState<JournalLine[]>([emptyLine()]);
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
+    const [hasNumericErrors, setHasNumericErrors] = useState(false);
     const [error, setError] = useState('');
 
     const load = useCallback(async () => {
@@ -52,6 +53,10 @@ const OpeningBalancesPage: React.FC = () => {
     }, [lines]);
 
     const save = async () => {
+        if (hasNumericErrors) {
+            setError('يوجد حقول رقمية غير صالحة في الأرصدة الافتتاحية. يرجى مراجعتها قبل الحفظ.');
+            return;
+        }
         const validLines = lines.filter((line) => line.account_id && ((Number(line.debit) || 0) > 0 || (Number(line.credit) || 0) > 0));
         if (!date || validLines.length === 0) {
             setError('اختر حسابًا واحدًا على الأقل وأدخل قيمته المدينة أو الدائنة.');
@@ -89,7 +94,7 @@ const OpeningBalancesPage: React.FC = () => {
                 title="قيد الأرصدة الافتتاحية"
                 subtitle="تهيئة أرصدة الصناديق والبنوك والعملاء والموردين والحسابات عند بدء العمل دون المساس بالحركات التشغيلية"
                 backButton={<BackButton />}
-                actions={<Button variant="primary" onClick={save} isLoading={saving}>حفظ وترحيل القيد</Button>}
+                actions={<Button variant="primary" onClick={save} isLoading={saving} disabled={hasNumericErrors}>حفظ وترحيل القيد</Button>}
             />
 
             {error && <div className="opening-balances-page__error">{error}</div>}
@@ -110,7 +115,7 @@ const OpeningBalancesPage: React.FC = () => {
             <Card>
                 <CardHeader><CardTitle>الحسابات والأرصدة</CardTitle></CardHeader>
                 <CardContent>
-                    <JournalLinesEditor accounts={accounts} lines={lines} onChange={setLines} disabled={saving} />
+                    <JournalLinesEditor accounts={accounts} lines={lines} onChange={setLines} disabled={saving} onNumericErrorChange={setHasNumericErrors} />
                     <div className="opening-balances-page__summary">
                         <span>إجمالي المدين: <strong>{totals.debit.toLocaleString('ar-SY')}</strong></span>
                         <span>إجمالي الدائن: <strong>{totals.credit.toLocaleString('ar-SY')}</strong></span>

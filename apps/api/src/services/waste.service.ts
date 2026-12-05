@@ -142,7 +142,20 @@ export class WasteService {
     private createWasteJournalIfMapped(wasteId: string, branchId: number | null, totalCost: number, userId: number | null) {
         if (totalCost <= 0) return;
         const inventory = this.db.prepare("SELECT id FROM accounts WHERE system_role = 'INVENTORY' OR code = '1200' ORDER BY system_role = 'INVENTORY' DESC LIMIT 1").get() as { id: number } | undefined;
-        const wasteExpense = this.db.prepare("SELECT id FROM accounts WHERE system_role = 'WASTE_EXPENSE' OR code = '5400' LIMIT 1").get() as { id: number } | undefined;
+        const wasteExpense = this.db.prepare(`
+            SELECT a.id
+            FROM accounts a
+            WHERE COALESCE(a.is_active, 1) = 1
+              AND NOT EXISTS (SELECT 1 FROM accounts child WHERE child.parent_id = a.id)
+              AND (
+                  a.system_role = 'WASTE_EXPENSE'
+                  OR a.code IN ('5160', '5400', '5410', '5100')
+              )
+            ORDER BY
+                CASE WHEN a.system_role = 'WASTE_EXPENSE' THEN 0 ELSE 1 END,
+                CASE a.code WHEN '5160' THEN 0 WHEN '5400' THEN 1 WHEN '5410' THEN 2 WHEN '5100' THEN 3 ELSE 4 END
+            LIMIT 1
+        `).get() as { id: number } | undefined;
         if (!inventory || !wasteExpense) return;
 
         const entry = this.accountingService.createJournalEntry({

@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { createHash, randomUUID } from 'crypto';
 import { getDB } from '../database';
 import { getJwtSecret, getRefreshSecret, getRecoveryCode } from '../config/security';
+import { getOrCreateDatabaseEpoch } from '../db/databaseEpoch';
 import { AuditService } from './audit';
 import { PermissionService } from './permissionService';
 import { assertStrongPassword } from '../security/passwordPolicy';
@@ -33,6 +34,7 @@ export interface TokenPayload {
     branchId?: number;
     mustChangePassword?: boolean;
     tokenVersion: number;
+    databaseEpoch?: string;
     sid?: string;
     jti?: string;
 }
@@ -150,49 +152,52 @@ export class AuthService {
             if (Number(user.token_version || 0) !== Number(payload.tokenVersion)) {
                 throw new Error('Token has been revoked');
             }
-
-            if (payload.sid && this.hasAuthSessionsTable()) {
-                const incomingHash = this.hashRefreshToken(token);
-                const rotate = db.transaction(() => {
-                    const sessionRow = db.prepare(`
-                        SELECT id, user_id, refresh_token_hash, revoked_at, expires_at
-                        FROM auth_sessions
-                        WHERE id = ? AND user_id = ?
-                    `).get(payload.sid, user.id) as {
-                        id: string;
-                        user_id: number;
-                        refresh_token_hash: string;
-                        revoked_at: string | null;
-                        expires_at: string;
-                    } | undefined;
-                    if (!sessionRow || sessionRow.revoked_at) {
-                        return { status: 'revoked' as const };
-                    }
-                    const expMs = new Date(sessionRow.expires_at.replace(' ', 'T') + (sessionRow.expires_at.includes('Z') ? '' : 'Z')).getTime();
-                    if (Number.isFinite(expMs) && expMs <= Date.now()) {
-                        return { status: 'expired' as const };
-                    }
-                    if (sessionRow.refresh_token_hash !== incomingHash) {
-                        db.prepare(`
-                            UPDATE auth_sessions
-                            SET revoked_at = datetime('now'), revoked_reason = 'TOKEN_REUSE_DETECTED'
-                            WHERE id = ?
-                        `).run(sessionRow.id);
-                        return { status: 'reused' as const };
-                    }
-                    return {
-                        status: 'ok' as const,
-                        tokens: this.generateTokens(user, { ...context, sid: payload.sid })
-                    };
-                });
-                const outcome = rotate();
-                if (outcome.status !== 'ok') {
-                    throw new Error(`Refresh rejected: ${outcome.status}`);
-                }
-                return outcome.tokens;
+            const currentEpoch = getOrCreateDatabaseEpoch();
+            if (!payload.databaseEpoch || payload.databaseEpoch !== currentEpoch) {
+                throw new Error('AUTH_SESSION_EPOCH_MISMATCH');
             }
 
-            return this.generateTokens(user, context);
+            if (!payload.sid || !this.hasAuthSessionsTable()) {
+                throw new Error('Refresh rejected: missing session');
+            }
+            const incomingHash = this.hashRefreshToken(token);
+            const rotate = db.transaction(() => {
+                const sessionRow = db.prepare(`
+                    SELECT id, user_id, refresh_token_hash, revoked_at, expires_at
+                    FROM auth_sessions
+                    WHERE id = ? AND user_id = ?
+                `).get(payload.sid, user.id) as {
+                    id: string;
+                    user_id: number;
+                    refresh_token_hash: string;
+                    revoked_at: string | null;
+                    expires_at: string;
+                } | undefined;
+                if (!sessionRow || sessionRow.revoked_at) {
+                    return { status: 'revoked' as const };
+                }
+                const expMs = new Date(sessionRow.expires_at.replace(' ', 'T') + (sessionRow.expires_at.includes('Z') ? '' : 'Z')).getTime();
+                if (Number.isFinite(expMs) && expMs <= Date.now()) {
+                    return { status: 'expired' as const };
+                }
+                if (sessionRow.refresh_token_hash !== incomingHash) {
+                    db.prepare(`
+                        UPDATE auth_sessions
+                        SET revoked_at = datetime('now'), revoked_reason = 'TOKEN_REUSE_DETECTED'
+                        WHERE id = ?
+                    `).run(sessionRow.id);
+                    return { status: 'reused' as const };
+                }
+                return {
+                    status: 'ok' as const,
+                    tokens: this.generateTokens(user, { ...context, sid: payload.sid })
+                };
+            });
+            const outcome = rotate();
+            if (outcome.status !== 'ok') {
+                throw new Error(`Refresh rejected: ${outcome.status}`);
+            }
+            return outcome.tokens;
         } catch (error) {
             throw new Error('Invalid refresh token');
         }
@@ -211,6 +216,7 @@ export class AuthService {
     static generateTokens(user: User, context?: AuthSessionContext) {
         const sid = context?.sid || randomUUID();
         const jti = randomUUID();
+        const databaseEpoch = getOrCreateDatabaseEpoch();
         const payload: TokenPayload = {
             userId: user.id,
             username: user.username,
@@ -218,6 +224,7 @@ export class AuthService {
             branchId: user.branch_id,
             mustChangePassword: Number(user.must_change_password || 0) === 1,
             tokenVersion: Number(user.token_version || 0),
+            databaseEpoch,
             sid,
             jti
         };

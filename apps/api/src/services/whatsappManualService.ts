@@ -51,8 +51,17 @@ export class WhatsAppManualService {
 
         const order = this.db.prepare(`
             SELECT o.id, o.order_number, o.branch_id, ps.user_id AS session_user_id,
-                   COALESCE(NULLIF(o.customer_name_snapshot, ''), NULLIF(o.delivery_person_name, ''), c.name) AS customer_name,
-                   COALESCE(NULLIF(o.customer_phone_snapshot, ''), NULLIF(o.delivery_phone, ''), c.phone) AS customer_phone
+                   COALESCE(NULLIF(o.customer_name_snapshot, ''), c.name) AS customer_name,
+                   COALESCE(
+                       NULLIF(c.phone, ''),
+                       CASE
+                           WHEN NULLIF(o.delivery_phone, '') IS NOT NULL
+                                AND NULLIF(o.delivery_phone, '') <> COALESCE(NULLIF(o.delivery_courier_phone, ''), '')
+                           THEN o.delivery_phone
+                           ELSE NULL
+                       END,
+                       NULLIF(o.customer_phone_snapshot, '')
+                   ) AS customer_phone
             FROM orders o
             JOIN pos_sessions ps ON ps.id = o.session_id
             LEFT JOIN customers c ON c.id = o.customer_id

@@ -2,15 +2,13 @@
 
 :root {
     --font-sans: 'Inter', 'Cairo', system-ui, -apple-system, sans-serif;
-    --brand-gradient: linear-gradient(135deg, #6366f1 0%, #a855f7 100%);
-    --premium-glass: rgba(255, 255, 255, 0.7);
-    --glass-blur: 12px;
 }
 
 body {
     font-family: var(--font-sans);
-    background-color: #f8fafc;
-    color: #0f172a;
+    font-size: var(--dms-text-body, 14px);
+    background-color: var(--bg-canvas);
+    color: var(--text-main);
     -webkit-font-smoothing: antialiased;
 }
 
@@ -35,4 +33,4 @@ body {
 :root[dir='rtl'] .dms-page-header__back .flip-rtl {
     transform: scaleX(-1);
 }
- .network-status{position:fixed;z-index:10000;inset-inline:12px;top:8px;max-width:760px;margin:auto;padding:9px 14px;border-radius:10px;text-align:center;font-weight:700;font-size:13px;box-shadow:0 8px 30px #0f172a33}.network-status--reconnecting{background:#fef3c7;color:#92400e}.network-status--disconnected,.network-status--identity_mismatch{background:#fee2e2;color:#991b1b}.network-status--maintenance{background:#e0e7ff;color:#3730a3}
+.network-status{position:fixed;z-index:10000;inset-inline:12px;top:8px;max-width:760px;margin:auto;padding:9px 14px;border-radius:10px;text-align:center;font-weight:700;font-size:13px;box-shadow:0 8px 30px #0f172a33}.network-status--reconnecting{background:#fef3c7;color:#92400e}.network-status--offline,.network-status--disconnected,.network-status--identity_mismatch{background:#fee2e2;color:#991b1b}.network-status--maintenance{background:#e0e7ff;color:#3730a3}

@@ -9,7 +9,7 @@ import { useSearchParams } from 'react-router-dom';
 import { PrintJob } from '../types/printing';
 import '../styles/PrinterJobsPage.css';
 
-const STATUS_OPTIONS = ['PENDING', 'LOCKED', 'PRINTING', 'SUCCESS', 'FAILED', 'CANCELLED'];
+const STATUS_OPTIONS = ['PENDING', 'LOCKED', 'PRINTING', 'SUCCESS', 'UNKNOWN_OUTCOME', 'FAILED', 'CANCELLED'];
 const TYPE_OPTIONS = ['KOT', 'RECEIPT', 'REPORT'];
 
 const PrinterJobsPage: React.FC = () => {
@@ -39,7 +39,11 @@ const PrinterJobsPage: React.FC = () => {
         LOCKED: t('settings.printing.jobs.status.locked'),
         PRINTING: t('settings.printing.jobs.status.printing'),
         // SUCCESS only means the Windows spooler accepted the job, not that paper came out.
-        SUCCESS: t('settings.printing.jobs.status.successSent', 'أُرسلت إلى Windows'),
+        SUCCESS: t('settings.printing.jobs.status.dispatched', 'أُرسلت بياناتها للطابعة'),
+        DISPATCHED: t('settings.printing.jobs.status.dispatched', 'أُرسلت بياناتها للطابعة'),
+        DISPATCHED_TO_SPOOLER: t('settings.printing.jobs.status.dispatchedSpooler', 'قُبلت في مخزن طباعة Windows'),
+        CONFIRMED: t('settings.printing.jobs.status.confirmed', 'تم تأكيد التنفيذ'),
+        UNKNOWN_OUTCOME: t('settings.printing.jobs.status.unknownOutcome', 'النتيجة غير محسومة'),
         FAILED: t('settings.printing.jobs.status.failed'),
         CANCELLED: t('settings.printing.jobs.status.cancelled')
     }), [t]);
@@ -90,9 +94,9 @@ const PrinterJobsPage: React.FC = () => {
         }
     }, [searchParams, setSearchParams, status, type]);
 
-    const handleRetry = async (jobId: string) => {
+    const handleRetry = async (jobId: string, reason?: string) => {
         try {
-            await api(`/printing/jobs/${jobId}/retry`, { method: 'POST' });
+            await api(`/printing/jobs/${jobId}/retry`, { method: 'POST', body: JSON.stringify(reason ? { reason } : {}) });
             toast.success(t('toast.printJobs.retryQueued'));
             loadJobs();
         } catch (err: any) {
@@ -103,7 +107,13 @@ const PrinterJobsPage: React.FC = () => {
     // A job that reached the Windows spooler may already be on paper: confirm
     // with the cashier before any reprint instead of claiming impossibility.
     const handleRetryWithConfirm = async (job: PrintJob) => {
-        const maybePrinted = job.status === 'PRINTING' || Boolean((job as any).spooler_accepted_at);
+        const outcome = (job as any).outcome_status || job.status;
+        const maybePrinted = job.status === 'PRINTING'
+            || job.status === 'UNKNOWN_OUTCOME'
+            || outcome === 'UNKNOWN_OUTCOME'
+            || outcome === 'DISPATCHED'
+            || outcome === 'DISPATCHED_TO_SPOOLER'
+            || Boolean((job as any).spooler_accepted_at);
         if (maybePrinted) {
             const confirmed = await confirm({
                 message: t(
@@ -112,11 +122,12 @@ const PrinterJobsPage: React.FC = () => {
                 ),
                 confirmLabel: t('settings.printing.jobs.actions.reprint', 'إعادة الطباعة'),
                 cancelLabel: t('common.cancel'),
-                destructive: true
+                destructive: true,
+                critical: true
             });
             if (!confirmed) return;
         }
-        await handleRetry(job.id);
+        await handleRetry(job.id, maybePrinted ? 'Manual reprint after paper check confirmation' : undefined);
     };
 
     const openHistory = async (job: PrintJob) => {
@@ -173,12 +184,12 @@ const PrinterJobsPage: React.FC = () => {
                 accessorKey: 'status',
                 cell: (row: PrintJob) => (
                     <div>
-                        <StatusBadge variant={row.status === 'FAILED' ? 'danger' : row.status === 'SUCCESS' ? 'success' : 'warning'} size="sm">
-                            {statusLabels[row.status as keyof typeof statusLabels] || row.status}
+                        <StatusBadge variant={row.status === 'FAILED' || row.status === 'CANCELLED' ? 'danger' : (row as any).outcome_status === 'CONFIRMED' || row.status === 'SUCCESS' ? 'success' : row.status === 'PENDING' || row.status === 'LOCKED' || row.status === 'PRINTING' ? 'info' : 'warning'} size="sm">
+                            {statusLabels[((row as any).outcome_status && (row as any).outcome_status !== 'PENDING' ? (row as any).outcome_status : (row.status === 'SUCCESS' ? 'DISPATCHED' : row.status)) as keyof typeof statusLabels] || row.status}
                         </StatusBadge>
-                        {row.status === 'PRINTING' && (
+                        {(row.status === 'PRINTING' || row.status === 'UNKNOWN_OUTCOME' || (row as any).outcome_status === 'UNKNOWN_OUTCOME') && (
                             <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
-                                {t('settings.printing.jobs.printingHint', 'أُرسلت إلى Windows بانتظار التأكيد — تحقق من الورق قبل إعادة الطباعة.')}
+                                {t('settings.printing.jobs.printingHint', 'قد تكون المهمة أُرسلت جزئياً أو وصلت إلى الطابعة — تحقق من الورق قبل إعادة الطباعة.')}
                             </div>
                         )}
                     </div>
@@ -199,7 +210,7 @@ const PrinterJobsPage: React.FC = () => {
                 accessorKey: 'id',
                 cell: (row: PrintJob) => (
                     <div className="printer-jobs-page__actions">
-                        {(row.status === 'FAILED' || row.status === 'PRINTING') && (
+                        {(row.status === 'FAILED' || row.status === 'PRINTING' || row.status === 'UNKNOWN_OUTCOME') && (
                             <PermissionGate
                                 perm={PERMISSIONS.SET_MANAGE_PRINTERS}
                                 tooltip={t('errors.printJobs.retryDenied')}
