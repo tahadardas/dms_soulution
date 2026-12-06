@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import { Button, Modal, StatusBadge, useConfirmDialog, useToast } from '@dms/ui';
 import { useAuth } from '../../context/AuthContext';
+import { useApi } from '../../hooks/useApi';
+import { checkOrderEditResult } from '../../services/orderEditRecovery';
 import { useAppConfig } from '../../context/AppConfigContext';
 import { usePOS } from '../../context/POSContext';
 import { PERMISSIONS } from '../../lib/permissions';
@@ -38,6 +40,7 @@ const OPERATION_TYPE_LABELS: Record<string, string> = {
     POS_DELIVERY_COLLECTION: 'تحصيل طلب توصيل',
     POS_DELIVERY_BULK_COLLECTION: 'تحصيل جماعي للطلبات المعلقة',
     POS_VOID: 'إلغاء طلب',
+    POS_ORDER_EDIT: 'تعديل طلب',
     INVENTORY_ADJUST: 'تسوية مخزون',
     INVENTORY_TRANSFER: 'تحويل مخزون'
 };
@@ -54,6 +57,7 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
     const { t } = useTranslation();
     const toast = useToast();
     const { confirm, confirmationDialog } = useConfirmDialog();
+    const api = useApi();
     const { user, hasPermission } = useAuth();
     const { apiUrl, runtimeConfig, isLoading: configLoading } = useAppConfig();
     const { pendingSyncCount, needsAttentionCount, retryFailedSync } = usePOS();
@@ -393,7 +397,34 @@ export const POSTopBar: React.FC<POSTopBarProps> = ({
                                                                 {t('common.delete', 'إغلاق')}
                                                             </Button>
                                                         )}
-                                                        {!entry && (
+                                                        {!entry && op?.operationType === 'POS_ORDER_EDIT' && op.status === 'UNCERTAIN' && (
+                                                            <Button
+                                                                type="button"
+                                                                size="sm"
+                                                                variant="secondary"
+                                                                isLoading={isBusy}
+                                                                disabled={Boolean(busyItemId)}
+                                                                onClick={async () => {
+                                                                    setBusyItemId(item.compositeKey);
+                                                                    try {
+                                                                        const outcome = await checkOrderEditResult(api, op.operationId);
+                                                                        if (outcome.outcome === 'COMMITTED') {
+                                                                            toast.success(`تم تعديل الطلب. الطلب الجديد: ${outcome.result?.replacementOrderNumber || outcome.result?.orderNumber || ''}`);
+                                                                        } else if (outcome.outcome === 'REJECTED') {
+                                                                            toast.error('رفض الخادم التعديل؛ لم يتغير الطلب.');
+                                                                        } else {
+                                                                            toast.info('لم يؤكد الخادم النتيجة بعد. تبقى العملية محفوظة.');
+                                                                        }
+                                                                        await loadPendingCenter();
+                                                                    } finally {
+                                                                        setBusyItemId(null);
+                                                                    }
+                                                                }}
+                                                            >
+                                                                التحقق من نتيجة التعديل
+                                                            </Button>
+                                                        )}
+                                                        {!entry && !(op?.operationType === 'POS_ORDER_EDIT' && op.status === 'UNCERTAIN') && (
                                                             <StatusBadge variant={bucket.variant} size="sm">
                                                                 {bucket.title}
                                                             </StatusBadge>

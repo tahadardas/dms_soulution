@@ -140,6 +140,8 @@ export class DeliveryCourierService {
         if (courier && courier.commissionEnabled && courier.commissionType === input.commissionType) {
             return { type: input.commissionType, value: clean(courier.commissionValue) };
         }
+        // A registered courier with commission switched off earns nothing, whatever type the client echoes.
+        if (courier && !courier.commissionEnabled) return { type: 'NONE', value: 0 };
         return { type: input.commissionType, value: 0 };
     }
 
@@ -205,8 +207,8 @@ export class DeliveryCourierService {
                 SUM(o.total_amount) as totalOrdersAmount,
                 SUM(CASE WHEN o.payment_status = 'PAID' THEN o.total_amount ELSE 0 END) as collectedAmount,
                 SUM(CASE WHEN o.payment_status = 'UNPAID' THEN o.total_amount ELSE 0 END) as pendingAmount,
-                SUM(o.delivery_commission_amount) as earnedCommission,
-                SUM(CASE WHEN o.delivery_commission_status = 'PAID' THEN o.delivery_commission_amount ELSE 0 END) as paidCommission
+                SUM(CASE WHEN o.status <> 'VOID' AND o.delivery_commission_status IN ('EARNED', 'PAID') THEN o.delivery_commission_amount ELSE 0 END) as earnedCommission,
+                SUM(CASE WHEN o.status <> 'VOID' AND o.delivery_commission_status = 'PAID' THEN o.delivery_commission_amount ELSE 0 END) as paidCommission
             FROM delivery_couriers c
             LEFT JOIN orders o ON o.delivery_courier_id = c.id
             ${whereSql}
@@ -237,8 +239,7 @@ export class DeliveryCourierService {
     }, userId: number) {
         let sql = `
             UPDATE orders
-            SET delivery_commission_status = 'PAID',
-                updated_at = CURRENT_TIMESTAMP
+            SET delivery_commission_status = 'PAID'
             WHERE delivery_courier_id = ?
               AND delivery_commission_status = 'EARNED'
         `;

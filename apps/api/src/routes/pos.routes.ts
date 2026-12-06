@@ -466,10 +466,16 @@ export async function posRoutes(fastify: FastifyInstance) {
         }).strict()).min(1).max(50),
         printNow: z.boolean().optional(),
         printTypes: z.array(z.enum(['RECEIPT', 'KOT'])).min(1).max(2).optional(),
+        // Receipt and kitchen are decided independently; the client answers the ASK question for the receipt.
+        receiptIntent: z.enum(['PRINT', 'NONE', 'DEFAULT']).optional(),
+        kitchenIntent: z.enum(['PRINT', 'NONE', 'DEFAULT']).optional(),
         clientOperationUuid: z.string().uuid().optional(),
         expectedTotalAmount: z.coerce.number().nonnegative().optional(),
         expectedPaymentStatus: z.enum(['PAID', 'UNPAID']).optional(),
-        deliveryCommissionAmount: z.coerce.number().nonnegative().optional()
+        deliveryCommissionAmount: z.coerce.number().nonnegative().optional(),
+        // Only used in this request to authorise a discount above the cashier's limit; never stored.
+        managerUsername: z.string().min(1).max(100).optional(),
+        managerPassword: z.string().min(1).max(200).optional()
     }).strict();
 
     // Corrects an order's items; allowed only during the first 20 minutes after creation.
@@ -484,16 +490,35 @@ export async function posRoutes(fastify: FastifyInstance) {
             reply.status(401).send({ message: 'غير مصرح بتنفيذ العملية.' });
             return;
         }
+        const editInput = {
+            items: body.items as any,
+            printNow: body.printNow,
+            printTypes: body.printTypes,
+            receiptIntent: body.receiptIntent,
+            kitchenIntent: body.kitchenIntent,
+            clientOperationUuid: body.clientOperationUuid,
+            expectedTotalAmount: body.expectedTotalAmount,
+            expectedPaymentStatus: body.expectedPaymentStatus,
+            deliveryCommissionAmount: body.deliveryCommissionAmount
+        };
         try {
-            return service.editOrder(orderId, {
-                items: body.items as any,
-                printNow: body.printNow,
-                printTypes: body.printTypes,
-                clientOperationUuid: body.clientOperationUuid,
-                expectedTotalAmount: body.expectedTotalAmount,
-                expectedPaymentStatus: body.expectedPaymentStatus,
-                deliveryCommissionAmount: body.deliveryCommissionAmount
-            }, userId);
+            try {
+                return service.editOrder(orderId, editInput, userId);
+            } catch (err: any) {
+                const details = (err as any)?.details;
+                if (
+                    err instanceof AppError
+                    && err.message === 'MANAGER_APPROVAL_REQUIRED'
+                    && details?.reason === 'edit_discount_exceeds_authority'
+                    && body.managerUsername
+                    && body.managerPassword
+                ) {
+                    // The first run rolled back completely; verify the manager, then re-run bound to that approval.
+                    const approval = await service.authorizeEditDiscount(orderId, details, body, userId);
+                    return service.editOrder(orderId, editInput, userId, approval);
+                }
+                throw err;
+            }
         } catch (err: any) {
             if (err instanceof AppError) return sendAppError(reply, err);
             reply.status(400).send({ error: err.message });

@@ -1,3 +1,4 @@
+import { resolvePrintPolicy } from '../services/printPolicy';
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { Button, Modal, useConfirmDialog, useToast } from '@dms/ui';
 import { useTranslation } from 'react-i18next';
@@ -178,8 +179,7 @@ export const POSPage: React.FC = () => {
                 kitchenPrintMode?: 'NONE' | 'AUTO';
                 autoPrintKOT?: boolean;
             }>('/settings/printing');
-            const receipt = settings?.receiptAfterSale || (settings?.autoPrintReceipt ? 'AUTO' : 'ASK');
-            const kitchen = settings?.kitchenPrintMode || (settings?.autoPrintKOT ? 'AUTO' : 'NONE');
+            const { receipt, kitchen } = resolvePrintPolicy(settings);
             setReceiptAfterSale(receipt);
             setKitchenPrintMode(kitchen);
             return { receipt, kitchen };

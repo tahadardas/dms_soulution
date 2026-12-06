@@ -86,6 +86,7 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
     // Only the newest request may write state; closing the drawer invalidates whatever is in flight.
     const fetchSeqRef = useRef(0);
     const [awaitingHandover, setAwaitingHandover] = useState<AwaitingDeliveryOrder[]>([]);
+    const [handoverLoadError, setHandoverLoadError] = useState('');
     const [handoverBusyIds, setHandoverBusyIds] = useState<Set<string>>(new Set());
     const handoverLockRef = useRef<Set<string>>(new Set());
 
@@ -95,25 +96,31 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
         setLoading(true);
         setError('');
         try {
-            const data = await api<{ items: PendingDeliveryOrder[]; summary?: PendingDeliverySummary }>(
-                '/pos/orders/pending-delivery'
-            );
+            const [pendingResult, awaitingResult] = await Promise.allSettled([
+                api<{ items: PendingDeliveryOrder[]; summary?: PendingDeliverySummary }>('/pos/orders/pending-delivery'),
+                api<{ items: AwaitingDeliveryOrder[] }>('/pos/orders/awaiting-delivery')
+            ]);
             if (seq !== fetchSeqRef.current) return;
-            const items = data.items || [];
-            setOrders(items);
-            setSummary(data.summary ?? null);
-            // Keep only exclusions that still refer to a listed order.
-            setExcludedIds(previous => new Set(Array.from(previous).filter(id => items.some(order => order.id === id))));
-            try {
-                const awaiting = await api<{ items: AwaitingDeliveryOrder[] }>('/pos/orders/awaiting-delivery');
-                if (seq === fetchSeqRef.current) setAwaitingHandover(awaiting.items || []);
-            } catch {
-                // Older servers do not have the handover list; the collection list is unaffected.
-                if (seq === fetchSeqRef.current) setAwaitingHandover([]);
+            if (pendingResult.status === 'fulfilled') {
+                const items = pendingResult.value.items || [];
+                setOrders(items);
+                setSummary(pendingResult.value.summary ?? null);
+                // Keep only exclusions that still refer to a listed order.
+                setExcludedIds(previous => new Set(Array.from(previous).filter(id => items.some(order => order.id === id))));
+            } else {
+                setError((pendingResult.reason as any)?.message || t('pos.pendingOrders.loadFailed'));
             }
-        } catch (err: any) {
-            if (seq !== fetchSeqRef.current) return;
-            setError(err?.message || t('pos.pendingOrders.loadFailed'));
+            if (awaitingResult.status === 'fulfilled') {
+                setAwaitingHandover(awaitingResult.value.items || []);
+                setHandoverLoadError('');
+            } else {
+                setAwaitingHandover([]);
+                const status = (awaitingResult.reason as any)?.status;
+                // A 404 means an older server without the handover list; anything else is a real failure.
+                setHandoverLoadError(status === 404
+                    ? ''
+                    : (awaitingResult.reason as any)?.message || t('pos.pendingOrders.handoverLoadFailed', 'تعذر تحميل الطلبات المدفوعة بانتظار التسليم.'));
+            }
         } finally {
             if (seq === fetchSeqRef.current) setLoading(false);
         }
@@ -502,7 +509,7 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
             toolbar={toolbar}
             loading={!viewOrderId && loading}
             error={!viewOrderId ? error : ''}
-            empty={!viewOrderId && !collectingOrder && !bulkConfirmOpen && orders.length === 0}
+            empty={!viewOrderId && !collectingOrder && !bulkConfirmOpen && orders.length === 0 && awaitingHandover.length === 0 && !handoverLoadError}
             emptyTitle={t('pos.pendingOrders.empty')}
             emptyDescription={t('pos.pendingOrders.emptyHint')}
             onRetry={collectingOrder || bulkConfirmOpen ? undefined : fetchOrders}
@@ -649,6 +656,7 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
                         </Button>
                     </div>
                     {bulkError && <div className="pos-pending-error" role="alert">{bulkError}</div>}
+                    {handoverLoadError && <div className="pos-pending-error" role="alert">{handoverLoadError}</div>}
                     {awaitingHandover.length > 0 && (
                         <section className="pos-handover" aria-label={t('pos.pendingOrders.awaitingHandover', 'مدفوعة بانتظار التسليم')}>
                             <h4>{t('pos.pendingOrders.awaitingHandover', 'مدفوعة بانتظار التسليم')} ({awaitingHandover.length})</h4>
@@ -752,7 +760,7 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
                             </article>
                         ))}
                     </div>
-                    {canCollectDelivery && (
+                    {canCollectDelivery && orders.length > 0 && (
                         <div className="pos-pending-bulkbar">
                             <Button
                                 type="button"

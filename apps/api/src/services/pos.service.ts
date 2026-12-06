@@ -52,6 +52,8 @@ interface EditOrderContext {
         addons: Map<number, { name: string; unitPrice: number }>;
     }>;
     resolveDiscount: (subtotal: number) => { value: number; type: 'PERCENTAGE' | 'FIXED' } | null;
+    // Called with the discount the corrected order would really get; throws when the actor may not apply it.
+    authorizeDiscount?: (info: { subtotal: number; actualDiscount: number; percent: number }) => void;
 }
 
 type EditDiscountPlan =
@@ -305,6 +307,31 @@ export class POSService {
         return String(value || '').trim();
     }
 
+    // Contract: type = policy kind, value = the policy's rate or fixed amount, amount = the resulting money.
+    // A rate or an amount is never reinterpreted as the other, and ambiguous combinations are refused.
+    private validateCommissionContract(data: CreateOrderDTO): void {
+        const fail = (reason: string): never => {
+            throw new AppError('VALIDATION_ERROR', 422, { reason });
+        };
+        const check = (raw: unknown, reason: string): number | undefined => {
+            if (raw === undefined || raw === null) return undefined;
+            const n = Number(raw);
+            if (!Number.isFinite(n) || n < 0) fail(reason);
+            return n;
+        };
+        const amount = check(data.deliveryCommissionAmount, 'invalid_delivery_commission');
+        const value = check(data.deliveryCommissionValue, 'invalid_delivery_commission_value');
+        const type = data.deliveryCommissionType;
+        if (value !== undefined && type === 'PERCENT_OF_ORDER' && value > 100) fail('commission_percent_out_of_range');
+        if (amount !== undefined && (type === 'PERCENT_OF_ORDER' || type === 'FIXED_PER_ORDER')) {
+            fail('commission_amount_conflicts_with_type');
+        }
+        if (value !== undefined && value > 0 && (type === 'MANUAL' || type === 'NONE' || type === undefined)) {
+            fail('commission_value_requires_policy_type');
+        }
+        if (type === 'NONE' && amount !== undefined && amount > 0) fail('commission_amount_conflicts_with_type');
+    }
+
     private validateCreateOrderContract(data: CreateOrderDTO): void {
         const orderType = data.orderType || 'DINE_IN';
         const paymentMode = data.paymentMode || 'PAY_NOW';
@@ -339,6 +366,7 @@ export class POSService {
         if (Number(data.tipsAmount || 0) < 0) {
             throw new Error('قيمة الإكرامية لا يمكن أن تكون سالبة.');
         }
+        this.validateCommissionContract(data);
 
         const posSettings = this.settingsService.getSettings('pos') || {};
         if (data.orderType === 'DINE_IN' && posSettings.tablesEnabled !== false && !data.tableId && !this.trimmedText(data.tableNumber)) {
@@ -2729,6 +2757,14 @@ export class POSService {
                 }
             }
 
+            if (editContext?.authorizeDiscount) {
+                editContext.authorizeDiscount({
+                    subtotal: totalAmount,
+                    actualDiscount,
+                    percent: totalAmount > 0 ? (actualDiscount / totalAmount) * 100 : 0
+                });
+            }
+
             const serviceCharge = Number(data.serviceCharge || 0);
             const tipsAmount = Number(data.tipsAmount || 0);
             const finalAmount = totalAmount - actualDiscount + serviceCharge + tipsAmount;
@@ -2744,10 +2780,9 @@ export class POSService {
                         throw new AppError('VALIDATION_ERROR', 422, { reason: 'invalid_delivery_commission' });
                     }
                     deliveryCommissionAmount = this.roundOperationalMoney(explicit);
+                    // The contract check refused rate/fixed types with an amount, so an amount is a manual commission.
                     commissionSnapshotValue = deliveryCommissionAmount;
-                    if (!data.deliveryCommissionType || data.deliveryCommissionType === 'NONE') {
-                        commissionTypeToStore = 'MANUAL';
-                    }
+                    commissionTypeToStore = 'MANUAL';
                 } else {
                     const policy = this.deliveryCourierService.resolveCommissionPolicy({
                         courierId: data.deliveryCourierId,
@@ -5565,6 +5600,166 @@ export class POSService {
         return jobs;
     }
 
+    // What the kitchen has already received for an order. SUCCESS means the paper was printed; a job that is
+    // locked, printing or of unknown outcome might or might not have reached the kitchen, so it is never
+    // assumed "not sent".
+    private getKitchenBaseline(orderId: string): 'SENT' | 'UNKNOWN' | 'NOT_SENT' {
+        const rows = this.db.prepare(`
+            SELECT status FROM print_jobs
+            WHERE type = 'KOT' AND json_extract(payload, '$.order_id') = ?
+        `).all(orderId) as Array<{ status: string }>;
+        if (rows.some(row => row.status === 'SUCCESS')) return 'SENT';
+        if (rows.some(row => ['LOCKED', 'PRINTING', 'UNKNOWN_OUTCOME'].includes(String(row.status)))) return 'UNKNOWN';
+        return 'NOT_SENT';
+    }
+
+    // Finds the order a replacement came from (and what the kitchen had by then) from the edit's audit record.
+    private resolveKitchenAmendment(newOrderId: string): { originalOrderId: string; baseline: 'SENT' | 'UNKNOWN' } | null {
+        try {
+            const row = this.db.prepare(`
+                SELECT entity_id, new_value FROM audit_logs
+                WHERE action = 'POS.ORDER_EDIT' AND new_value LIKE ?
+                ORDER BY id DESC LIMIT 1
+            `).get(`%"replacedBy":"${newOrderId}"%`) as { entity_id: string; new_value: string } | undefined;
+            if (!row) return null;
+            const parsed = JSON.parse(String(row.new_value || '{}'));
+            const baseline = parsed?.kitchenBaseline;
+            if (baseline !== 'SENT' && baseline !== 'UNKNOWN') return null;
+            return { originalOrderId: String(row.entity_id), baseline };
+        } catch {
+            return null;
+        }
+    }
+
+    // Compares two orders line by line (product + add-ons + note) and describes only what changed.
+    private buildKitchenAmendmentGroups(originalOrderId: string, newOrderId: string): {
+        groups: Array<{ categoryId: number | null; categoryName: string; itemLines: string[]; itemTableRows: string[]; itemCards: string[] }>;
+        changeCount: number;
+    } {
+        const load = (orderId: string) => {
+            const lines = this.db.prepare(`
+                SELECT ol.id, ol.product_id, ol.quantity, ol.notes, p.name AS product_name, p.category_id, c.name AS category_name
+                FROM order_lines ol
+                JOIN products p ON p.id = ol.product_id
+                LEFT JOIN categories c ON c.id = p.category_id
+                WHERE ol.order_id = ? ORDER BY ol.id
+            `).all(orderId) as any[];
+            const addons = this.db.prepare(`
+                SELECT ola.order_line_id, ola.addon_name, ola.quantity
+                FROM order_line_addons ola JOIN order_lines ol ON ol.id = ola.order_line_id
+                WHERE ol.order_id = ? ORDER BY ola.id
+            `).all(orderId) as any[];
+            const byLine = new Map<number, string[]>();
+            for (const addon of addons) {
+                const list = byLine.get(Number(addon.order_line_id)) || [];
+                list.push(`${addon.addon_name}${Number(addon.quantity) > 1 ? ` ×${Number(addon.quantity)}` : ''}`);
+                byLine.set(Number(addon.order_line_id), list);
+            }
+            const entries = new Map<string, { productId: number; name: string; categoryId: number | null; categoryName: string; qty: number; addons: string; note: string }>();
+            for (const line of lines) {
+                const addonText = (byLine.get(Number(line.id)) || []).sort().join('، ');
+                const note = String(line.notes || '').trim();
+                const key = `${line.product_id}|${addonText}|${note}`;
+                const existing = entries.get(key);
+                if (existing) existing.qty += Number(line.quantity);
+                else entries.set(key, {
+                    productId: Number(line.product_id),
+                    name: String(line.product_name),
+                    categoryId: line.category_id === null || line.category_id === undefined ? null : Number(line.category_id),
+                    categoryName: String(line.category_name || 'بدون تصنيف'),
+                    qty: Number(line.quantity),
+                    addons: addonText,
+                    note
+                });
+            }
+            return entries;
+        };
+        const before = load(originalOrderId);
+        const after = load(newOrderId);
+        type Entry = ReturnType<typeof load> extends Map<string, infer V> ? V : never;
+        const added: Entry[] = [];
+        const removed: Entry[] = [];
+        const changed: Array<{ entry: Entry; from: number }> = [];
+        for (const [key, entry] of after) {
+            const old = before.get(key);
+            if (!old) added.push(entry);
+            else if (old.qty !== entry.qty) changed.push({ entry, from: old.qty });
+        }
+        for (const [key, entry] of before) {
+            if (!after.has(key)) removed.push(entry);
+        }
+        // A removed and an added line of the same product are one line whose add-ons or note changed.
+        const modified: Array<{ from: Entry; to: Entry }> = [];
+        for (const gone of [...removed]) {
+            const match = added.find(candidate => candidate.productId === gone.productId);
+            if (match) {
+                modified.push({ from: gone, to: match });
+                removed.splice(removed.indexOf(gone), 1);
+                added.splice(added.indexOf(match), 1);
+            }
+        }
+
+        const escapeHtml = (value: string) => value
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        const q = (n: number) => String(Number.isInteger(n) ? n : Math.round(n * 1000) / 1000);
+        const describe = (entry: Entry) => `${entry.name}${entry.addons ? ` (+ ${entry.addons})` : ''}${entry.note ? ` — ملاحظة: ${entry.note}` : ''}`;
+        const groups = new Map<string, { categoryId: number | null; categoryName: string; itemLines: string[]; itemTableRows: string[]; itemCards: string[] }>();
+        const push = (entry: Entry, text: string, kind: 'add' | 'remove' | 'change') => {
+            const key = entry.categoryId === null ? 'UNCATEGORIZED' : String(entry.categoryId);
+            const group = groups.get(key) || { categoryId: entry.categoryId, categoryName: entry.categoryName, itemLines: [], itemTableRows: [], itemCards: [] };
+            const label = kind === 'add' ? 'أضيف' : kind === 'remove' ? 'حذف' : 'تعديل';
+            group.itemLines.push(`${label}: ${text}`);
+            group.itemTableRows.push(`<tr><td colspan="2" style="border:1px solid #000; padding:5px; text-align:right; overflow-wrap:anywhere; unicode-bidi:plaintext;"><strong>${label}:</strong> ${escapeHtml(text)}</td></tr>`);
+            group.itemCards.push(`<article style="box-sizing:border-box; width:100%; border:0.35mm ${kind === 'remove' ? 'dashed' : 'solid'} #000; padding:1mm; margin:0 0 1.1mm; overflow-wrap:anywhere; unicode-bidi:plaintext;"><strong>${label}:</strong> ${escapeHtml(text)}</article>`);
+            groups.set(key, group);
+        };
+        for (const entry of added) push(entry, `+ ${q(entry.qty)} × ${describe(entry)}`, 'add');
+        for (const entry of removed) push(entry, `− ${q(entry.qty)} × ${describe(entry)}`, 'remove');
+        for (const { entry, from } of changed) push(entry, `${describe(entry)}: من ${q(from)} إلى ${q(entry.qty)}`, 'change');
+        for (const { from, to } of modified) {
+            push(to, `${describe(from)} (${q(from.qty)}) ← ${describe(to)} (${q(to.qty)})`, 'change');
+        }
+        const changeCount = added.length + removed.length + changed.length + modified.length;
+        return { groups: Array.from(groups.values()), changeCount };
+    }
+
+    private enqueueKitchenAmendmentInner(
+        data: NonNullable<ReturnType<POSService['buildOrderPrintPayload']>>,
+        amendment: { originalOrderId: string; baseline: 'SENT' | 'UNKNOWN' },
+        branchId: number | null,
+        workstationKey: string | undefined,
+        jobs: Array<{ id: string; type: string }>,
+        newOrderId: string
+    ) {
+        const diff = this.buildKitchenAmendmentGroups(amendment.originalOrderId, newOrderId);
+        if (diff.changeCount === 0) return; // Nothing the kitchen needs to know.
+        const originalNumber = (this.db.prepare('SELECT order_number FROM orders WHERE id = ?').get(amendment.originalOrderId) as any)?.order_number ?? '';
+        const escapeHtml = (value: string) => value
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        const when = toLocalDateTimeParts(new Date());
+        const header = [
+            'تعديل طلب مطبخ',
+            `الطلب الأصلي: ${originalNumber}`,
+            `الطلب البديل: ${data.payload.order_number ?? ''}`,
+            `وقت التعديل: ${when.date} ${when.time}`,
+            ...(amendment.baseline === 'UNKNOWN' ? ['تنبيه: حالة طباعة الطلب الأصلي غير مؤكدة — تحقق قبل التجهيز'] : [])
+        ];
+        const headerLines = header.join('\n');
+        const headerRow = `<tr><td colspan="2" style="border:2px solid #000; padding:5px; text-align:center; font-weight:900; overflow-wrap:anywhere; unicode-bidi:plaintext;">${header.map(escapeHtml).join('<br>')}</td></tr>`;
+        const headerCard = `<article style="box-sizing:border-box; width:100%; border:0.6mm solid #000; padding:1mm; margin:0 0 1.2mm; text-align:center; font-weight:900; overflow-wrap:anywhere; unicode-bidi:plaintext;">${header.map(escapeHtml).join('<br>')}</article>`;
+        const amendedData = {
+            ...data,
+            kitchenGroups: diff.groups.map(group => ({
+                ...group,
+                itemLines: [headerLines, ...group.itemLines],
+                itemTableRows: [headerRow, ...group.itemTableRows],
+                itemCards: [headerCard, ...group.itemCards]
+            })),
+            payload: { ...data.payload, document_title: 'تعديل طلب مطبخ' }
+        } as typeof data;
+        this.enqueueKitchenJobsInner(amendedData, branchId, workstationKey, jobs, `${newOrderId}:AMEND`);
+    }
+
     // Same routing as queueOrderPrintJobs, but each paper type is enqueued in
     // its own transaction with its own error capture: a failed receipt must not
     // cancel an already-queued KOT (and vice versa). The sale itself is already
@@ -5592,10 +5787,16 @@ export class POSService {
             runType('RECEIPT', () => this.enqueueReceiptJobInner(data, branchId, workstationKey, jobs, orderId));
         }
         if (types.includes('KOT')) {
-            runType('KOT', () => {
-                this.enqueueKitchenJobsInner(data, branchId, workstationKey, jobs, orderId);
-                this.enqueueHandoverCopyInner(data, branchId, workstationKey, jobs, orderId);
-            });
+            const amendment = this.resolveKitchenAmendment(orderId);
+            if (amendment) {
+                // The kitchen already has (or may have) the original: send only what changed.
+                runType('KOT', () => this.enqueueKitchenAmendmentInner(data, amendment, branchId, workstationKey, jobs, orderId));
+            } else {
+                runType('KOT', () => {
+                    this.enqueueKitchenJobsInner(data, branchId, workstationKey, jobs, orderId);
+                    this.enqueueHandoverCopyInner(data, branchId, workstationKey, jobs, orderId);
+                });
+            }
         }
         return { jobs, errors };
     }
@@ -7363,6 +7564,7 @@ export class POSService {
 
         if (!order) return state('الطلب غير موجود.');
         if (String(order.status || '') === 'VOID') return state('الطلب ملغى ولا يمكن تعديله.');
+        if (String(order.delivery_commission_status || '') === 'PAID') return state('لا يمكن تعديل الطلب لأن عمولة المندوب المرتبطة به مسددة. يجب تسوية العمولة أولاً.');
         if (remainingSeconds <= 0) {
             return state(`انتهت مهلة تعديل الطلب (${windowMinutes} دقيقة). لا يمكن تعديله بعد الآن.`);
         }
@@ -7432,6 +7634,47 @@ export class POSService {
             return { ok: true, couponId: null, couponCode: null, resolve: () => ({ value: originalAmount, type: 'FIXED' as const }) };
         }
         return { ok: false, reason: 'الطلب عليه خصم نسبي قديم لا تتوفر نسبته الأصلية؛ ألغِه بموافقة المدير وأنشئ طلباً جديداً.' };
+    }
+
+    private buildEditDiscountFingerprint(orderId: string, order: any, subtotal: number, actualDiscount: number): string {
+        return hashOperationPayload({
+            kind: 'POS_ORDER_EDIT_DISCOUNT',
+            orderId,
+            subtotal: this.roundOperationalMoney(subtotal),
+            discountAmount: this.roundOperationalMoney(actualDiscount),
+            discountRuleId: order.discount_rule_id ?? null,
+            couponId: order.coupon_id ?? null
+        });
+    }
+
+    // Verifies the manager's credentials for a discount the edit would exceed the cashier's authority with.
+    // Runs before the synchronous edit transaction; the transaction re-validates the returned token.
+    async authorizeEditDiscount(
+        orderId: string,
+        details: { discountAmount: number; fingerprint: string },
+        credentials: { managerUsername?: string; managerPassword?: string },
+        userId: number
+    ) {
+        const order = this.db.prepare('SELECT session_id FROM orders WHERE id = ?').get(orderId) as any;
+        const session = order
+            ? this.db.prepare('SELECT branch_id FROM pos_sessions WHERE id = ?').get(order.session_id) as any
+            : null;
+        const approval = await this.policyService.requireManagerApproval(
+            credentials.managerUsername,
+            credentials.managerPassword,
+            'APPLY_DISCOUNT',
+            'ORDER',
+            orderId,
+            userId,
+            'تعديل طلب بخصم يتجاوز صلاحية الكاشير',
+            PERMISSIONS.POS_DISCOUNT_APPROVE,
+            {
+                targetBranchId: session?.branch_id ?? null,
+                amount: this.roundOperationalMoney(details.discountAmount),
+                payloadFingerprint: details.fingerprint
+            }
+        );
+        return { token: approval.token, managerId: approval.managerId };
     }
 
     // Maps each submitted item to the order line it came from, so unchanged and re-quantified
@@ -7508,12 +7751,15 @@ export class POSService {
             items: Array<CreateOrderDTO['items'][number] & { originalLineId?: number | null }>;
             printNow?: boolean;
             printTypes?: Array<'RECEIPT' | 'KOT'>;
+            receiptIntent?: 'PRINT' | 'NONE' | 'DEFAULT';
+            kitchenIntent?: 'PRINT' | 'NONE' | 'DEFAULT';
             clientOperationUuid?: string;
             expectedTotalAmount?: number;
             expectedPaymentStatus?: 'PAID' | 'UNPAID';
             deliveryCommissionAmount?: number;
         },
-        userId: number
+        userId: number,
+        discountApproval?: { token: import('./policy.service').ManagerApprovalToken; managerId: number }
     ) {
         if (!input.items || input.items.length === 0) {
             throw new Error('يجب أن يحتوي الطلب المعدَّل على صنف واحد على الأقل.');
@@ -7549,6 +7795,8 @@ export class POSService {
                     .sort((a, b) => a.addonId - b.addonId)
             })),
             deliveryCommissionAmount: input.deliveryCommissionAmount ?? null,
+            receiptIntent: input.receiptIntent ?? null,
+            kitchenIntent: input.kitchenIntent ?? null,
             expectedTotalAmount: input.expectedTotalAmount ?? null,
             expectedPaymentStatus: input.expectedPaymentStatus ?? null
         });
@@ -7621,9 +7869,47 @@ export class POSService {
                 if (!discountPlan.ok) {
                     throw new AppError('CONFLICT', 409, { reason: 'discount_not_editable', message: discountPlan.reason });
                 }
+                // The discount is re-authorised against what the corrected order would really get: an old
+                // manager approval never covers a larger discount than the one it approved.
+                const posSettings = this.settingsService.getSettings('pos') || {};
+                const maxPercent = Number(posSettings.maxCashierDiscountPercent || 0);
+                const maxAmount = Number(posSettings.maxCashierDiscountAmount || 0);
+                const originalDiscount = Number(fresh.discount_amount || 0);
+                const originalBase = Number(fresh.total_before_discount || 0);
+                const originalPercent = originalBase > 0 ? (originalDiscount / originalBase) * 100 : 0;
+                let replacementApprovedBy: number | null = fresh.discount_approved_by ?? null;
                 const editContext: EditOrderContext = {
                     pricing: this.buildEditPricing(orderId, input.items),
-                    resolveDiscount: discountPlan.resolve
+                    resolveDiscount: discountPlan.resolve,
+                    authorizeDiscount: ({ subtotal, actualDiscount, percent }) => {
+                        const exceedsCashier = (maxPercent > 0 && percent > maxPercent) || (maxAmount > 0 && actualDiscount > maxAmount);
+                        const notLarger = actualDiscount <= originalDiscount + 0.001 && percent <= originalPercent + 0.001;
+                        if (!exceedsCashier) {
+                            if (!notLarger) replacementApprovedBy = null;
+                            return;
+                        }
+                        if (notLarger && fresh.discount_approved_by) return;
+                        const fingerprint = this.buildEditDiscountFingerprint(orderId, fresh, subtotal, actualDiscount);
+                        if (!discountApproval) {
+                            throw new AppError('MANAGER_APPROVAL_REQUIRED', 400, {
+                                reason: 'edit_discount_exceeds_authority',
+                                discountAmount: this.roundOperationalMoney(actualDiscount),
+                                discountPercent: Math.round(percent * 100) / 100,
+                                subtotal: this.roundOperationalMoney(subtotal),
+                                fingerprint
+                            });
+                        }
+                        this.policyService.assertApprovalStillValid(discountApproval.token, {
+                            action: 'APPLY_DISCOUNT',
+                            entityType: 'ORDER',
+                            entityId: orderId,
+                            targetBranchId: session.branch_id ?? null,
+                            amount: this.roundOperationalMoney(actualDiscount),
+                            requestedBy: userId,
+                            payloadFingerprint: fingerprint
+                        });
+                        replacementApprovedBy = discountApproval.managerId;
+                    }
                 };
 
                 const originalNotes = (this.db.prepare('SELECT content FROM order_notes WHERE order_id = ? ORDER BY id').all(orderId) as any[])
@@ -7702,7 +7988,7 @@ export class POSService {
                     UPDATE orders
                     SET discount_rule_id = ?, discount_approved_by = ?, discount_reason = ?
                     WHERE id = ?
-                `).run(fresh.discount_rule_id ?? null, fresh.discount_approved_by ?? null, fresh.discount_reason ?? null, newOrderId);
+                `).run(fresh.discount_rule_id ?? null, replacementApprovedBy, fresh.discount_reason ?? null, newOrderId);
                 if (discountPlan.couponId) {
                     // The coupon was already redeemed by the original order: move that redemption instead
                     // of redeeming again, so usage counts stay exact.
@@ -7717,6 +8003,9 @@ export class POSService {
                         .run(fresh.delivery_status, newOrderId);
                 }
 
+                // What the kitchen already received is read BEFORE the old papers are cancelled, and kept in the
+                // audit trail so the amendment slip never changes if the print is retried or recovered later.
+                const kitchenBaseline = this.getKitchenBaseline(orderId);
                 // The old kitchen/receipt papers that were not printed yet must never reach the printer.
                 this.db.prepare(`
                     UPDATE print_jobs
@@ -7742,7 +8031,7 @@ export class POSService {
                     entityType: 'ORDER',
                     entityId: orderId,
                     reason: 'تعديل الطلب خلال مهلة التعديل',
-                    newValue: { replacedBy: newOrderId, replacedByNumber: newOrderNumber }
+                    newValue: { replacedBy: newOrderId, replacedByNumber: newOrderNumber, kitchenBaseline }
                 });
 
                 // Printing follows the configured receipt and kitchen policies (or the explicit choice
@@ -7752,7 +8041,12 @@ export class POSService {
                     const explicitlyRequested = Array.from(new Set(input.printTypes || []));
                     requestedTypes = explicitlyRequested;
                     if (requestedTypes.length === 0) {
-                        const decisions = this.resolvePrintDecisions({ ...dto, receiptIntent: 'DEFAULT', kitchenIntent: 'DEFAULT' });
+                        // ASK is answered by the client (receipt only); the kitchen follows its own policy.
+                        const decisions = this.resolvePrintDecisions({
+                            ...dto,
+                            receiptIntent: input.receiptIntent ?? 'DEFAULT',
+                            kitchenIntent: input.kitchenIntent ?? 'DEFAULT'
+                        });
                         if (decisions.receipt === 'PRINT') requestedTypes.push('RECEIPT');
                         if (decisions.kitchen === 'PRINT') requestedTypes.push('KOT');
                     }
@@ -7771,6 +8065,10 @@ export class POSService {
                         );
                     }
                 }
+                const kitchenPrintState = !requestedTypes.includes('KOT')
+                    ? 'NOT_REQUESTED'
+                    : kitchenBaseline === 'NOT_SENT' ? 'FULL'
+                    : kitchenBaseline === 'SENT' ? 'AMENDMENT' : 'AMENDMENT_UNCERTAIN';
 
                 const row = this.db.prepare(
                     'SELECT status, payment_status, delivery_status, total_amount FROM orders WHERE id = ?'
@@ -7786,7 +8084,11 @@ export class POSService {
                     orderStatus: row.status,
                     paymentStatus: row.payment_status,
                     deliveryStatus: row.delivery_status,
-                    totalAmount: Number(row.total_amount)
+                    totalAmount: Number(row.total_amount),
+                    kitchenPrintState,
+                    kitchenNotice: kitchenPrintState === 'AMENDMENT_UNCERTAIN'
+                        ? 'حالة طباعة المطبخ السابقة غير مؤكدة؛ طُبعت ورقة تعديل فقط. تحقق من المطبخ لتفادي تجهيز الطلب مرتين.'
+                        : null
                 };
                 this.operationIdempotency.save(opScope, input.clientOperationUuid, payloadHash, 'ORDER', newOrderId, response, 2);
                 return { replacement, requestedTypes, response };
@@ -7839,8 +8141,17 @@ export class POSService {
                 voided_at = datetime('now'),
                 void_approved_by = ?
             WHERE id = ? AND status <> 'VOID'
+              AND COALESCE(delivery_commission_status, '') <> 'PAID'
         `).run(reason, userId, approvedBy || null, orderId);
         if (voidUpdate.changes !== 1) {
+            // Re-checked inside the same transaction, so a commission settlement that committed first wins.
+            const current = this.db.prepare('SELECT delivery_commission_status AS commission_status FROM orders WHERE id = ?').get(orderId) as any;
+            if (String(current?.commission_status || '') === 'PAID') {
+                throw new AppError('CONFLICT', 409, {
+                    reason: 'courier_commission_paid',
+                    message: 'لا يمكن تعديل الطلب لأن عمولة المندوب المرتبطة به مسددة. يجب تسوية العمولة أولاً.'
+                });
+            }
             throw new AppError('CONFLICT', 409, { reason: 'order_already_voided', orderId });
         }
 
@@ -8015,6 +8326,12 @@ export class POSService {
 
         if (order.status === 'VOID') {
             throw new AppError('CONFLICT', 409, { reason: 'order_already_voided', orderId: data.orderId });
+        }
+        if (String(order.delivery_commission_status || '') === 'PAID') {
+            throw new AppError('CONFLICT', 409, {
+                reason: 'courier_commission_paid',
+                message: 'لا يمكن إلغاء الطلب لأن عمولة المندوب المرتبطة به مسددة. يجب تسوية العمولة أولاً.'
+            });
         }
         const existingReturn = this.db.prepare(
             'SELECT 1 FROM returns WHERE original_order_id = ? LIMIT 1'

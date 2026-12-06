@@ -164,6 +164,8 @@ test('editing a pending delivery: preview, one replacement even on double click,
 
     // A double click must not create two replacements.
     await dialog.getByRole('button', { name: 'حفظ التعديل' }).dblclick();
+    // Receipt policy ASK: answer once; the kitchen is not part of this question.
+    await dialog.getByRole('button', { name: 'بدون طباعة' }).click();
     await expect(dialog).toBeHidden({ timeout: 20000 });
 
     // The drawer now shows the replacement order, not the cancelled one.
@@ -207,6 +209,24 @@ test('a prepaid delivery waits for handover outside the collection list; confirm
     expect(JSON.stringify(after)).toBe(JSON.stringify(before));
 });
 
+test('only prepaid orders awaiting handover: they are listed and the empty message is not shown', async ({ page }) => {
+    await login(page);
+    await openPos(page);
+    const ctx = await seed(page);
+    const created = await post(page, '/pos/orders', delivery(ctx, 'PAY_NOW', [{ productId: ctx.potato.id, quantity: 1 }], { paymentMethod: 'CASH' }));
+    await page.reload();
+    await openPos(page);
+    // No unpaid order at all: the collection list is empty, the handover list is not.
+    await page.route('**/api/pos/orders/pending-delivery', route => route.fulfill({
+        status: 200, contentType: 'application/json', body: JSON.stringify({ items: [], summary: null })
+    }));
+    await openPendingDrawer(page);
+    await expect(page.locator('.pos-handover')).toContainText(created.orderNumber);
+    await expect(page.getByText('لا توجد طلبات معلقة')).toHaveCount(0);
+    await expect(page.locator('.pos-pending-bulkbar')).toHaveCount(0);
+    await page.unroute('**/api/pos/orders/pending-delivery');
+});
+
 test('a lost edit response is recovered on retry: the same replacement, never a second one', async ({ page }) => {
     await login(page);
     await openPos(page);
@@ -235,6 +255,7 @@ test('a lost edit response is recovered on retry: the same replacement, never a 
     const dialog = page.getByRole('dialog', { name: new RegExp(`تعديل الطلب ${created.orderNumber}`) });
     await dialog.getByRole('button', { name: '+', exact: true }).first().click();
     await dialog.getByRole('button', { name: 'حفظ التعديل' }).click();
+    await dialog.getByRole('button', { name: 'بدون طباعة' }).click();
 
     // The cashier is told the outcome is unconfirmed and the dialog stays open for the retry.
     await expect(dialog.getByRole('alert')).toContainText('لم يتم تأكيد نتيجة التعديل');
@@ -243,8 +264,10 @@ test('a lost edit response is recovered on retry: the same replacement, never a 
     expect(afterLoss, 'the server did commit exactly one replacement').toHaveLength(1);
     const replacement = afterLoss[0];
 
-    await dialog.getByRole('button', { name: 'حفظ التعديل' }).click();
+    // Recovery asks the server about the ORIGINAL operation; it never sends a second edit.
+    await dialog.getByRole('button', { name: 'التحقق من نتيجة التعديل' }).click();
     await expect(dialog).toBeHidden({ timeout: 20000 });
+    expect(editRequests, 'checking the result must not send the edit again').toBe(1);
 
     const finalPending = await newOrders();
     expect(finalPending).toHaveLength(1);
