@@ -536,7 +536,9 @@ export const POSPage: React.FC = () => {
     };
 
     const handlePrintDecision = async (shouldPrintReceipt: boolean) => {
-        if (isSubmitting) return;
+        // The open-decision ref is the synchronous token for this dialog: the first click consumes it,
+        // so a second click (state not re-rendered yet) can never release the lock and submit again.
+        if (!printDecisionOpenRef.current || isSubmitting) return;
         printDecisionOpenRef.current = false;
         submitLockRef.current = false;
         setShowPrintDecision(false);
@@ -1216,6 +1218,7 @@ export const POSPage: React.FC = () => {
                 onClose={() => setShowSalesDrawer(false)}
                 onInitiateReturn={initiateReturn}
                 sessionId={session.id}
+                onOrderChanged={handleInventoryOperationCompleted}
             />
             <ReturnsDrawer
                 isOpen={showReturnsDrawer}

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { usePOS } from '../../context/POSContext';
 import { useCan } from '../../hooks/useCan';
 import { PERMISSIONS } from '../../lib/permissions';
+import { resolveSaveLabelKey } from './saveOrderLabel';
 
 interface POSToolbarProps {
     onSaveOrder: () => void;
@@ -31,7 +32,7 @@ export const POSToolbar: React.FC<POSToolbarProps> = ({
     lastOrder
 }) => {
     const { t } = useTranslation();
-    const { cart, orderType } = usePOS();
+    const { cart, orderType, paymentMode, paymentMethod } = usePOS();
     const canSale = useCan(PERMISSIONS.POS_SALE);
     const canReturns = useCan(undefined, [PERMISSIONS.POS_RETURN_CREATE, PERMISSIONS.POS_RETURNS]);
     const canPrint = useCan(PERMISSIONS.POS_ORDER_PRINT);
@@ -47,7 +48,7 @@ export const POSToolbar: React.FC<POSToolbarProps> = ({
                     onClick={onSaveOrder}
                     isLoading={isSubmitting}
                 >
-                    {orderType === 'DELIVERY' ? t('pos.toolbar.saveDelivery') : t('pos.toolbar.save')} (F8)
+                    {t(resolveSaveLabelKey({ orderType, paymentMode, paymentMethod }))} (F8)
                 </Button>
 
                 <Button

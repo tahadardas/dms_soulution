@@ -186,6 +186,11 @@ const offlineQueueBlockedError = (outcome: { status: string; reason?: string }) 
 
 const POSContext = createContext<POSContextType | undefined>(undefined);
 
+/** Delivery and phone pick-up are collected later; counter and dine-in sales are paid at once. */
+export const defaultPaymentModeFor = (type: OrderType): 'PAY_NOW' | 'PAY_LATER' => (
+    type === 'DELIVERY' || type === 'PHONE_PICKUP' ? 'PAY_LATER' : 'PAY_NOW'
+);
+
 export const POSProvider = ({ children }: { children: ReactNode }) => {
     const [session, setSession] = useState<POSSession | null>(null);
     const [stationConflict, setStationConflict] = useState<POSStationConflict | null>(null);
@@ -193,7 +198,8 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     const [activeTable, setActiveTable] = useState<string | null>(null);
     const [activeTableId, setActiveTableId] = useState<number | null>(null);
     const [notes, setNotes] = useState<string[]>([]);
-    const [orderType, setOrderType] = useState<OrderType>('TAKEAWAY');
+    const [orderType, setOrderTypeState] = useState<OrderType>('TAKEAWAY');
+    const orderTypeRef = useRef<OrderType>('TAKEAWAY');
     const [paymentMode, setPaymentMode] = useState<'PAY_NOW' | 'PAY_LATER'>('PAY_NOW');
     const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CARD' | 'TRANSFER' | 'CREDIT'>('CASH');
     const [customerId, setCustomerId] = useState<number | null>(null);
@@ -566,6 +572,21 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         setActiveTableId(table ? tableId : null);
     };
 
+    // The single place an order type changes. A real change resets what only made sense for the
+    // previous type (payment mode, payment method, table); picking the type already selected does
+    // nothing, so a cashier's explicit choice (e.g. delivery paid now) survives re-renders and re-clicks.
+    const setOrderType = useCallback((type: OrderType) => {
+        if (orderTypeRef.current === type) return;
+        orderTypeRef.current = type;
+        setOrderTypeState(type);
+        setPaymentMode(defaultPaymentModeFor(type));
+        setPaymentMethod('CASH');
+        if (type !== 'DINE_IN') {
+            setActiveTable(null);
+            setActiveTableId(null);
+        }
+    }, []);
+
     const clearNotes = () => setNotes([]);
 
     const openSession = (openingCash: number): Promise<void> => {
@@ -666,7 +687,8 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         clearCart();
         setTable(null);
         clearNotes();
-        setOrderType('TAKEAWAY');
+        orderTypeRef.current = 'TAKEAWAY';
+        setOrderTypeState('TAKEAWAY');
         setPaymentMode('PAY_NOW');
         setPaymentMethod('CASH');
         setCustomerId(null);

@@ -17,7 +17,7 @@ import { formatMoney } from '../../utils/format';
 import { useCan } from '../../hooks/useCan';
 import { PERMISSIONS } from '../../lib/permissions';
 import { POSActivityModal } from './POSActivityModal';
-import { POSOrderDetailsPanel } from './POSOrderDetailsPanel';
+import { POSOrderDetailsPanel, type OrderReplacement } from './POSOrderDetailsPanel';
 import {
     pendingFinancialOperationService,
     getSubmissionRuntimeOwnerId,
@@ -117,6 +117,19 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
     }, [fetchOrders, isOpen]);
 
     const fallbackCurrency = String(currency || 'SYP').toUpperCase();
+    // An edit cancels the viewed order and creates its replacement: show the replacement at once,
+    // refresh the pending list (the cancelled order disappears) and the session stats/inventory.
+    const handleOrderReplaced = useCallback((replacement: OrderReplacement) => {
+        setViewOrderId(replacement.replacementOrderId);
+        setExcludedIds(previous => {
+            const next = new Set(previous);
+            next.delete(replacement.originalOrderId);
+            return next;
+        });
+        void fetchOrders();
+        onCompleted?.();
+    }, [fetchOrders, onCompleted]);
+
     const formatTotals = useCallback((totals: PendingDeliveryTotal[]) => (
         totals.length === 0
             ? formatMoney(0, fallbackCurrency, locale)
@@ -445,7 +458,7 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
             onRetry={collectingOrder || bulkConfirmOpen ? undefined : fetchOrders}
         >
             {viewOrderId ? (
-                <POSOrderDetailsPanel orderId={viewOrderId} />
+                <POSOrderDetailsPanel orderId={viewOrderId} onReplaced={handleOrderReplaced} />
             ) : bulkConfirmOpen ? (
                 <div className="pos-activity__content pos-collect-workflow">
                     <div className="pos-collect-summary">

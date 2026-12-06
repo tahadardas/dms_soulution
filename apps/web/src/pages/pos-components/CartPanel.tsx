@@ -8,6 +8,7 @@ import { PERMISSIONS } from '../../lib/permissions';
 import { OrderTypeSelector } from './OrderTypeSelector';
 import { DeliveryPanel } from './DeliveryPanel';
 import { CustomerSelector } from './CustomerSelector';
+import { resolveSaveLabelKey } from './saveOrderLabel';
 import { useApi } from '../../hooks/useApi';
 
 interface CartLineActions {
@@ -103,7 +104,7 @@ export const CartPanel: React.FC<CartPanelProps> = ({
     const { t } = useTranslation();
     const { 
         cart, cartTotals, notes, removeFromCart, updateQuantity, addNote, removeNote, 
-        orderType, submitOrder,
+        orderType, submitOrder, paymentMode,
         discount, setDiscount, serviceCharge, setServiceCharge, tipsAmount, setTipsAmount,
         paymentMethod, setPaymentMethod, customerId, couponCode, setCouponCode,
         applicableDiscounts, bestDiscount, clearCustomerDiscount, selectCustomerDiscount
@@ -521,13 +522,7 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                         ) : (
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polyline points="20 6 9 17 4 12"/></svg>
                         )}
-                        {paymentMethod === 'CREDIT'
-                            ? t('pos.submitCreditOrder')
-                            : orderType === 'DELIVERY'
-                                ? t('pos.toolbar.saveDelivery')
-                                : orderType === 'PHONE_PICKUP'
-                                    ? t('pos.toolbar.savePhonePickup', 'حفظ الطلب الهاتفي كمعلق')
-                                : t('pos.submitOrder')}
+                        {t(resolveSaveLabelKey({ orderType, paymentMode, paymentMethod }))}
                         <span className="pos-cart__submit-shortcut">{saveShortcut}</span>
                     </button>
                 </PermissionGate>

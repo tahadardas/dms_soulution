@@ -7,20 +7,22 @@ import { useApi } from '../../hooks/useApi';
 import { useCurrencyFormatter } from '../../hooks/useCurrencyFormatter';
 import { Order } from '../../types/orders';
 import { POSActivityModal } from './POSActivityModal';
-import { POSOrderDetailsPanel } from './POSOrderDetailsPanel';
+import { POSOrderDetailsPanel, type OrderReplacement } from './POSOrderDetailsPanel';
 
 interface SalesDrawerProps {
     isOpen: boolean;
     onClose: () => void;
     onInitiateReturn: (orderNumber: string) => void;
     sessionId?: string;
+    onOrderChanged?: () => void;
 }
 
 export const SalesDrawer: React.FC<SalesDrawerProps> = ({
     isOpen,
     onClose,
     onInitiateReturn,
-    sessionId
+    sessionId,
+    onOrderChanged
 }) => {
     const { t } = useTranslation();
     const api = useApi();
@@ -48,6 +50,12 @@ export const SalesDrawer: React.FC<SalesDrawerProps> = ({
         if (isOpen) void loadOrders();
         else setViewOrderId(null);
     }, [isOpen, loadOrders]);
+
+    const handleOrderReplaced = (replacement: OrderReplacement) => {
+        setViewOrderId(replacement.replacementOrderId);
+        void loadOrders();
+        onOrderChanged?.();
+    };
 
     const closePanel = () => {
         setViewOrderId(null);
@@ -81,7 +89,7 @@ export const SalesDrawer: React.FC<SalesDrawerProps> = ({
             onRetry={loadOrders}
         >
             {viewOrderId ? (
-                <POSOrderDetailsPanel orderId={viewOrderId} />
+                <POSOrderDetailsPanel orderId={viewOrderId} onReplaced={handleOrderReplaced} />
             ) : (
             <div className="pos-activity__content">
                 <div className="pos-activity-table-wrap">

@@ -7327,6 +7327,11 @@ export class POSService {
             deliveryCourierId: order.delivery_courier_id || undefined,
             deliveryCourierOneTime: Number(order.delivery_courier_one_time || 0) === 1 || undefined,
             deliveryCommissionType: order.delivery_commission_type || undefined,
+            // A manual courier commission is a cashier decision and is kept as entered; fixed and
+            // percentage commissions are recomputed from the corrected total by createOrderInternal.
+            deliveryCommissionAmount: order.delivery_commission_type === 'MANUAL'
+                ? Number(order.delivery_commission_amount || 0)
+                : undefined,
             serviceCharge: Number(order.service_charge || 0) || undefined,
             tipsAmount: Number(order.tips_amount || 0) || undefined,
             receiptIntent: 'NONE',
@@ -7418,10 +7423,22 @@ export class POSService {
             skipPrinting: input.printNow === false
         });
 
+        // Typed result (additive: every field the response carried before is still present).
+        const replacementRow = this.db.prepare(
+            'SELECT status, payment_status, delivery_status, total_amount FROM orders WHERE id = ?'
+        ).get(String(txResult.replacement.orderId)) as
+            { status: string; payment_status: string; delivery_status: string | null; total_amount: number } | undefined;
         return {
             ...finalized,
             replacedOrderId: orderId,
-            replacedOrderNumber: order.order_number
+            replacedOrderNumber: order.order_number,
+            originalOrderId: orderId,
+            replacementOrderId: String(txResult.replacement.orderId),
+            replacementOrderNumber: String(txResult.replacement.orderNumber),
+            orderStatus: replacementRow?.status ?? null,
+            paymentStatus: replacementRow?.payment_status ?? txResult.replacement.paymentStatus,
+            deliveryStatus: replacementRow?.delivery_status ?? txResult.replacement.deliveryStatus,
+            totalAmount: Number(replacementRow?.total_amount ?? txResult.replacement.totalAmount)
         };
     }
 

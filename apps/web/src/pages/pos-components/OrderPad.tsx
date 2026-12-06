@@ -85,6 +85,9 @@ const ProductTile = memo(({
         isBlocked,
         stockVisualState
     } = getProductAvailability(product, allowNegativeStock);
+    const hasStatusBadge = allowNegativeStock
+        ? isStockTrackedProduct
+        : (isOutOfStock || isLowStock);
     const formattedStockQuantity = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 })
         .format(stockQuantity);
     const stockStateText = stockVisualState === 'negative'
@@ -122,28 +125,33 @@ const ProductTile = memo(({
                 data-stock-state={stockVisualState}
                 title={stockStateText}
             >
+                {/* Three rows in normal flow: status (stock badge + in-cart marker), name, price. */}
                 <div className="pos-product-tile__body">
+                    {(hasStatusBadge || inCart) && (
+                        <div className="pos-product-tile__status">
+                            {isOutOfStock && !allowNegativeStock && (
+                                <span className="pos-product-tile__badge pos-product-tile__badge--danger">
+                                    {t('inventory.outOfStock', 'غير متوفر')}
+                                </span>
+                            )}
+                            {allowNegativeStock && isStockTrackedProduct && (
+                                <span className={`pos-product-tile__badge ${stockVisualState === 'negative' ? 'pos-product-tile__badge--danger' : 'pos-product-tile__badge--success'}`}>
+                                    {stockVisualState === 'negative'
+                                        ? t('inventory.negativeStockBadge', { quantity: formattedStockQuantity })
+                                        : t('inventory.availableStockBadge', { quantity: formattedStockQuantity })}
+                                </span>
+                            )}
+                            {isLowStock && !allowNegativeStock && (
+                                <span className="pos-product-tile__badge pos-product-tile__badge--warning">
+                                    {t('inventory.lowStockBadge', 'مخزون منخفض')}
+                                </span>
+                            )}
+                            {inCart && <span className="pos-product-tile__in-cart-badge" aria-hidden="true" />}
+                        </div>
+                    )}
                     <span className="pos-product-tile__name">{highlightMatch(product.name, search)}</span>
                     <span className="pos-product-tile__price">{formatCurrency(product.price)}</span>
                 </div>
-                {isOutOfStock && !allowNegativeStock && (
-                    <span className="pos-product-tile__badge pos-product-tile__badge--danger">
-                        {t('inventory.outOfStock', 'غير متوفر')}
-                    </span>
-                )}
-                {allowNegativeStock && isStockTrackedProduct && (
-                    <span className={`pos-product-tile__badge ${stockVisualState === 'negative' ? 'pos-product-tile__badge--danger' : 'pos-product-tile__badge--success'}`}>
-                        {stockVisualState === 'negative'
-                            ? t('inventory.negativeStockBadge', { quantity: formattedStockQuantity })
-                            : t('inventory.availableStockBadge', { quantity: formattedStockQuantity })}
-                    </span>
-                )}
-                {isLowStock && !allowNegativeStock && (
-                    <span className="pos-product-tile__badge pos-product-tile__badge--warning">
-                        {t('inventory.lowStockBadge', 'مخزون منخفض')}
-                    </span>
-                )}
-                {inCart && <span className="pos-product-tile__in-cart-badge" />}
             </button>
         </div>
     );
