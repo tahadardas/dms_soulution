@@ -131,6 +131,7 @@ export class AccessScopeService {
         userId: number,
         sessionId: string,
         options: {
+            action?: 'OPEN' | 'VIEW' | 'CLOSE' | 'CASH_MOVEMENT' | 'SALE';
             allowViewAllPermission?: boolean;
             allowAdminClosePermission?: boolean;
             requireOpen?: boolean;
@@ -162,13 +163,25 @@ export class AccessScopeService {
         }
 
         const isOwner = Number(session.user_id) === Number(scope.userId);
+        const ownerStrictlyRequired = Boolean(options.requireOwner) || options.action === 'OPEN' || options.action === 'SALE';
+        if (ownerStrictlyRequired && !isOwner) {
+            throw new AppError('SESSION_OWNERSHIP_REQUIRED', 403, { reason: 'session_owner_mismatch' });
+        }
         if (!scope.isAdmin && !isOwner) {
-            if (options.requireOwner) {
+            if (options.action === 'CASH_MOVEMENT') {
                 throw new AppError('SESSION_OWNERSHIP_REQUIRED', 403, { reason: 'session_owner_mismatch' });
             }
             const allowedPermissions = [];
-            if (options.allowViewAllPermission) allowedPermissions.push(PERMISSIONS.POS_SESSION_VIEW_ALL);
-            if (options.allowAdminClosePermission) allowedPermissions.push(PERMISSIONS.POS_SESSION_ADMIN_CLOSE);
+            if (options.action === 'VIEW' || (!options.action && options.allowViewAllPermission)) {
+                if (options.allowViewAllPermission || options.action === 'VIEW') {
+                    allowedPermissions.push(PERMISSIONS.POS_SESSION_VIEW_ALL);
+                }
+            }
+            if (options.action === 'CLOSE' || (!options.action && options.allowAdminClosePermission)) {
+                if (options.allowAdminClosePermission || options.action === 'CLOSE') {
+                    allowedPermissions.push(PERMISSIONS.POS_SESSION_ADMIN_CLOSE);
+                }
+            }
             const hasPerm = allowedPermissions.length > 0
                 && this.permissionService.hasAnyPermission(scope.userId, scope.roleId, allowedPermissions);
             if (!hasPerm) {
@@ -210,5 +223,46 @@ export class AccessScopeService {
         }
 
         return { scope, order };
+    }
+
+    assertAccountAccess(userId: number, accountId: number, action: 'VIEW' | 'MUTATE' = 'VIEW') {
+        const scope = this.resolveUserScope(userId);
+        const account = this.db.prepare(`
+            SELECT id, code, type, branch_id, is_system
+            FROM accounts
+            WHERE id = ?
+        `).get(accountId) as {
+            id: number;
+            code: string;
+            type: string;
+            branch_id: number | null;
+            is_system: number;
+        } | undefined;
+
+        if (!account) {
+            throw new AppError('NOT_FOUND', 404, { reason: 'account_not_found' });
+        }
+
+        if (scope.isAdmin) {
+            return { scope, account };
+        }
+
+        if (action === 'MUTATE') {
+            if (account.branch_id === null || account.branch_id === undefined || Number(account.branch_id) !== Number(scope.branchId)) {
+                throw new AppError('BRANCH_ACCESS_DENIED', 403, {
+                    userBranchId: scope.branchId,
+                    accountBranchId: account.branch_id ?? null
+                });
+            }
+        } else {
+            if (account.branch_id !== null && account.branch_id !== undefined && Number(account.branch_id) !== Number(scope.branchId)) {
+                throw new AppError('BRANCH_ACCESS_DENIED', 403, {
+                    userBranchId: scope.branchId,
+                    accountBranchId: account.branch_id ?? null
+                });
+            }
+        }
+
+        return { scope, account };
     }
 }

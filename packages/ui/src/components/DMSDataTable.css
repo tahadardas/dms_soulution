@@ -59,6 +59,8 @@
     border-collapse: separate;
     border-spacing: 0;
     font-size: max(var(--text-sm), 0.875rem);
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
 }
 
 .dms-data-table__table th,

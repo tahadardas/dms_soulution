@@ -6,7 +6,30 @@
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import crypto from 'crypto';
 import { IPrintJobStore, PrintJob, PrintJobState, PrintAudit } from './types';
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+const assertSafeDictionaryKey = (key: string, label: string): string => {
+    if (!key || FORBIDDEN_KEYS.has(key)) {
+        throw new Error(`Invalid ${label}: '${key}'`);
+    }
+    return key;
+};
+
+const toNullProtoRecord = <T>(source?: Record<string, T> | null): Record<string, T> => {
+    const target: Record<string, T> = Object.create(null);
+    if (!source || typeof source !== 'object') {
+        return target;
+    }
+    for (const [k, v] of Object.entries(source)) {
+        if (!FORBIDDEN_KEYS.has(k)) {
+            target[k] = v;
+        }
+    }
+    return target;
+};
 
 interface StorageSchema {
     jobs: Record<string, PrintJob>;
@@ -17,8 +40,8 @@ interface StorageSchema {
 export class FilePrintJobStore implements IPrintJobStore {
     private filePath: string;
     private memoryCache: StorageSchema = {
-        jobs: {},
-        idempotencyIndex: {},
+        jobs: Object.create(null),
+        idempotencyIndex: Object.create(null),
         audits: []
     };
     private isLoaded = false;
@@ -48,9 +71,9 @@ export class FilePrintJobStore implements IPrintJobStore {
                 const raw = await fs.promises.readFile(this.filePath, 'utf-8');
                 const parsed = JSON.parse(raw);
                 this.memoryCache = {
-                    jobs: parsed.jobs || {},
-                    idempotencyIndex: parsed.idempotencyIndex || {},
-                    audits: parsed.audits || []
+                    jobs: toNullProtoRecord(parsed.jobs),
+                    idempotencyIndex: toNullProtoRecord(parsed.idempotencyIndex),
+                    audits: Array.isArray(parsed.audits) ? parsed.audits : []
                 };
             }
         } catch (err) {
@@ -66,7 +89,7 @@ export class FilePrintJobStore implements IPrintJobStore {
             if (!fs.existsSync(dir)) {
                 await fs.promises.mkdir(dir, { recursive: true });
             }
-            const tmpPath = `${this.filePath}.tmp.${Date.now()}`;
+            const tmpPath = `${this.filePath}.tmp.${process.pid}.${crypto.randomUUID()}`;
             await fs.promises.writeFile(tmpPath, JSON.stringify(this.memoryCache, null, 2), 'utf-8');
             await fs.promises.rename(tmpPath, this.filePath);
         } catch (err) {
@@ -75,31 +98,44 @@ export class FilePrintJobStore implements IPrintJobStore {
     }
 
     async saveJob(job: PrintJob): Promise<void> {
+        const safeId = assertSafeDictionaryKey(job.id, 'job id');
+        const safeIdempotencyKey = assertSafeDictionaryKey(job.idempotencyKey, 'idempotency key');
         await this.ensureLoaded();
-        this.memoryCache.jobs[job.id] = { ...job };
-        this.memoryCache.idempotencyIndex[job.idempotencyKey] = job.id;
+        this.memoryCache.jobs[safeId] = { ...job };
+        this.memoryCache.idempotencyIndex[safeIdempotencyKey] = safeId;
         await this.flush();
     }
 
     async getJobByIdempotencyKey(key: string): Promise<PrintJob | null> {
+        if (!key || FORBIDDEN_KEYS.has(key)) return null;
         await this.ensureLoaded();
-        const jobId = this.memoryCache.idempotencyIndex[key];
-        if (!jobId) return null;
-        const job = this.memoryCache.jobs[jobId];
+        const jobId = Object.hasOwn(this.memoryCache.idempotencyIndex, key)
+            ? this.memoryCache.idempotencyIndex[key]
+            : undefined;
+        if (!jobId || FORBIDDEN_KEYS.has(jobId)) return null;
+        const job = Object.hasOwn(this.memoryCache.jobs, jobId)
+            ? this.memoryCache.jobs[jobId]
+            : undefined;
         return job ? { ...job } : null;
     }
 
     async getJobById(id: string): Promise<PrintJob | null> {
+        if (!id || FORBIDDEN_KEYS.has(id)) return null;
         await this.ensureLoaded();
-        const job = this.memoryCache.jobs[id];
+        const job = Object.hasOwn(this.memoryCache.jobs, id)
+            ? this.memoryCache.jobs[id]
+            : undefined;
         return job ? { ...job } : null;
     }
 
     async updateJobState(id: string, state: PrintJobState, error?: string): Promise<void> {
+        const safeId = assertSafeDictionaryKey(id, 'job id');
         await this.ensureLoaded();
-        const job = this.memoryCache.jobs[id];
+        const job = Object.hasOwn(this.memoryCache.jobs, safeId)
+            ? this.memoryCache.jobs[safeId]
+            : undefined;
         if (!job) {
-            throw new Error(`PrintJob with id '${id}' not found`);
+            throw new Error(`PrintJob with id '${safeId}' not found`);
         }
         job.jobState = state;
         job.updatedAt = new Date().toISOString();
@@ -110,10 +146,13 @@ export class FilePrintJobStore implements IPrintJobStore {
     }
 
     async incrementAttempts(id: string): Promise<number> {
+        const safeId = assertSafeDictionaryKey(id, 'job id');
         await this.ensureLoaded();
-        const job = this.memoryCache.jobs[id];
+        const job = Object.hasOwn(this.memoryCache.jobs, safeId)
+            ? this.memoryCache.jobs[safeId]
+            : undefined;
         if (!job) {
-            throw new Error(`PrintJob with id '${id}' not found`);
+            throw new Error(`PrintJob with id '${safeId}' not found`);
         }
         job.attempts = (job.attempts || 0) + 1;
         job.updatedAt = new Date().toISOString();

@@ -6,6 +6,7 @@ import {
     measureThermalPage,
     printThermalDocument,
     renderThermalDiagnosticPdf,
+    resolveJobContentType,
     resolveThermalGeometry
 } from './thermalPrint';
 
@@ -224,5 +225,54 @@ describe('unified desktop thermal engine', () => {
         expect(harness.pdfCalls).toHaveLength(1);
         expect(harness.pdfCalls[0].pageSize.width).toBeCloseTo(58 / 25.4, 6);
         expect(harness.pdfCalls[0].displayHeaderFooter).toBe(false);
+    });
+});
+
+describe('queued print job content', () => {
+    const receiptHtml = '<html><head></head><body><table><tr><td>شاورما</td><td>45,000</td></tr></table></body></html>';
+
+    it('renders receipt markup instead of printing the tags', () => {
+        const document = buildThermalDocument(receiptHtml, resolveJobContentType(receiptHtml), { paperWidth: 80 });
+        expect(document).toContain('<td>شاورما</td>');
+        expect(document).not.toContain('&lt;td&gt;');
+    });
+
+    it('keeps plain text as text and escapes anything inside it', () => {
+        expect(resolveJobContentType('اختبار الطابعة\nالمجموع: 5 < 7')).toBe('text');
+        const document = buildThermalDocument('الصنف <b>', 'text', { paperWidth: 58 });
+        expect(document).toContain('&lt;b&gt;');
+    });
+
+    it('refuses a job declared as text that carries markup instead of printing the tags', () => {
+        expect(() => resolveJobContentType(receiptHtml, 'text')).toThrow(/HTML/);
+        expect(resolveJobContentType(receiptHtml, 'html')).toBe('html');
+        expect(resolveJobContentType(receiptHtml, undefined)).toBe('html');
+    });
+
+    it('forbids scripts, frames and network calls in every printed document but keeps images and styles', () => {
+        for (const content of [receiptHtml, 'نص عادي', '<div>بدون html</div>']) {
+            const document = buildThermalDocument(content, 'auto', { paperWidth: 80 });
+            expect(document).toMatch(/http-equiv="Content-Security-Policy"/);
+            expect(document).toContain("script-src 'none'");
+            expect(document).toContain("connect-src 'none'");
+            expect(document).toContain("frame-src 'none'");
+            expect(document).toContain('img-src data: blob: http: https:');
+            expect(document).toContain("style-src 'unsafe-inline'");
+        }
+    });
+
+    it('prints the same way for 58 mm and 80 mm rolls', async () => {
+        for (const paperWidth of [58, 80]) {
+            const harness = createHarness();
+            const result = await printThermalDocument({
+                deviceName: 'POS-80',
+                content: receiptHtml,
+                contentType: resolveJobContentType(receiptHtml),
+                paperWidth,
+                source: 'queued-print-job'
+            }, harness.dependencies);
+            expect(result.page.paperWidthMm).toBe(paperWidth);
+            expect(harness.printCalls).toHaveLength(1);
+        }
     });
 });

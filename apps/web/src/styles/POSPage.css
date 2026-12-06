@@ -96,6 +96,21 @@
     font-variant-numeric: tabular-nums;
 }
 
+.pos-session-start__meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--pos-text-secondary);
+}
+
+.pos-session-start__meta span {
+    padding: 3px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--pos-border);
+    background: var(--pos-bg);
+}
+
 .pos-session-start__submit {
     width: 100%;
 }

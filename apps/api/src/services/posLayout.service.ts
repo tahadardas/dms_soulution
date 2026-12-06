@@ -238,7 +238,7 @@ export class POSLayoutService {
                     const layout = POSLayoutSchema.parse(JSON.parse(stationLayout.layout_json));
                     return { layout, source: 'station_custom' };
                 } catch {
-                    console.warn(`[POSLayout] Invalid station custom layout for station ${stationId}, checking template...`);
+                    console.warn(`[POSLayout] Invalid station custom layout for station ${String(stationId ?? '').replace(/[\r\n\x00-\x1f\x7f]/g, '_')}, checking template...`);
                 }
             }
 
@@ -249,7 +249,7 @@ export class POSLayoutService {
                         const layout = POSLayoutSchema.parse(JSON.parse(template.layout_json));
                     return { layout, source: `template:${template.id}` };
                     } catch {
-                        console.warn(`[POSLayout] Invalid template layout ${stationLayout.layout_template_id}, falling back to default.`);
+                        console.warn(`[POSLayout] Invalid template layout ${String(stationLayout.layout_template_id ?? '').replace(/[\r\n\x00-\x1f\x7f]/g, '_')}, falling back to default.`);
                     }
                 }
             }

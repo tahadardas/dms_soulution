@@ -1,20 +1,33 @@
 .dms-btn {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: var(--space-2);
     border-radius: var(--radius-md);
     font-weight: var(--font-semibold);
-    transition: all var(--transition-base);
+    transition: background-color var(--transition-base), border-color var(--transition-base), color var(--transition-base), box-shadow var(--transition-base), transform var(--transition-base);
     border: 1px solid transparent;
     cursor: pointer;
     user-select: none;
     box-shadow: var(--shadow-sm);
     transform: translateY(0);
+    white-space: nowrap;
+}
+
+.dms-btn__content {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2);
+}
+
+.dms-btn--loading .dms-btn__content {
+    visibility: hidden;
 }
 
 .dms-btn:disabled {
-    opacity: 0.5;
+    opacity: 0.55;
     cursor: not-allowed;
     pointer-events: none;
     box-shadow: none;
@@ -26,44 +39,49 @@
 }
 
 .dms-btn:active:not(:disabled) {
-    transform: translateY(0) scale(0.98);
+    transform: scale(0.98);
     box-shadow: var(--shadow-sm);
 }
 
 /* Sizes */
 .dms-btn--sm {
-    height: 2rem;
+    min-height: 32px;
     padding: 0 var(--space-3);
     font-size: var(--text-xs);
 }
 
 .dms-btn--md {
-    height: 2.5rem;
+    min-height: 38px;
     padding: 0 var(--space-4);
     font-size: var(--text-sm);
 }
 
 .dms-btn--lg {
-    height: 3rem;
+    min-height: 46px;
     padding: 0 var(--space-6);
     font-size: var(--text-base);
 }
 
+.dms-btn--touch {
+    min-height: 46px;
+    min-width: 46px;
+}
+
 /* Variants */
 .dms-btn--primary {
-    background-color: color-mix(in srgb, var(--color-primary) 80%, #000);
+    background-color: var(--dms-primary, #1D4ED8);
     color: var(--color-primary-foreground);
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-color: var(--dms-primary, #1D4ED8);
 }
 
 .dms-btn--primary:hover:not(:disabled) {
-    background-color: color-mix(in srgb, var(--color-primary) 70%, #000);
-    transform: translateY(-1px);
+    background-color: var(--dms-primary-hover, #1E40AF);
+    border-color: var(--dms-primary-hover, #1E40AF);
     box-shadow: var(--shadow-md);
 }
 
 .dms-btn--secondary {
-    background-color: var(--bg-secondary);
+    background-color: var(--bg-surface);
     color: var(--text-main);
     border-color: var(--border-default);
 }
@@ -71,19 +89,18 @@
 .dms-btn--secondary:hover:not(:disabled) {
     background-color: var(--bg-surface-hover);
     border-color: var(--border-strong);
-    transform: translateY(-1px);
     box-shadow: var(--shadow-md);
 }
 
 .dms-btn--danger {
-    background-color: var(--color-danger);
-    color: var(--color-danger-foreground);
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    background-color: var(--dms-danger, #B91C1C);
+    color: var(--dms-danger-fg, #FFFFFF);
+    border-color: var(--dms-danger, #B91C1C);
 }
 
 .dms-btn--danger:hover:not(:disabled) {
-    filter: brightness(0.9);
-    transform: translateY(-1px);
+    background-color: #991B1B;
+    border-color: #991B1B;
     box-shadow: var(--shadow-md);
 }
 
@@ -97,23 +114,53 @@
     background-color: var(--bg-surface-hover);
 }
 
+.dms-btn--icon {
+    padding: 0;
+    min-width: 38px;
+    min-height: 38px;
+    background-color: transparent;
+    color: var(--text-secondary);
+    border-color: transparent;
+    box-shadow: none;
+}
+
+.dms-btn--icon.dms-btn--sm {
+    min-width: 32px;
+    min-height: 32px;
+}
+
+.dms-btn--icon.dms-btn--lg,
+.dms-btn--icon.dms-btn--touch {
+    min-width: 44px;
+    min-height: 44px;
+}
+
+.dms-btn--icon:hover:not(:disabled) {
+    color: var(--text-main);
+    background-color: var(--bg-surface-hover);
+    border-color: var(--border-default);
+}
+
 .dms-btn--success {
-    background-color: var(--color-success);
-    color: var(--color-success-foreground);
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    background-color: var(--dms-success, #15803D);
+    color: var(--dms-success-fg, #FFFFFF);
+    border-color: var(--dms-success, #15803D);
 }
 
 .dms-btn--success:hover:not(:disabled) {
-    filter: brightness(0.9);
-    transform: translateY(-1px);
+    background-color: #166534;
+    border-color: #166534;
     box-shadow: var(--shadow-md);
 }
 
-/* Spinner */
+/* Spinner overlays center so loading state never shifts button width */
 .dms-btn__spinner {
+    position: absolute;
+    inset-inline: 0;
+    margin-inline: auto;
     display: inline-block;
-    width: 1em;
-    height: 1em;
+    width: 1.05em;
+    height: 1.05em;
     border: 2px solid currentColor;
     border-right-color: transparent;
     border-radius: 50%;

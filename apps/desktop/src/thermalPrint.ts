@@ -157,6 +157,35 @@ export const detectThermalContentType = (content: string): Exclude<ThermalConten
         : 'text'
 );
 
+/**
+ * Decides how a queued print job's content must be rendered. A job carries no explicit type today,
+ * so markup is detected; if a type is declared and contradicts the payload the job is refused rather
+ * than guessed, because plain-text rendering of markup (or the reverse) is exactly what prints tags.
+ */
+export const resolveJobContentType = (content: string, declared?: unknown): Exclude<ThermalContentType, 'auto'> => {
+    const detected = detectThermalContentType(content);
+    const explicit = typeof declared === 'string' ? declared.trim().toLowerCase() : '';
+    if (explicit === 'text' && detected === 'html') {
+        throw new Error('مهمة الطباعة معلنة كنص صرف لكنها تحتوي وسوم HTML. رُفضت بدل طباعة الوسوم على الورق.');
+    }
+    return detected;
+};
+
+// Scripts, frames, plugins and network calls are never needed to print a receipt. Images and inline
+// styles stay allowed so saved customer templates (logo, layout) print exactly as before.
+const THERMAL_CONTENT_SECURITY_POLICY = [
+    "default-src 'none'",
+    "script-src 'none'",
+    "style-src 'unsafe-inline'",
+    'img-src data: blob: http: https:',
+    'font-src data:',
+    "object-src 'none'",
+    "frame-src 'none'",
+    "connect-src 'none'",
+    "form-action 'none'",
+    "base-uri 'none'"
+].join('; ');
+
 // Layout is fluid: the receipt is at most `printableWidthMm` wide and never wider than the
 // page the Windows driver actually provides (width:100%). The old fixed width plus extra
 // @page side margins double-counted the driver's own margins, so the right-aligned (RTL)
@@ -273,7 +302,8 @@ const injectThermalHead = (html: string, css: string): string => {
     const viewport = /<meta\b[^>]*name\s*=\s*["']viewport["']/i.test(html)
         ? ''
         : '<meta name="viewport" content="width=device-width, initial-scale=1">';
-    const headContent = `${charset}${viewport}<style id="dms-thermal-base">${css}</style>`;
+    const csp = `<meta http-equiv="Content-Security-Policy" content="${THERMAL_CONTENT_SECURITY_POLICY}">`;
+    const headContent = `${csp}${charset}${viewport}<style id="dms-thermal-base">${css}</style>`;
 
     if (/<head\b[^>]*>/i.test(html)) {
         return html.replace(/<head\b[^>]*>/i, match => `${match}${headContent}`);
@@ -301,6 +331,7 @@ export const buildThermalDocument = (
     return `<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
+<meta http-equiv="Content-Security-Policy" content="${THERMAL_CONTENT_SECURITY_POLICY}">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style id="dms-thermal-base">${css}</style>

@@ -40,7 +40,10 @@ export const registerPackagedWebHosting = (
         }
         if (serveWeb && request.method === 'GET' && !path.extname(requestPath)) {
             reply.header('Cache-Control', 'no-store');
-            return (reply as any).sendFile('index.html');
+            const indexPath = path.join(webDist, 'index.html');
+            const html = fs.readFileSync(indexPath, 'utf8')
+                .replace(/(href|src)="\.\//g, '$1="/');
+            return reply.type('text/html; charset=utf-8').send(html);
         }
         return reply.code(404).type('application/json').send({ error: 'Not found' });
     });

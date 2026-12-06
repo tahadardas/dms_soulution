@@ -1,10 +1,14 @@
 .pos-cart {
   display: flex;
   flex-direction: column;
+  width: 100%;
+  max-width: 100%;
   height: 100%;
+  min-width: 0;
   min-height: 0;
+  overflow-x: hidden;
   background: var(--pos-surface);
-  border-left: 1px solid var(--pos-border);
+  border-inline-start: 1px solid var(--pos-border);
 }
 
 .pos-cart__header {
@@ -43,7 +47,7 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: all var(--pos-transition);
+  transition: background-color var(--pos-transition), border-color var(--pos-transition), color var(--pos-transition), opacity var(--pos-transition), transform var(--pos-transition);
   white-space: nowrap;
 }
 
@@ -152,7 +156,7 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: all var(--pos-transition);
+  transition: background-color var(--pos-transition), border-color var(--pos-transition), color var(--pos-transition), opacity var(--pos-transition), transform var(--pos-transition);
   white-space: nowrap;
   max-width: 120px;
 }
@@ -300,6 +304,7 @@
 
 .pos-cart-item__actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   width: 100%;
   min-width: 0;
@@ -322,7 +327,7 @@
   font-size: 18px;
   font-weight: 600;
   cursor: pointer;
-  transition: all var(--pos-transition);
+  transition: background-color var(--pos-transition), border-color var(--pos-transition), color var(--pos-transition), opacity var(--pos-transition), transform var(--pos-transition);
   line-height: 1;
 }
 
@@ -383,7 +388,7 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: all var(--pos-transition);
+  transition: background-color var(--pos-transition), border-color var(--pos-transition), color var(--pos-transition), opacity var(--pos-transition), transform var(--pos-transition);
   white-space: nowrap;
 }
 
@@ -474,7 +479,7 @@
   font-size: 16px;
   font-weight: 700;
   cursor: pointer;
-  transition: all var(--pos-transition);
+  transition: background-color var(--pos-transition), border-color var(--pos-transition), color var(--pos-transition), opacity var(--pos-transition), transform var(--pos-transition);
   letter-spacing: 0.3px;
 }
 
@@ -560,7 +565,7 @@
   transition: background var(--pos-transition);
   border: none;
   width: 100%;
-  text-align: left;
+  text-align: start;
 }
 
 .pos-cart__section-header--clickable:hover {
@@ -627,7 +632,7 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: all var(--pos-transition);
+  transition: background-color var(--pos-transition), border-color var(--pos-transition), color var(--pos-transition), opacity var(--pos-transition), transform var(--pos-transition);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -691,8 +696,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  min-width: 44px;
+  min-height: 44px;
   border: 1.5px solid var(--pos-border);
   border-radius: var(--pos-radius-sm);
   background: var(--pos-surface);
@@ -700,7 +705,7 @@
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  transition: all var(--pos-transition);
+  transition: background-color var(--pos-transition), border-color var(--pos-transition), color var(--pos-transition), opacity var(--pos-transition), transform var(--pos-transition);
 }
 
 .pos-cart__pricing-toggle:hover {
@@ -775,7 +780,7 @@
   background: var(--pos-surface);
   color: var(--pos-text-secondary);
   cursor: pointer;
-  transition: all var(--pos-transition);
+  transition: background-color var(--pos-transition), border-color var(--pos-transition), color var(--pos-transition), opacity var(--pos-transition), transform var(--pos-transition);
 }
 
 .pos-cart-item__note-btn span {
@@ -808,7 +813,7 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: all var(--pos-transition);
+  transition: background-color var(--pos-transition), border-color var(--pos-transition), color var(--pos-transition), opacity var(--pos-transition), transform var(--pos-transition);
   white-space: nowrap;
 }
 
@@ -854,4 +859,13 @@
   font-size: 12px;
   color: var(--pos-text-tertiary);
   padding: 4px;
+}
+
+.pos-cart__payment-deferred {
+  padding: 8px 12px;
+  border-radius: var(--pos-radius-md, 8px);
+  background: var(--pos-warning-light);
+  color: var(--pos-text-primary);
+  font-size: 13px;
+  line-height: 1.4;
 }

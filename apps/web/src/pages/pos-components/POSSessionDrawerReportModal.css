@@ -6,7 +6,6 @@
     display: flex;
     flex-direction: column;
     gap: 1.25rem;
-    direction: rtl;
     color: var(--text-primary, #0f172a);
 }
 

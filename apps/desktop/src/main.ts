@@ -1,10 +1,13 @@
-import { app, BrowserWindow, ipcMain, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, safeStorage, session, shell } from 'electron';
 import path from 'path';
 import Store from 'electron-store';
 import crypto from 'crypto';
+import http from 'http';
+import https from 'https';
 import os from 'os';
 import { spawn, ChildProcess } from 'child_process';
 import fs from 'fs';
+import { printThermalDocument, resolveJobContentType } from './thermalPrint';
 import { PrintEngine, profileRegistry, FilePrintJobStore, ElectronReceiptRenderer } from '@dms/pos-print-engine';
 import type { RuntimeConfig, StationType } from '@dms/shared';
 import { normalizeLanServerUrl } from '@dms/shared';
@@ -14,8 +17,10 @@ import {
     loadRuntimeConfig,
     requestRuntimeModeSelection,
     resolveRuntimeApiUrl,
+    resolveRuntimeTransport,
     saveRuntimeConfig,
-    validateRuntimeServer
+    validateRuntimeServer,
+    type RuntimeTransportOptions
 } from './runtimeConfig';
 import {
     configurePrivateLanFirewall,
@@ -50,6 +55,13 @@ type PendingPrintJob = {
     printer_name?: string | null;
     windows_printer_name?: string | null;
     paper_width?: number | null;
+    printable_width_mm?: number | null;
+    margin_top_mm?: number | null;
+    margin_bottom_mm?: number | null;
+    cut_margin_mm?: number | null;
+    max_page_height_mm?: number | null;
+    /** Not stored by the API today; honoured when present so a declared type is never second-guessed. */
+    content_type?: string | null;
 };
 
 const resolveRendererPath = () => {
@@ -61,11 +73,45 @@ const resolveRendererPath = () => {
     return { type: 'file', target: indexPath } as const;
 };
 
+const readPersistedTlsOptions = (): RuntimeTransportOptions => {
+    const storeTls = store.get('tlsConfig', {}) as Record<string, unknown> | undefined;
+    let fileRuntime: Record<string, unknown> | undefined;
+    try {
+        const runtimeFile = path.join('C:\\DMS', 'config', 'host-runtime.json');
+        if (fs.existsSync(runtimeFile)) {
+            fileRuntime = JSON.parse(fs.readFileSync(runtimeFile, 'utf8')) as Record<string, unknown>;
+        }
+    } catch {
+        fileRuntime = undefined;
+    }
+    const tlsEnabled = typeof fileRuntime?.tlsEnabled === 'boolean'
+        ? fileRuntime.tlsEnabled
+        : (typeof storeTls?.tlsEnabled === 'boolean' ? storeTls.tlsEnabled : undefined);
+    const tlsHost = String(fileRuntime?.tlsHost || storeTls?.tlsHost || '').trim() || undefined;
+    const tlsKeyPath = String(fileRuntime?.tlsKeyPath || storeTls?.tlsKeyPath || '').trim() || undefined;
+    const tlsCertPath = String(fileRuntime?.tlsCertPath || storeTls?.tlsCertPath || '').trim() || undefined;
+    const tlsCaPath = String(fileRuntime?.tlsCaPath || storeTls?.tlsCaPath || '').trim() || undefined;
+    return {
+        ...(tlsEnabled !== undefined ? { tlsEnabled } : {}),
+        ...(tlsHost ? { tlsHost } : {}),
+        ...(tlsKeyPath ? { tlsKeyPath } : {}),
+        ...(tlsCertPath ? { tlsCertPath } : {}),
+        ...(tlsCaPath ? { tlsCaPath } : {})
+    };
+};
+
+const getLocalTransport = (port = apiPort) => resolveRuntimeTransport(
+    runtimeConfig,
+    isDev,
+    port,
+    readPersistedTlsOptions()
+);
+
 const getApiUrl = () => {
     const configuredPort = runtimeConfig?.installationMode === 'HOST'
         ? Number(store.get('hostPort', apiPort) || apiPort)
         : apiPort;
-    return resolveRuntimeApiUrl(runtimeConfig, isDev, configuredPort);
+    return resolveRuntimeApiUrl(runtimeConfig, isDev, configuredPort, readPersistedTlsOptions());
 };
 
 if (!isDev) {
@@ -160,7 +206,16 @@ const startApiProcess = (options: { hostMode?: boolean } = {}): Promise<void> =>
         const logFile = path.join(paths.logs, 'api.log');
         const logStream = fs.createWriteStream(logFile, { flags: 'a' });
 
-        console.log(`Starting API from: ${apiPath}`);
+        const localTransport = getLocalTransport(selectedPort);
+        const corsOrigins = Array.from(new Set([
+            'dms-app://bundle',
+            `${localTransport.protocol}://127.0.0.1:${selectedPort}`,
+            `${localTransport.protocol}://localhost:${selectedPort}`,
+            `${localTransport.protocol}://${localTransport.host}:${selectedPort}`,
+            `http://127.0.0.1:${selectedPort}`
+        ])).join(',');
+
+        console.log(`Starting API from: ${apiPath} (${localTransport.baseUrl})`);
         
         apiProcess = spawn(process.execPath, [apiPath], {
             env: {
@@ -179,14 +234,18 @@ const startApiProcess = (options: { hostMode?: boolean } = {}): Promise<void> =>
                 JWT_SECRET: secrets.jwtSecret,
                 REFRESH_SECRET: secrets.refreshSecret,
                 DMS_CORS_ORIGINS: options.hostMode
-                    ? `dms-app://bundle,http://127.0.0.1:${selectedPort},http://localhost:${selectedPort}`
-                    : `http://127.0.0.1:${selectedPort}`,
+                    ? corsOrigins
+                    : `${localTransport.protocol}://${localTransport.host}:${selectedPort}`,
                 DMS_DESKTOP: 'true',
                 DMS_APP_VERSION: app.getVersion(),
                 DMS_INSTALLATION_MODE: options.hostMode ? 'HOST' : 'SINGLE_PC',
                 DMS_SERVE_WEB: options.hostMode ? 'true' : 'false',
                 DMS_ENABLE_LEGACY_ROOT_ROUTES: 'false',
-                DMS_WEB_DIST: path.join(process.resourcesPath, 'web-dist')
+                DMS_WEB_DIST: path.join(process.resourcesPath, 'web-dist'),
+                DMS_TLS_ENABLED: localTransport.tlsEnabled ? 'true' : 'false',
+                ...(localTransport.keyPath ? { DMS_TLS_KEY_PATH: localTransport.keyPath } : {}),
+                ...(localTransport.certPath ? { DMS_TLS_CERT_PATH: localTransport.certPath } : {}),
+                ...(localTransport.caPath ? { DMS_TLS_CA_PATH: localTransport.caPath } : {})
             },
             stdio: ['ignore', 'pipe', 'pipe']
         });
@@ -207,13 +266,13 @@ const startApiProcess = (options: { hostMode?: boolean } = {}): Promise<void> =>
         const checkHealth = async () => {
             if (resolved) return;
             try {
-                const res = await fetch(`http://127.0.0.1:${selectedPort}/api/health`);
-                if (res.ok) {
+                const res = await transportRequest(`${localTransport.baseUrl}/api/health`);
+                if (res.statusCode >= 200 && res.statusCode < 300) {
                     resolved = true;
                     console.log('API Health Check: Success');
                     resolve();
                 } else {
-                    console.log(`API Health Check: Status ${res.status}, retrying...`);
+                    console.log(`API Health Check: Status ${res.statusCode}, retrying...`);
                     setTimeout(checkHealth, 1000);
                 }
             } catch (err: any) {
@@ -310,6 +369,56 @@ const buildApiUrl = (apiUrl: string, pathName: string): string => {
     return `${baseHasApiPrefix ? base : `${base}${API_PATH_PREFIX}`}${pathWithoutApiPrefix}`;
 };
 
+const resolveTrustedCaPem = (): string | undefined => {
+    const tlsOpts = readPersistedTlsOptions();
+    const candidatePath = (tlsOpts.tlsCaPath || tlsOpts.tlsCertPath || process.env.DMS_TLS_CA_PATH || '').trim();
+    if (!candidatePath || !fs.existsSync(candidatePath)) return undefined;
+    try {
+        return fs.readFileSync(candidatePath, 'utf8');
+    } catch {
+        return undefined;
+    }
+};
+
+const transportRequest = (
+    rawUrl: string,
+    options: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number } = {}
+): Promise<{ statusCode: number; text: string }> => {
+    return new Promise((resolve, reject) => {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            reject(new Error(`Unsupported transport protocol: ${parsed.protocol}`));
+            return;
+        }
+        const isHttps = parsed.protocol === 'https:';
+        const client = isHttps ? https : http;
+        const ca = isHttps ? resolveTrustedCaPem() : undefined;
+        const req = client.request(parsed, {
+            method: options.method || 'GET',
+            headers: options.headers,
+            timeout: options.timeoutMs ?? 8_000,
+            ...(isHttps ? { rejectUnauthorized: true, ...(ca ? { ca } : {}) } : {})
+        }, (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+            res.on('end', () => {
+                resolve({
+                    statusCode: res.statusCode || 0,
+                    text: Buffer.concat(chunks).toString('utf8')
+                });
+            });
+        });
+        req.on('timeout', () => {
+            req.destroy(new Error('انتهت مهلة الاتصال بالخادم. تحقق من العنوان والشبكة.'));
+        });
+        req.on('error', reject);
+        if (options.body !== undefined) {
+            req.write(options.body);
+        }
+        req.end();
+    });
+};
+
 const apiFetch = async <T>(
     apiUrl: string,
     pathName: string,
@@ -317,19 +426,19 @@ const apiFetch = async <T>(
 ): Promise<T> => {
     const method = options.method || 'GET';
     const isPostOrPut = ['POST', 'PUT', 'PATCH'].includes(method);
-    
+
     // Ensure body is an object if it's a POST/PUT to avoid Fastify "empty body" error
     const body = options.body !== undefined ? options.body : (isPostOrPut ? {} : undefined);
 
-    const response = await fetch(buildApiUrl(apiUrl, pathName), {
+    const response = await transportRequest(buildApiUrl(apiUrl, pathName), {
         method,
         headers: buildHeaders(options.accessToken, 'application/json', options.agentCredential),
         body: body !== undefined ? JSON.stringify(body) : undefined
     });
-    const text = await response.text();
+    const text = response.text;
     const data = text ? JSON.parse(text) : {};
-    if (!response.ok) {
-        throw new Error(data?.error || data?.message || `Request failed: ${response.status}`);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw new Error(data?.error || data?.message || `Request failed: ${response.statusCode}`);
     }
     return data as T;
 };
@@ -453,11 +562,17 @@ const writeHostRuntimeConfig = (port: number) => {
     const paths = getProductionPaths();
     fs.mkdirSync(paths.config, { recursive: true });
     const target = path.join(paths.config, 'host-runtime.json');
+    const tlsOptions = readPersistedTlsOptions();
     const temporary = `${target}.${process.pid}.${crypto.randomUUID()}.tmp`;
     fs.writeFileSync(temporary, JSON.stringify({
         installationMode: 'HOST',
         port,
         version: app.getVersion(),
+        ...(tlsOptions.tlsEnabled !== undefined ? { tlsEnabled: tlsOptions.tlsEnabled } : {}),
+        ...(tlsOptions.tlsHost ? { tlsHost: tlsOptions.tlsHost } : {}),
+        ...(tlsOptions.tlsKeyPath ? { tlsKeyPath: tlsOptions.tlsKeyPath } : {}),
+        ...(tlsOptions.tlsCertPath ? { tlsCertPath: tlsOptions.tlsCertPath } : {}),
+        ...(tlsOptions.tlsCaPath ? { tlsCaPath: tlsOptions.tlsCaPath } : {}),
         updatedAt: new Date().toISOString()
     }, null, 2), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     fs.renameSync(temporary, target);
@@ -469,10 +584,11 @@ const runtimeScriptPath = (fileName: string) => app.isPackaged
 
 const waitForLocalHost = async (attempts = 20, expectedVersion?: string): Promise<void> => {
     const selectedPort = Number(store.get('hostPort', apiPort) || apiPort);
+    const transport = getLocalTransport(selectedPort);
     let lastError: unknown;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
         try {
-            const server = await testRuntimeServer(`http://127.0.0.1:${selectedPort}`);
+            const server = await testRuntimeServer(transport.baseUrl);
             if (expectedVersion && server.version !== expectedVersion) {
                 throw new Error(`إصدار خدمة HOST (${server.version}) لا يطابق إصدار البرنامج (${expectedVersion}).`);
             }
@@ -487,9 +603,10 @@ const waitForLocalHost = async (attempts = 20, expectedVersion?: string): Promis
 
 const ensureHostRuntime = async (): Promise<void> => {
     const selectedPort = Number(store.get('hostPort', apiPort) || apiPort);
+    const transport = getLocalTransport(selectedPort);
     let requiresUpgradeRestart = false;
     try {
-        const server = await testRuntimeServer(`http://127.0.0.1:${selectedPort}`);
+        const server = await testRuntimeServer(transport.baseUrl);
         if (server.version === app.getVersion()) return;
         requiresUpgradeRestart = true;
     } catch {
@@ -573,7 +690,28 @@ const printJobOnWindowsPrinter = async (job: PendingPrintJob) => {
         throw new Error('Windows printer name is missing');
     }
 
-    await printText(job.content || '', printerName, job.paper_width || 80);
+    // Receipts, refunds, KOTs and reports are stored as HTML. printText escapes its input, which put
+    // the tags themselves on the paper; the thermal engine renders markup and keeps plain text as text.
+    const content = String(job.content || '');
+    if (!content.trim()) {
+        throw new Error('Print job has no content');
+    }
+
+    await printThermalDocument(
+        {
+            deviceName: printerName,
+            content,
+            contentType: resolveJobContentType(content, job.content_type),
+            paperWidth: job.paper_width || 80,
+            printableWidthMm: job.printable_width_mm,
+            marginTopMm: job.margin_top_mm,
+            marginBottomMm: job.margin_bottom_mm,
+            cutMarginMm: job.cut_margin_mm,
+            maxPageHeightMm: job.max_page_height_mm,
+            source: 'queued-print-job'
+        },
+        { createWindow: options => new BrowserWindow(options) }
+    );
 };
 
 const registerAndHeartbeat = async (options: Required<Pick<PrintPollingOptions, 'apiUrl'>> & PrintPollingOptions) => {
@@ -690,7 +828,7 @@ const assertTrustedIpcSender = (event: Electron.IpcMainEvent | Electron.IpcMainI
         throw new Error('Untrusted IPC sender');
     }
     const frameUrl = event.senderFrame?.url || '';
-    if (frameUrl && !isAllowedNavigationUrl(frameUrl)) {
+    if (!frameUrl || !isAllowedNavigationUrl(frameUrl)) {
         throw new Error('Untrusted IPC origin');
     }
     return win;
@@ -812,18 +950,26 @@ ipcMain.handle('save-config', (event, config) => {
     return { success: true };
 });
 
-ipcMain.handle('runtime:testServer', async (_event, serverUrl: string) => {
+ipcMain.handle('runtime:testServer', async (event, serverUrl: string) => {
+    assertTrustedIpcSender(event);
+    if (typeof serverUrl !== 'string' || !serverUrl.trim()) {
+        throw new Error('عنوان الخادم مطلوب.');
+    }
     const server = await testRuntimeServer(serverUrl);
     connectionState = { status: 'CONNECTED', checkedAt: new Date().toISOString() };
     return server;
 });
 
-ipcMain.handle('runtime:pairWorkstation', async (_event, input: {
+ipcMain.handle('runtime:pairWorkstation', async (event, input: {
     serverUrl?: string;
     pairingCode?: string;
     stationName?: string;
     stationType?: StationType;
 }) => {
+    assertTrustedIpcSender(event);
+    if (!input || typeof input !== 'object') {
+        throw new Error('بيانات الربط غير صالحة.');
+    }
     if (app.isPackaged && !safeStorage.isEncryptionAvailable()) {
         throw new Error('تعذر حماية اعتماد المحطة بواسطة Windows. أعد تسجيل الدخول إلى Windows ثم حاول مجددًا.');
     }
@@ -871,7 +1017,7 @@ ipcMain.handle('runtime:pairWorkstation', async (_event, input: {
     return { runtime: runtimeConfig, server };
 });
 
-ipcMain.handle('runtime:configureLocal', async (_event, input: {
+ipcMain.handle('runtime:configureLocal', async (event, input: {
     installationMode?: 'SINGLE_PC' | 'HOST';
     stationName?: string;
     stationType?: StationType;
@@ -879,6 +1025,10 @@ ipcMain.handle('runtime:configureLocal', async (_event, input: {
     configureFirewall?: boolean;
     hostPort?: number;
 }) => {
+    assertTrustedIpcSender(event);
+    if (!input || typeof input !== 'object') {
+        throw new Error('إعدادات التشغيل المحلي غير صالحة.');
+    }
     const installationMode = input?.installationMode;
     if (installationMode !== 'SINGLE_PC' && installationMode !== 'HOST') {
         throw new Error('وضع التشغيل المحلي غير صالح.');
@@ -923,22 +1073,29 @@ ipcMain.handle('runtime:configureLocal', async (_event, input: {
     return { success: true, runtime: runtimeConfig, backupPath, requiresRestart: true };
 });
 
-ipcMain.handle('runtime:getStatus', async () => ({
-    runtime: runtimeConfig,
-    connection: await updateConnectionState(),
-    hostTask: runtimeConfig.installationMode === 'HOST' && app.isPackaged
-        ? await queryHostStartupTask()
-        : { installed: false, running: false, mechanism: app.isPackaged ? 'not-configured' : 'development' }
-}));
+ipcMain.handle('runtime:getStatus', async (event) => {
+    assertTrustedIpcSender(event);
+    return {
+        runtime: runtimeConfig,
+        connection: await updateConnectionState(),
+        hostTask: runtimeConfig.installationMode === 'HOST' && app.isPackaged
+            ? await queryHostStartupTask()
+            : { installed: false, running: false, mechanism: app.isPackaged ? 'not-configured' : 'development' }
+    };
+});
 
-ipcMain.handle('runtime:requestModeSelection', () => {
+ipcMain.handle('runtime:requestModeSelection', (event) => {
+    assertTrustedIpcSender(event);
     runtimeConfig = requestRuntimeModeSelection(store);
     connectionState = { status: 'UNCONFIGURED' };
     return { success: true, runtime: runtimeConfig, requiresRestart: true };
 });
 
-ipcMain.handle('runtime:switchToSingle', async (_event, input: { confirmed?: boolean }) => {
-    if (!input?.confirmed) throw new Error('يجب تأكيد التحويل إلى وضع الجهاز الواحد.');
+ipcMain.handle('runtime:switchToSingle', async (event, input: { confirmed?: boolean }) => {
+    assertTrustedIpcSender(event);
+    if (!input || typeof input !== 'object' || !input.confirmed) {
+        throw new Error('يجب تأكيد التحويل إلى وضع الجهاز الواحد.');
+    }
     let backupPath: string | null = null;
     if (runtimeConfig.installationMode === 'HOST' && app.isPackaged) {
         const selectedPort = Number(store.get('hostPort', apiPort) || apiPort);
@@ -960,7 +1117,10 @@ ipcMain.handle('runtime:switchToSingle', async (_event, input: { confirmed?: boo
     return { success: true, runtime: runtimeConfig, backupPath, requiresRestart: true };
 });
 
-ipcMain.handle('device:getInfo', () => getDeviceInfo());
+ipcMain.handle('device:getInfo', (event) => {
+    assertTrustedIpcSender(event);
+    return getDeviceInfo();
+});
 
 ipcMain.handle('device:setKey', (event, deviceKey: string) => {
     assertTrustedIpcSender(event);
@@ -1007,8 +1167,7 @@ ipcMain.handle('save-language', (event, language: string) => {
 
 // Printer IPC Handlers
 ipcMain.handle('printers:list', async (event) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win) return [];
+    const win = assertTrustedIpcSender(event);
     // Use getPrintersAsync if available (newer Electron versions), otherwise getPrinters
     // @ts-ignore - types might not be fully up to date for all electron versions in this workspace
     if (win.webContents.getPrintersAsync) {
@@ -1019,30 +1178,52 @@ ipcMain.handle('printers:list', async (event) => {
     return win.webContents.getPrinters();
 });
 
-ipcMain.handle('printers:printHtml', async (_event, { printerName, html }) => {
+ipcMain.handle('printers:printHtml', async (event, payload: { printerName?: unknown; html?: unknown } = {}) => {
+    assertTrustedIpcSender(event);
+    if (!payload || typeof payload !== 'object' || typeof payload.html !== 'string' || !payload.html.trim()) {
+        return { success: false, error: 'Invalid print HTML payload' };
+    }
+    if (payload.printerName !== undefined && payload.printerName !== null && typeof payload.printerName !== 'string') {
+        return { success: false, error: 'Invalid printer name' };
+    }
     try {
-        await loadPrintHtml(String(html || ''), String(printerName || ''));
+        await loadPrintHtml(payload.html, String(payload.printerName || '').trim());
         return { success: true };
     } catch (error: any) {
         return { success: false, error: error.message };
     }
 });
 
-ipcMain.handle('printers:printText', async (_event, { printerName, text, paperWidth }) => {
+ipcMain.handle('printers:printText', async (event, payload: { printerName?: unknown; text?: unknown; paperWidth?: unknown } = {}) => {
+    assertTrustedIpcSender(event);
+    if (!payload || typeof payload !== 'object' || typeof payload.text !== 'string' || !payload.text.length) {
+        return { success: false, error: 'Invalid print text payload' };
+    }
+    const width = Number(payload.paperWidth || 80);
+    if (!Number.isFinite(width) || width <= 0) {
+        return { success: false, error: 'Invalid paperWidth' };
+    }
     try {
-        await printText(String(text || ''), String(printerName || ''), Number(paperWidth || 80));
+        await printText(payload.text, String(payload.printerName || '').trim(), width);
         return { success: true };
     } catch (error: any) {
         return { success: false, error: error.message };
     }
 });
 
-ipcMain.handle('printers:print', async (_event, { printerName, data, type }) => {
+ipcMain.handle('printers:print', async (event, payload: { printerName?: unknown; data?: unknown; type?: unknown } = {}) => {
+    assertTrustedIpcSender(event);
+    if (!payload || typeof payload !== 'object' || typeof payload.data !== 'string' || !payload.data.length) {
+        return { success: false, error: 'Invalid print payload' };
+    }
+    if (payload.type !== undefined && payload.type !== 'raw' && payload.type !== 'text' && payload.type !== 'html') {
+        return { success: false, error: 'Invalid print job type' };
+    }
     try {
-        if (type === 'raw' || type === 'text') {
-            await printText(String(data || ''), String(printerName || ''), 80);
+        if (payload.type === 'raw' || payload.type === 'text') {
+            await printText(payload.data, String(payload.printerName || '').trim(), 80);
         } else {
-            await loadPrintHtml(String(data || ''), String(printerName || ''));
+            await loadPrintHtml(payload.data, String(payload.printerName || '').trim());
         }
         return { success: true };
     } catch (error: any) {
@@ -1078,7 +1259,8 @@ ipcMain.handle('printJobs:startPolling', async (event, options: PrintPollingOpti
     }
 });
 
-ipcMain.handle('printJobs:stopPolling', () => {
+ipcMain.handle('printJobs:stopPolling', (event) => {
+    assertTrustedIpcSender(event);
     if (printPollingTimer) {
         clearInterval(printPollingTimer);
         printPollingTimer = null;
@@ -1087,7 +1269,8 @@ ipcMain.handle('printJobs:stopPolling', () => {
     return { success: true };
 });
 
-ipcMain.handle('printJobs:getStatus', () => {
+ipcMain.handle('printJobs:getStatus', (event) => {
+    assertTrustedIpcSender(event);
     return {
         isPolling: !!printPollingTimer,
         isBusy: printPollingBusy,
@@ -1095,7 +1278,8 @@ ipcMain.handle('printJobs:getStatus', () => {
     };
 });
 
-ipcMain.handle('get-printer-config', () => {
+ipcMain.handle('get-printer-config', (event) => {
+    assertTrustedIpcSender(event);
     return {
         receiptPrinter: store.get('receiptPrinter', null),
         kitchenPrinter: store.get('kitchenPrinter', null),
@@ -1103,7 +1287,11 @@ ipcMain.handle('get-printer-config', () => {
 });
 
 
-ipcMain.handle('save-printer-config', (_event, config) => {
+ipcMain.handle('save-printer-config', (event, config) => {
+    assertTrustedIpcSender(event);
+    if (!config || typeof config !== 'object') {
+        throw new Error('Invalid printer config payload');
+    }
     if (config.receiptPrinter !== undefined) store.set('receiptPrinter', config.receiptPrinter);
     if (config.kitchenPrinter !== undefined) store.set('kitchenPrinter', config.kitchenPrinter);
     return { success: true };
@@ -1138,11 +1326,16 @@ ipcMain.handle('printers:escpos:reprint', async (event, params: any = {}) => {
     }
 });
 
-ipcMain.handle('printers:escpos:profiles', async () => {
+ipcMain.handle('printers:escpos:profiles', async (event) => {
+    assertTrustedIpcSender(event);
     return profileRegistry.getAll();
 });
 
-ipcMain.handle('printers:escpos:updateProfile', async (_event, params: any = {}) => {
+ipcMain.handle('printers:escpos:updateProfile', async (event, params: any = {}) => {
+    assertTrustedIpcSender(event);
+    if (!params || typeof params !== 'object' || typeof params.id !== 'string' || !params.id.trim() || !params.updates || typeof params.updates !== 'object') {
+        return { success: false, error: 'Invalid profile update payload' };
+    }
     try {
         const updated = profileRegistry.update(params.id, params.updates);
         return { success: true, profile: updated };
@@ -1152,6 +1345,36 @@ ipcMain.handle('printers:escpos:updateProfile', async (_event, params: any = {})
 });
 
 app.whenReady().then(async () => {
+    const trustedCaPem = resolveTrustedCaPem();
+    if (trustedCaPem) {
+        try {
+            const trustedCa = new crypto.X509Certificate(trustedCaPem);
+            session.defaultSession.setCertificateVerifyProc((request, callback) => {
+                try {
+                    const presented = new crypto.X509Certificate(request.certificate.data);
+                    const nowMs = Date.now();
+                    const validFrom = Date.parse(presented.validFrom);
+                    const validTo = Date.parse(presented.validTo);
+                    if (!Number.isFinite(validFrom) || !Number.isFinite(validTo) || nowMs < validFrom || nowMs > validTo) {
+                        callback(-3);
+                        return;
+                    }
+                    const matchesHost = Boolean(presented.checkHost(request.hostname) || presented.checkIP(request.hostname));
+                    const trustedIssuer = presented.fingerprint256 === trustedCa.fingerprint256
+                        || presented.verify(trustedCa.publicKey);
+                    if (matchesHost && trustedIssuer) {
+                        callback(0);
+                        return;
+                    }
+                } catch {
+                    // Fall through to Chromium's default verification result
+                }
+                callback(-3);
+            });
+        } catch {
+            // Invalid custom CA PEM ignored; fall back to default OS certificate trust store
+        }
+    }
     const startupAction = decideRuntimeStartup(runtimeConfig, isHostServiceProcess);
     try {
         if (startupAction === 'START_SINGLE_PC_API') {

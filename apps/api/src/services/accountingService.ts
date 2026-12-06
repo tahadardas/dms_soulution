@@ -72,9 +72,18 @@ export class AccountingService {
 
     createAccount(account: { code: string; name: string; type: string; parent_id?: number | null; is_system?: boolean; is_active?: number | boolean; branch_id?: number | null }) {
         if (account.parent_id) {
-            const parent = this.db.prepare('SELECT id, type FROM accounts WHERE id = ?').get(account.parent_id) as { id: number; type: string } | undefined;
+            const parent = this.db.prepare('SELECT id, type, branch_id FROM accounts WHERE id = ?').get(account.parent_id) as { id: number; type: string; branch_id: number | null } | undefined;
             if (!parent) {
                 throw new Error('الحساب الأب المحدد غير موجود.');
+            }
+            if (parent.branch_id !== null && parent.branch_id !== undefined) {
+                if (account.branch_id === null || account.branch_id === undefined || Number(parent.branch_id) !== Number(account.branch_id)) {
+                    throw new AppError('JOURNAL_ACCOUNT_BRANCH_MISMATCH', 422, {
+                        parentId: parent.id,
+                        parentBranchId: parent.branch_id,
+                        branchId: account.branch_id ?? null
+                    });
+                }
             }
             account.type = parent.type;
         }
@@ -153,7 +162,11 @@ export class AccountingService {
         if (!current) throw new Error('Account not found');
         const next = {
             ...current,
-            ...updates
+            code: updates.code !== undefined ? updates.code : current.code,
+            name: updates.name !== undefined ? updates.name : current.name,
+            type: updates.type !== undefined ? updates.type : current.type,
+            parent_id: updates.parent_id !== undefined ? updates.parent_id : current.parent_id,
+            is_active: updates.is_active !== undefined ? updates.is_active : current.is_active
         };
 
         if (updates.parent_id !== undefined && updates.parent_id !== null) {
@@ -163,11 +176,36 @@ export class AccountingService {
             if (this.isAccountDescendant(id, updates.parent_id)) {
                 throw new Error('لا يمكن تعيين حساب فرعي كأب لحساب رئيسي (تكرار دائري).');
             }
-            const parent = this.db.prepare('SELECT id, type FROM accounts WHERE id = ?').get(updates.parent_id) as { id: number; type: string } | undefined;
+            const parent = this.db.prepare('SELECT id, type, branch_id FROM accounts WHERE id = ?').get(updates.parent_id) as { id: number; type: string; branch_id: number | null } | undefined;
             if (!parent) {
                 throw new Error('الحساب الأب المحدد غير موجود.');
             }
+            if (parent.branch_id !== null && parent.branch_id !== undefined) {
+                if (current.branch_id === null || current.branch_id === undefined || Number(parent.branch_id) !== Number(current.branch_id)) {
+                    throw new AppError('JOURNAL_ACCOUNT_BRANCH_MISMATCH', 422, {
+                        parentId: parent.id,
+                        parentBranchId: parent.branch_id,
+                        branchId: current.branch_id ?? null
+                    });
+                }
+            }
             next.type = parent.type;
+        }
+
+        if (next.type !== current.type) {
+            if (Number(current.is_system) === 1) {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'system_account_type_immutable' });
+            }
+            const postedRef = this.db.prepare(`
+                SELECT 1
+                FROM journal_lines jl
+                JOIN journal_entries je ON je.id = jl.entry_id
+                WHERE jl.account_id = ? AND je.posted = 1
+                LIMIT 1
+            `).get(id);
+            if (postedRef) {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'account_type_immutable_with_posted_entries' });
+            }
         }
 
         if (updates.code && updates.code !== current.code) {
@@ -283,12 +321,22 @@ export class AccountingService {
             seenAccounts.add(line.account_id);
 
             const account = this.db.prepare(`
-                SELECT a.id, a.code, a.is_active,
+                SELECT a.id, a.code, a.is_active, a.branch_id,
                        EXISTS(SELECT 1 FROM accounts child WHERE child.parent_id = a.id) AS has_children
                 FROM accounts a
                 WHERE a.id = ?
-            `).get(line.account_id) as { id: number; code: string; is_active: number; has_children: number } | undefined;
+            `).get(line.account_id) as { id: number; code: string; is_active: number; branch_id: number | null; has_children: number } | undefined;
             if (!account || Number(account.is_active) !== 1) throw new Error('أحد الحسابات غير موجود أو غير فعال.');
+            if (account.branch_id !== null && account.branch_id !== undefined) {
+                if (input.branchId === null || input.branchId === undefined || Number(account.branch_id) !== Number(input.branchId)) {
+                    throw new AppError('JOURNAL_ACCOUNT_BRANCH_MISMATCH', 422, {
+                        accountId: account.id,
+                        accountCode: account.code,
+                        accountBranchId: account.branch_id,
+                        entryBranchId: input.branchId ?? null
+                    });
+                }
+            }
             if (Number(account.has_children) === 1) throw new Error(`الحساب ${account.code} تجميعي؛ اختر حساباً فرعياً.`);
             if (account.code === '3300') throw new Error('يُضاف حساب موازنة الأرصدة الافتتاحية تلقائياً.');
         }
@@ -301,14 +349,20 @@ export class AccountingService {
         `).get() as { id: number } | undefined;
         if (!openingEquity) throw new Error('حساب فروقات الأرصدة الافتتاحية غير موجود.');
 
-        const totalDebit = lines.reduce((sum, line) => sum + line.debit, 0);
-        const totalCredit = lines.reduce((sum, line) => sum + line.credit, 0);
-        const difference = totalDebit - totalCredit;
+        const basePolicy = resolveCurrencyPolicy('SYP');
+        const quantizedLines = lines.map(line => ({
+            ...line,
+            debit: Number(quantize(line.debit, basePolicy)),
+            credit: Number(quantize(line.credit, basePolicy))
+        }));
+        const totalDebit = quantizedLines.reduce((sum, line) => sum + line.debit, 0);
+        const totalCredit = quantizedLines.reduce((sum, line) => sum + line.credit, 0);
+        const difference = Number(quantize(totalDebit - totalCredit, basePolicy));
         if (Math.abs(difference) > 0.001) {
-            lines.push({
+            quantizedLines.push({
                 account_id: openingEquity.id,
-                debit: difference < 0 ? Math.abs(difference) : 0,
-                credit: difference > 0 ? difference : 0,
+                debit: difference < 0 ? Number(quantize(Math.abs(difference), basePolicy)) : 0,
+                credit: difference > 0 ? Number(quantize(difference, basePolicy)) : 0,
                 description: 'موازنة تلقائية للأرصدة الافتتاحية'
             });
         }
@@ -320,7 +374,7 @@ export class AccountingService {
                 source_type: 'OPENING_BALANCE',
                 source_id: sourceId,
                 branch_id: input.branchId ?? null,
-                lines
+                lines: quantizedLines
             }, { createdBy: input.createdBy ?? null });
             this.postEntry(entry.id!, input.createdBy ?? undefined);
             return this.getJournalEntry(entry.id!);
@@ -352,6 +406,8 @@ export class AccountingService {
             baseCurrencyCode: string;
             exchangeRate: number;
             sourceType?: string;
+            isReversal?: boolean;
+            branchId?: number | null;
         }
     ) {
         if (!Array.isArray(lines) || lines.length === 0) {
@@ -360,6 +416,10 @@ export class AccountingService {
 
         const currencyPolicy = resolveCurrencyPolicy(options.currencyCode);
         const basePolicy = resolveCurrencyPolicy(options.baseCurrencyCode);
+        const baseScale = Number.isFinite(basePolicy.moneyScale) ? basePolicy.moneyScale : 2;
+        const basePrecisionTolerance = baseScale <= 0
+            ? 1
+            : Number((Math.pow(10, -baseScale) * 1.5).toFixed(6));
 
         const accountIds = Array.from(new Set(lines.map(l => Number(l.account_id))));
         const validIds = accountIds.filter(id => Number.isInteger(id) && id > 0);
@@ -368,7 +428,7 @@ export class AccountingService {
         }
         const placeholders = validIds.map(() => '?').join(', ');
         const accountRows = this.db.prepare(`
-            SELECT a.id, a.code, a.is_active, a.system_role,
+            SELECT a.id, a.code, a.is_active, a.system_role, a.branch_id,
                    EXISTS(SELECT 1 FROM accounts c WHERE c.parent_id = a.id) AS has_children
             FROM accounts a
             WHERE a.id IN (${placeholders})
@@ -377,6 +437,7 @@ export class AccountingService {
             code: string;
             is_active: number;
             system_role: string | null;
+            branch_id: number | null;
             has_children: number;
         }>;
         const accountsById = new Map(accountRows.map(row => [Number(row.id), row]));
@@ -391,6 +452,16 @@ export class AccountingService {
             const account = accountsById.get(Number(line.account_id));
             if (!account) {
                 throw new Error(`Account not found for ID ${line.account_id}`);
+            }
+            if (account.branch_id !== null && account.branch_id !== undefined) {
+                if (options.branchId === null || options.branchId === undefined || Number(account.branch_id) !== Number(options.branchId)) {
+                    throw new AppError('JOURNAL_ACCOUNT_BRANCH_MISMATCH', 422, {
+                        accountId: account.id,
+                        accountCode: account.code,
+                        accountBranchId: account.branch_id,
+                        entryBranchId: options.branchId ?? null
+                    });
+                }
             }
             if (Number(account.is_active) !== 1 && options.sourceType !== 'REVERSAL') {
                 throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: `Account ${account.code} is inactive` });
@@ -411,14 +482,48 @@ export class AccountingService {
                 throw new Error('A journal line cannot contain both debit and credit amounts');
             }
 
+            if (line.base_debit !== undefined && (typeof line.base_debit !== 'number' || !Number.isFinite(line.base_debit))) {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'Base debit must be a finite number' });
+            }
+            if (line.base_credit !== undefined && (typeof line.base_credit !== 'number' || !Number.isFinite(line.base_credit))) {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'Base credit must be a finite number' });
+            }
+            if ((line.base_debit ?? 0) < 0 || (line.base_credit ?? 0) < 0) {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'Journal lines cannot contain negative base amounts' });
+            }
+
             const qDebit = quantize(rawDebit, currencyPolicy);
             const qCredit = quantize(rawCredit, currencyPolicy);
+            const expectedBaseDebit = multiplyMoney(qDebit, options.exchangeRate, basePolicy);
+            const expectedBaseCredit = multiplyMoney(qCredit, options.exchangeRate, basePolicy);
             const qBaseDebit = line.base_debit !== undefined
                 ? quantize(line.base_debit, basePolicy)
-                : multiplyMoney(qDebit, options.exchangeRate, basePolicy);
+                : expectedBaseDebit;
             const qBaseCredit = line.base_credit !== undefined
                 ? quantize(line.base_credit, basePolicy)
-                : multiplyMoney(qCredit, options.exchangeRate, basePolicy);
+                : expectedBaseCredit;
+
+            if (Number(qBaseDebit) > 0 && Number(qBaseCredit) > 0) {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'A journal line cannot contain both base debit and base credit amounts' });
+            }
+            if ((Number(qDebit) > 0 && Number(qBaseCredit) > 0) || (Number(qCredit) > 0 && Number(qBaseDebit) > 0)) {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'Base amount direction must match original debit/credit' });
+            }
+            if (line.base_debit !== undefined && Number(qDebit) === 0 && Number(qBaseDebit) > 0) {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'Base debit must be zero when original debit is zero' });
+            }
+            if (line.base_credit !== undefined && Number(qCredit) === 0 && Number(qBaseCredit) > 0) {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'Base credit must be zero when original credit is zero' });
+            }
+
+            if (!(options.isReversal || options.sourceType === 'REVERSAL')) {
+                if (line.base_debit !== undefined && Math.abs(Number(qBaseDebit) - Number(expectedBaseDebit)) > basePrecisionTolerance) {
+                    throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'Base debit does not match exchange rate conversion' });
+                }
+                if (line.base_credit !== undefined && Math.abs(Number(qBaseCredit) - Number(expectedBaseCredit)) > basePrecisionTolerance) {
+                    throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'Base credit does not match exchange rate conversion' });
+                }
+            }
 
             if (Number(qDebit) > 0 || Number(qCredit) > 0) {
                 financialLineCount += 1;
@@ -478,7 +583,9 @@ export class AccountingService {
         entry: Omit<JournalEntry, 'id' | 'posted'> & {
             branch_id?: number | null;
             reversed_of?: string | null;
+            currency_code?: string;
             base_currency_code?: string;
+            exchange_rate?: number;
             lines: Array<JournalLine & { base_debit?: number; base_credit?: number; foreign_debit?: number; foreign_credit?: number }>;
         },
         options: { allowUnbalanced?: boolean; unbalancedReason?: string | null; createdBy?: number | null } = {}
@@ -497,8 +604,18 @@ export class AccountingService {
             currencyCode: currency.currencyCode,
             baseCurrencyCode,
             exchangeRate,
-            sourceType: entry.source_type
+            sourceType: entry.source_type,
+            isReversal: Boolean((entry as any).reversed_of || entry.source_type === 'REVERSAL'),
+            branchId: entry.branch_id ?? null
         });
+
+        const reversedOf = (entry as any).reversed_of || null;
+        if (reversedOf) {
+            const targetEntry = this.db.prepare('SELECT id, posted FROM journal_entries WHERE id = ?').get(reversedOf) as { id: string; posted: number } | undefined;
+            if (!targetEntry || !targetEntry.posted) {
+                throw new AppError('JOURNAL_VALIDATION_FAILED', 422, { reason: 'reversed_of_must_reference_posted_entry' });
+            }
+        }
 
         this.assertSourceCanBeUsed(entry.source_type, entry.source_id ?? null);
 
@@ -518,6 +635,9 @@ export class AccountingService {
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
 
+        const currencyPolicy = resolveCurrencyPolicy(currency.currencyCode);
+        const basePolicy = resolveCurrencyPolicy(baseCurrencyCode);
+
         const transaction = this.db.transaction(() => {
             insertEntry.run(
                 id,
@@ -526,7 +646,7 @@ export class AccountingService {
                 0,
                 entry.source_type,
                 entry.source_id,
-                (entry as any).reversed_of || null,
+                reversedOf,
                 entry.branch_id ?? null,
                 validation.isBalanced ? null : options.unbalancedReason ?? null,
                 options.createdBy ?? null,
@@ -535,12 +655,20 @@ export class AccountingService {
                 exchangeRate
             );
             for (const line of entry.lines) {
-                const debit = Number(line.debit || 0);
-                const credit = Number(line.credit || 0);
-                const foreignDebit = line.foreign_debit !== undefined ? Number(line.foreign_debit) : debit;
-                const foreignCredit = line.foreign_credit !== undefined ? Number(line.foreign_credit) : credit;
-                const baseDebit = line.base_debit !== undefined ? Number(line.base_debit) : debit * exchangeRate;
-                const baseCredit = line.base_credit !== undefined ? Number(line.base_credit) : credit * exchangeRate;
+                const debit = Number(quantize(Number(line.debit || 0), currencyPolicy));
+                const credit = Number(quantize(Number(line.credit || 0), currencyPolicy));
+                const foreignDebit = line.foreign_debit !== undefined
+                    ? Number(quantize(Number(line.foreign_debit), currencyPolicy))
+                    : debit;
+                const foreignCredit = line.foreign_credit !== undefined
+                    ? Number(quantize(Number(line.foreign_credit), currencyPolicy))
+                    : credit;
+                const baseDebit = line.base_debit !== undefined
+                    ? Number(quantize(Number(line.base_debit), basePolicy))
+                    : Number(multiplyMoney(debit, exchangeRate, basePolicy));
+                const baseCredit = line.base_credit !== undefined
+                    ? Number(quantize(Number(line.base_credit), basePolicy))
+                    : Number(multiplyMoney(credit, exchangeRate, basePolicy));
                 insertLine.run(
                     id, line.account_id, debit, credit, line.description || '',
                     currency.currencyCode, exchangeRate,
@@ -562,9 +690,42 @@ export class AccountingService {
         } as JournalEntry;
     }
 
-    postEntry(id: string, userId?: number): void {
+    private hasJournalCancelColumns(): boolean {
+        const cols = this.db.prepare('PRAGMA table_info(journal_entries)').all() as Array<{ name: string }>;
+        return cols.some(col => col.name === 'cancelled_at');
+    }
+
+    cancelDraftEntry(id: string, userId?: number | null, reason?: string | null): void {
+        if (!this.hasJournalCancelColumns()) {
+            throw new AppError('DATABASE_UPGRADE_REQUIRED', 503, { reason: 'journal_cancel_columns_missing' });
+        }
         const entry = this.db.prepare(`
-            SELECT id, posted, source_type, source_id, currency_code, base_currency_code, exchange_rate
+            SELECT id, posted, cancelled_at
+            FROM journal_entries
+            WHERE id = ?
+        `).get(id) as { id: string; posted: number; cancelled_at?: string | null } | undefined;
+        if (!entry) throw new Error('Entry not found');
+        if (entry.posted) throw new Error('Posted journal entries cannot be cancelled; use reverseEntry instead');
+        if (entry.cancelled_at) return;
+
+        const info = this.db.prepare(`
+            UPDATE journal_entries
+            SET cancelled_at = datetime('now'),
+                cancelled_by = ?,
+                cancellation_reason = ?,
+                updated_at = datetime('now')
+            WHERE id = ? AND posted = 0 AND cancelled_at IS NULL
+        `).run(userId ?? null, reason || 'Source document cancelled', id);
+        if (info.changes !== 1) {
+            throw new Error('Unable to cancel unposted journal entry');
+        }
+    }
+
+    postEntry(id: string, userId?: number): void {
+        const hasCancel = this.hasJournalCancelColumns();
+        const entry = this.db.prepare(`
+            SELECT id, posted, source_type, source_id, reversed_of, branch_id, currency_code, base_currency_code, exchange_rate
+                   ${hasCancel ? ', cancelled_at' : ', NULL AS cancelled_at'}
             FROM journal_entries
             WHERE id = ?
         `).get(id) as {
@@ -572,12 +733,18 @@ export class AccountingService {
             posted: number;
             source_type: string;
             source_id: string | null;
+            reversed_of: string | null;
+            branch_id: number | null;
             currency_code: string;
             base_currency_code: string;
             exchange_rate: number;
+            cancelled_at?: string | null;
         } | undefined;
         if (!entry) {
             throw new Error('Entry not found');
+        }
+        if (entry.cancelled_at) {
+            throw new AppError('JOURNAL_CANCELLED', 409, { entryId: id });
         }
         if (entry.posted) {
             throw new Error('Entry is already posted');
@@ -600,7 +767,9 @@ export class AccountingService {
             currencyCode: entry.currency_code || 'SYP',
             baseCurrencyCode: entry.base_currency_code || entry.currency_code || 'SYP',
             exchangeRate: Number(entry.exchange_rate || 1),
-            sourceType: entry.source_type
+            sourceType: entry.source_type,
+            isReversal: Boolean(entry.reversed_of || entry.source_type === 'REVERSAL'),
+            branchId: entry.branch_id ?? null
         });
 
         this.assertSourceCanBeUsed(entry.source_type, entry.source_id, id);
@@ -608,17 +777,35 @@ export class AccountingService {
         const stmt = this.db.prepare(`
             UPDATE journal_entries
             SET posted = 1, posted_at = datetime('now'), posted_by = ?
-            WHERE id = ? AND posted = 0
+            WHERE id = ? AND posted = 0${hasCancel ? ' AND cancelled_at IS NULL' : ''}
         `);
         const info = stmt.run(userId ?? null, id);
         if (info.changes !== 1) {
-            throw new Error('Entry is already posted');
+            throw new AppError('JOURNAL_CANCELLED', 409, { entryId: id });
         }
     }
 
     private assertSourceCanBeUsed(sourceType: string, sourceId?: string | null, currentEntryId?: string): void {
         if (!sourceId || sourceType === 'MANUAL' || sourceType === 'REVERSAL') {
             return;
+        }
+        if (sourceType === 'POS_SALES' || sourceType === 'POS_DELIVERY_COLLECTION') {
+            const ord = this.db.prepare('SELECT status FROM orders WHERE id = ?').get(sourceId) as { status?: string } | undefined;
+            if (ord && String(ord.status) === 'VOID') {
+                throw new AppError('JOURNAL_CANCELLED', 409, {
+                    reason: 'source_order_voided',
+                    sourceType,
+                    sourceId
+                });
+            }
+        }
+        if (this.hasJournalCancelColumns() && currentEntryId) {
+            const currentCancelled = this.db.prepare(
+                'SELECT cancelled_at FROM journal_entries WHERE id = ?'
+            ).get(currentEntryId) as { cancelled_at?: string | null } | undefined;
+            if (currentCancelled?.cancelled_at) {
+                throw new AppError('JOURNAL_CANCELLED', 409, { entryId: currentEntryId });
+            }
         }
         const duplicate = this.db.prepare(`
             SELECT id
@@ -899,18 +1086,23 @@ export class AccountingService {
     }
 
     updateJournalEntry(id: string, data: { date: string; description: string; lines: JournalLine[]; unbalancedReason?: string | null; allowUnbalanced?: boolean }) {
+        const hasCancel = this.hasJournalCancelColumns();
         const entry = this.db.prepare(`
-            SELECT posted, source_type, currency_code, base_currency_code, exchange_rate
+            SELECT posted, source_type, branch_id, currency_code, base_currency_code, exchange_rate
+                   ${hasCancel ? ', cancelled_at' : ', NULL AS cancelled_at'}
             FROM journal_entries
             WHERE id = ?
         `).get(id) as {
             posted: number;
             source_type: string;
+            branch_id: number | null;
             currency_code: string;
             base_currency_code: string;
             exchange_rate: number;
+            cancelled_at?: string | null;
         } | undefined;
         if (!entry) throw new Error('Entry not found');
+        if (entry.cancelled_at) throw new AppError('JOURNAL_CANCELLED', 409, { entryId: id });
         if (entry.posted) throw new Error('Posted journal entries cannot be edited');
 
         const currencyCode = entry.currency_code || 'SYP';
@@ -925,8 +1117,12 @@ export class AccountingService {
             currencyCode,
             baseCurrencyCode,
             exchangeRate,
-            sourceType: entry.source_type
+            sourceType: entry.source_type,
+            branchId: entry.branch_id ?? null
         });
+
+        const currencyPolicy = resolveCurrencyPolicy(currencyCode);
+        const basePolicy = resolveCurrencyPolicy(baseCurrencyCode);
 
         const transaction = this.db.transaction(() => {
             this.db.prepare('UPDATE journal_entries SET date = ?, description = ?, unbalanced_reason = ?, updated_at = datetime(\'now\') WHERE id = ?')
@@ -939,14 +1135,16 @@ export class AccountingService {
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `);
             for (const line of data.lines) {
-                const debit = Number(line.debit || 0);
-                const credit = Number(line.credit || 0);
+                const debit = Number(quantize(Number(line.debit || 0), currencyPolicy));
+                const credit = Number(quantize(Number(line.credit || 0), currencyPolicy));
+                const baseDebit = Number(multiplyMoney(debit, exchangeRate, basePolicy));
+                const baseCredit = Number(multiplyMoney(credit, exchangeRate, basePolicy));
                 insertLine.run(
                     id, line.account_id, debit, credit, line.description || '',
                     currencyCode, exchangeRate,
                     debit, credit,
-                    debit * exchangeRate,
-                    credit * exchangeRate
+                    baseDebit,
+                    baseCredit
                 );
             }
         });
@@ -1078,6 +1276,7 @@ export class AccountingService {
                     COALESCE(SUM(CASE WHEN ${totalEndCond} THEN el.base_credit ELSE 0 END), 0) as total_credit
                 FROM accounts a
                 LEFT JOIN eligible_lines el ON el.account_id = a.id
+                ${filters.branchId !== undefined ? 'WHERE a.branch_id IS NULL OR a.branch_id = ?' : ''}
                 GROUP BY a.id
                 HAVING a.is_active = 1 OR COUNT(el.account_id) > 0
             )
@@ -1114,6 +1313,7 @@ export class AccountingService {
         if (endDate) queryParams.push(endDate);
         if (endDate) queryParams.push(endDate);
         if (endDate) queryParams.push(endDate);
+        if (filters.branchId !== undefined) queryParams.push(filters.branchId);
 
         const items = this.db.prepare(sql).all(...queryParams) as any[];
         const totals = items.reduce(
@@ -1144,9 +1344,15 @@ export class AccountingService {
         partyType?: string;
         partyId?: number;
     }) {
-        const account = this.db.prepare('SELECT id, code, name, type, party_type, party_id FROM accounts WHERE id = ?').get(filters.accountId) as any;
+        const account = this.db.prepare('SELECT id, code, name, type, party_type, party_id, branch_id FROM accounts WHERE id = ?').get(filters.accountId) as any;
         if (!account) {
             throw new Error('Account not found');
+        }
+        if (filters.branchId !== undefined && account.branch_id !== null && account.branch_id !== undefined && Number(account.branch_id) !== Number(filters.branchId)) {
+            throw new AppError('BRANCH_ACCESS_DENIED', 403, {
+                userBranchId: filters.branchId,
+                accountBranchId: account.branch_id
+            });
         }
         if (filters.partyType && String(account.party_type || '').toUpperCase() !== String(filters.partyType).toUpperCase()) {
             throw new Error('Account does not belong to the requested party type');

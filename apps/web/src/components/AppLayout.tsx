@@ -14,7 +14,9 @@ import {
 } from "@dms/shared";
 import { Outlet, useLocation, useNavigate, matchPath } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { useAppConfig } from "../context/AppConfigContext";
 import { useApi } from "../hooks/useApi";
+import { useConnectionStatus, type ConnectionState } from "../services/connectionStatusService";
 import { APP_ROUTES, getBreadcrumbs } from "../routes";
 import { BackButton } from "./BackButton";
 import { useBackNavigation } from "../hooks/useBackNavigation";
@@ -102,13 +104,16 @@ const writeSidebarPreferences = (
 
 export const AppLayout: React.FC = () => {
   const { user, logout, hasPermission, updateUserSettings } = useAuth();
+  const { apiUrl, runtimeConfig } = useAppConfig();
   const { theme, setTheme } = useTheme();
   const api = useApi();
   const location = useLocation();
   const navigate = useNavigate();
   const { goBack } = useBackNavigation();
-  const [healthStatus, setHealthStatus] = useState<"ok" | "down" | "loading">(
-    "loading",
+  const { state: connectionState } = useConnectionStatus(
+    apiUrl,
+    runtimeConfig.serverInstallationId,
+    Boolean(user && !user.mustChangePassword && apiUrl),
   );
   const [navigationSettings, setNavigationSettings] =
     useState<NavigationSettings>(defaultNavigationSettings);
@@ -118,13 +123,6 @@ export const AppLayout: React.FC = () => {
   const { t, i18n } = useTranslation();
   const toast = useToast();
   const sidebarPreferenceKey = `dms:sidebar:${user?.username || "anonymous"}`;
-
-  useEffect(() => {
-    if (!user || user.mustChangePassword) return;
-    api<{ status: string }>("/health")
-      .then(() => setHealthStatus("ok"))
-      .catch(() => setHealthStatus("down"));
-  }, [api, user]);
 
   useEffect(() => {
     if (!user || user.mustChangePassword) return;
@@ -337,6 +335,14 @@ export const AppLayout: React.FC = () => {
     }
   };
 
+  const connectionLabelMap: Record<ConnectionState, string> = {
+    CONNECTED: t("nav.topbar.apiOnline"),
+    RECONNECTING: t("lan.status.reconnecting"),
+    OFFLINE: t("nav.topbar.apiOffline"),
+    MAINTENANCE: t("lan.status.maintenance"),
+    IDENTITY_MISMATCH: t("lan.status.identityMismatch"),
+  };
+
   return (
     <AdminLayout
       sidebar={
@@ -432,10 +438,12 @@ export const AppLayout: React.FC = () => {
           title={t("common.appTitle")}
           actions={
             <div className="app-topbar__actions">
-              <span className={`app-health app-health--${healthStatus}`}>
-                {healthStatus === "loading" && t("nav.topbar.apiChecking")}
-                {healthStatus === "ok" && t("nav.topbar.apiOnline")}
-                {healthStatus === "down" && t("nav.topbar.apiOffline")}
+              <span
+                className={`app-health app-health--${connectionState.toLowerCase()}`}
+                role="status"
+                aria-live="polite"
+              >
+                {connectionLabelMap[connectionState]}
               </span>
               <Button
                 variant="ghost"
@@ -499,7 +507,6 @@ export const AppLayout: React.FC = () => {
                   <Sun
                     size={18}
                     style={{ color: "#F59E0B" }}
-                    className="animate-pulse"
                   />
                 ) : (
                   <Moon size={18} style={{ color: "#3B82F6" }} />

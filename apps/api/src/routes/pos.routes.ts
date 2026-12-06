@@ -12,7 +12,9 @@ import { parseBody } from './validation';
 import { MergePOSOrdersBodySchema, SplitPOSOrderBodySchema } from '@dms/shared';
 import { PermissionService } from '../services/permissionService';
 import { AccessScopeService } from '../services/accessScopeService';
+import { CurrencyService } from '../services/currencyService';
 import { AppError, sendAppError } from '../errors/errorContract';
+import { assertFinancialRequestIdentity, getOrCreateDatabaseEpoch, isProtectedFinancialMutationRoute } from '../db/databaseEpoch';
 
 const CLOSE_SESSION_ERROR_CODES: Array<[RegExp, string]> = [
     [/فرق الصندوق|سبب لفرق/, 'CASH_DIFFERENCE_REASON_REQUIRED'],
@@ -107,11 +109,62 @@ const CashMovementBodySchema = z.object({
     clientOperationUuid: z.string().uuid().optional()
 }).strict();
 
+const OperationTypeEnum = z.enum([
+    'POS_ORDER',
+    'POS_ADD_ITEMS',
+    'POS_CASH_IN',
+    'POS_CASH_OUT',
+    'POS_RETURN',
+    'POS_TABLE_SETTLEMENT',
+    'POS_DELIVERY_COLLECTION',
+    'POS_DELIVERY_BULK_COLLECTION',
+    'POS_ORDER_EDIT',
+    'POS_VOID',
+    'INVENTORY_ADJUST',
+    'INVENTORY_TRANSFER',
+    'SALES_INVOICE_CREATE',
+    'SALES_INVOICE_POST',
+    'PURCHASE_INVOICE_CREATE',
+    'PURCHASE_INVOICE_POST'
+]);
+
+const OPERATION_REQUIRED_PERMISSIONS: Record<z.infer<typeof OperationTypeEnum>, string[]> = {
+    POS_ORDER: [PERMISSIONS.POS_SALE],
+    POS_ADD_ITEMS: [PERMISSIONS.POS_SALE],
+    POS_TABLE_SETTLEMENT: [PERMISSIONS.POS_SALE],
+    POS_CASH_IN: [PERMISSIONS.POS_CASH_IN],
+    POS_CASH_OUT: [PERMISSIONS.POS_CASH_OUT],
+    POS_RETURN: [PERMISSIONS.POS_RETURN_CREATE, PERMISSIONS.POS_RETURNS],
+    POS_DELIVERY_COLLECTION: [PERMISSIONS.POS_DELIVERY_COLLECT],
+    POS_DELIVERY_BULK_COLLECTION: [PERMISSIONS.POS_DELIVERY_COLLECT],
+    POS_ORDER_EDIT: [PERMISSIONS.POS_SALE],
+    POS_VOID: [PERMISSIONS.POS_ORDER_VOID],
+    INVENTORY_ADJUST: [PERMISSIONS.INV_ADJUST],
+    INVENTORY_TRANSFER: [PERMISSIONS.INV_TRANSFER],
+    SALES_INVOICE_CREATE: [PERMISSIONS.INV_SALES_INV],
+    SALES_INVOICE_POST: [PERMISSIONS.INV_SALES_INV],
+    PURCHASE_INVOICE_CREATE: [PERMISSIONS.INV_PURCHASE],
+    PURCHASE_INVOICE_POST: [PERMISSIONS.INV_PURCHASE]
+};
+
 const DeliveryCollectionBodySchema = z.object({
     amount: z.coerce.number().positive(),
     paymentMethod: z.string().optional().default('CASH'),
     notes: optionalTextSchema,
-    sessionId: optionalTextSchema
+    sessionId: optionalTextSchema,
+    clientOperationUuid: z.string().uuid().optional()
+}).strict();
+
+const BulkDeliveryCollectionBodySchema = z.object({
+    orderIds: z.array(idSchema).min(1).max(100),
+    expectedTotals: z.array(z.object({
+        orderId: idSchema,
+        amount: z.coerce.number().positive(),
+        currencyCode: z.string().regex(/^[A-Za-z]{3}$/)
+    }).strict()).min(1).max(100),
+    sessionId: idSchema,
+    paymentMethod: z.enum(['CASH', 'CARD', 'TRANSFER']).optional().default('CASH'),
+    clientOperationUuid: z.string().uuid()
 }).strict();
 
 const ReorderPOSProductBodySchema = z.object({
@@ -122,7 +175,8 @@ const ReorderPOSProductBodySchema = z.object({
 const ManagerActionBodySchema = z.object({
     reason: optionalTextSchema,
     managerUsername: optionalTextSchema,
-    managerPassword: optionalTextSchema
+    managerPassword: optionalTextSchema,
+    clientOperationUuid: z.string().uuid().optional()
 }).strict();
 
 const TransferOrderTableBodySchema = z.object({
@@ -145,6 +199,17 @@ export async function posRoutes(fastify: FastifyInstance) {
     const db = getDB();
     const service = new POSService(db);
     const accessScope = new AccessScopeService(db);
+
+    fastify.addHook('onRequest', async (request, reply) => {
+        if (isProtectedFinancialMutationRoute(request.method, request.url) && !(request as any).__dmsEpochVerified) {
+            try {
+                assertFinancialRequestIdentity(request.headers, db);
+                (request as any).__dmsEpochVerified = true;
+            } catch (err) {
+                return sendAppError(reply, err);
+            }
+        }
+    });
 
     fastify.get('/pos/sessions/all', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SESSION_VIEW_ALL)]
@@ -193,6 +258,11 @@ export async function posRoutes(fastify: FastifyInstance) {
             return sendAppError(reply, err, 400);
         }
     });
+
+    // The order currency used for pricing, for clients whose preview must round the same way.
+    fastify.get('/pos/currency', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SALE)]
+    }, async () => new CurrencyService(db).getConfiguration());
 
     fastify.get('/pos/sessions/active', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SALE)]
@@ -286,6 +356,7 @@ export async function posRoutes(fastify: FastifyInstance) {
     });
 
     const AddItemsBodySchema = z.object({
+        sessionId: z.string().trim().min(1),
         items: z.array(z.object({
             productId: z.coerce.number().int().positive(),
             quantity: z.coerce.number().positive(),
@@ -313,17 +384,92 @@ export async function posRoutes(fastify: FastifyInstance) {
         try {
             return service.addItemsToCheck(orderId, body.items as any, userId, {
                 clientOperationUuid: body.clientOperationUuid,
-                notes: body.notes
+                notes: body.notes,
+                sessionId: body.sessionId
             });
         } catch (err: any) {
+            if (err instanceof AppError) return sendAppError(reply, err);
             reply.status(400).send({ error: err.message });
         }
     });
 
+    const assertOperationLookupPermission = (userId: number, roleId: string, opType: z.infer<typeof OperationTypeEnum>) => {
+        const requiredPerms = OPERATION_REQUIRED_PERMISSIONS[opType];
+        const allowed = new PermissionService(db).hasAnyPermission(userId, roleId, requiredPerms);
+        if (!allowed) {
+            throw new AppError('FORBIDDEN', 403, { operationType: opType });
+        }
+    };
+
+    fastify.get('/operations/:operationType/:operationId', {
+        preHandler: [authenticate]
+    }, async (request, reply) => {
+        try {
+            const parsedType = OperationTypeEnum.safeParse((request.params as any)?.operationType);
+            if (!parsedType.success) {
+                throw new AppError('VALIDATION_ERROR', 422, { reason: 'invalid_operation_type' });
+            }
+            const { operationId } = request.params as { operationId: string };
+            assertOperationLookupPermission(request.user!.userId, request.user!.role, parsedType.data);
+            const status = service.getOperationStatusForActor(operationId, request.user!.userId, parsedType.data);
+            // Identity of the answering database, so clients can bind reconciliation evidence to it.
+            const identity = db.prepare(
+                'SELECT installation_id FROM server_identity WHERE singleton_id = 1'
+            ).get() as { installation_id?: string } | undefined;
+            return {
+                ...status,
+                operationId,
+                installationId: identity?.installation_id ?? null,
+                databaseEpoch: getOrCreateDatabaseEpoch()
+            };
+        } catch (err) {
+            return sendAppError(reply, err);
+        }
+    });
+
+    fastify.get('/pos/operations/:clientOperationUuid', {
+        preHandler: [authenticate]
+    }, async (request, reply) => {
+        try {
+            const { clientOperationUuid } = request.params as { clientOperationUuid: string };
+            const query = request.query as { operationType?: string };
+            const parsedType = OperationTypeEnum.safeParse(query.operationType);
+            if (!parsedType.success) {
+                throw new AppError('VALIDATION_ERROR', 422, { reason: 'operation_type_required' });
+            }
+            assertOperationLookupPermission(request.user!.userId, request.user!.role, parsedType.data);
+            const lookup = service.getOperationStatusForActor(
+                clientOperationUuid,
+                request.user!.userId,
+                parsedType.data
+            );
+            if (!lookup.found) {
+                return reply.status(404).send({ found: false, status: 'NOT_FOUND', operationType: parsedType.data, clientOperationUuid });
+            }
+            return lookup;
+        } catch (err) {
+            return sendAppError(reply, err);
+        }
+    });
+
     const EditOrderBodySchema = z.object({
-        items: AddItemsBodySchema.shape.items,
+        items: z.array(z.object({
+            productId: z.coerce.number().int().positive(),
+            quantity: z.coerce.number().positive(),
+            note: z.string().max(500).optional().nullable(),
+            addons: z.array(z.object({
+                addonId: z.coerce.number().int().positive(),
+                quantity: z.coerce.number().positive()
+            }).strict()).max(20).optional(),
+            // The order line this item continues (keeps its original prices); null marks a new line.
+            originalLineId: z.coerce.number().int().positive().nullable().optional()
+        }).strict()).min(1).max(50),
         printNow: z.boolean().optional(),
-        printTypes: z.array(z.enum(['RECEIPT', 'KOT'])).min(1).max(2).optional()
+        printTypes: z.array(z.enum(['RECEIPT', 'KOT'])).min(1).max(2).optional(),
+        clientOperationUuid: z.string().uuid().optional(),
+        expectedTotalAmount: z.coerce.number().nonnegative().optional(),
+        expectedPaymentStatus: z.enum(['PAID', 'UNPAID']).optional(),
+        deliveryCommissionAmount: z.coerce.number().nonnegative().optional()
     }).strict();
 
     // Corrects an order's items; allowed only during the first 20 minutes after creation.
@@ -342,9 +488,14 @@ export async function posRoutes(fastify: FastifyInstance) {
             return service.editOrder(orderId, {
                 items: body.items as any,
                 printNow: body.printNow,
-                printTypes: body.printTypes
+                printTypes: body.printTypes,
+                clientOperationUuid: body.clientOperationUuid,
+                expectedTotalAmount: body.expectedTotalAmount,
+                expectedPaymentStatus: body.expectedPaymentStatus,
+                deliveryCommissionAmount: body.deliveryCommissionAmount
             }, userId);
         } catch (err: any) {
+            if (err instanceof AppError) return sendAppError(reply, err);
             reply.status(400).send({ error: err.message });
         }
     });
@@ -354,7 +505,8 @@ export async function posRoutes(fastify: FastifyInstance) {
         amount: z.coerce.number().positive().optional(),
         sessionId: z.string().min(1).optional(),
         customerId: z.coerce.number().int().positive().optional(),
-        notes: optionalTextSchema
+        notes: optionalTextSchema,
+        clientOperationUuid: z.string().uuid().optional()
     }).strict();
 
     fastify.post('/pos/orders/:orderId/settle', {
@@ -375,7 +527,8 @@ export async function posRoutes(fastify: FastifyInstance) {
                 amount: body.amount,
                 sessionId: body.sessionId,
                 customerId: body.customerId,
-                notes: body.notes
+                notes: body.notes,
+                clientOperationUuid: body.clientOperationUuid
             }, userId);
         } catch (err: any) {
             if (err instanceof AppError) return sendAppError(reply, err);
@@ -394,6 +547,7 @@ export async function posRoutes(fastify: FastifyInstance) {
         try {
             return service.splitOrder({ orderId, lines: body.lines, reason: body.reason }, userId);
         } catch (err: any) {
+            if (err instanceof AppError) return sendAppError(reply, err);
             reply.status(400).send({ error: err.message });
         }
     });
@@ -408,6 +562,7 @@ export async function posRoutes(fastify: FastifyInstance) {
         try {
             return service.mergeOrders(body, userId);
         } catch (err: any) {
+            if (err instanceof AppError) return sendAppError(reply, err);
             reply.status(400).send({ error: err.message });
         }
     });
@@ -423,6 +578,7 @@ export async function posRoutes(fastify: FastifyInstance) {
         try {
             return service.transferOrderTable(orderId, body.tableId, userId, body.notes);
         } catch (err: any) {
+            if (err instanceof AppError) return sendAppError(reply, err);
             reply.status(400).send({ error: err.message });
         }
     });
@@ -631,6 +787,58 @@ export async function posRoutes(fastify: FastifyInstance) {
         }
     });
 
+    fastify.get('/pos/orders/awaiting-delivery', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SALE)]
+    }, async (request, reply) => {
+        try {
+            const query = request.query as any;
+            const branchId = accessScope.resolveBranch(request.user!.userId, query.branchId);
+            return service.listAwaitingDeliveryOrders({ branchId, sessionId: query.sessionId });
+        } catch (err) {
+            return sendAppError(reply, err);
+        }
+    });
+
+    fastify.post('/pos/orders/:orderId/confirm-delivery', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_DELIVERY_COLLECT), auditAction('POS.ConfirmDelivery')]
+    }, async (request, reply) => {
+        const { orderId } = request.params as { orderId: string };
+        const userId = (request as any).user?.userId;
+        if (!userId) {
+            reply.status(401).send({ message: 'غير مصرح بتنفيذ العملية.' });
+            return;
+        }
+        try {
+            return service.confirmDeliveryHandover(orderId, userId);
+        } catch (err) {
+            return sendAppError(reply, err);
+        }
+    });
+
+    fastify.post('/pos/orders/collect-delivery-bulk', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_DELIVERY_COLLECT), auditAction('POS.CollectDeliveryBulk')]
+    }, async (request, reply) => {
+        const body = parseBody(BulkDeliveryCollectionBodySchema, request.body, reply);
+        if (!body) return;
+        const userId = (request as any).user?.userId;
+        if (!userId) {
+            reply.status(400).send({ error: 'User is required.' });
+            return;
+        }
+        try {
+            return service.collectDeliveryOrdersBulk({
+                orderIds: body.orderIds.map(String),
+                expectedTotals: body.expectedTotals.map(entry => ({ ...entry, orderId: String(entry.orderId) })),
+                sessionId: String(body.sessionId),
+                paymentMethod: body.paymentMethod,
+                clientOperationUuid: body.clientOperationUuid
+            }, userId);
+        } catch (err: any) {
+            if (err instanceof AppError) return sendAppError(reply, err);
+            reply.status(400).send({ error: err.message });
+        }
+    });
+
     fastify.post('/pos/orders/:orderId/collect-delivery', {
         preHandler: [authenticate, requirePermission(PERMISSIONS.POS_DELIVERY_COLLECT), auditAction('POS.CollectDelivery')]
     }, async (request, reply) => {
@@ -647,7 +855,8 @@ export async function posRoutes(fastify: FastifyInstance) {
                 amount: body.amount,
                 paymentMethod: body.paymentMethod || 'CASH',
                 notes: body.notes,
-                sessionId: body.sessionId
+                sessionId: body.sessionId,
+                clientOperationUuid: body.clientOperationUuid
             }, userId);
             AuditService.log({
                 userId,
@@ -674,9 +883,11 @@ export async function posRoutes(fastify: FastifyInstance) {
                 orderId,
                 reason: body.reason || '',
                 managerUsername: body.managerUsername,
-                managerPassword: body.managerPassword
+                managerPassword: body.managerPassword,
+                clientOperationUuid: body.clientOperationUuid
             }, userId);
         } catch (err: any) {
+            if (err instanceof AppError) return sendAppError(reply, err);
             reply.status(400).send({ error: err.message });
         }
     });
@@ -696,6 +907,7 @@ export async function posRoutes(fastify: FastifyInstance) {
                 managerPassword: body.managerPassword
             }, userId);
         } catch (err: any) {
+            if (err instanceof AppError) return sendAppError(reply, err);
             reply.status(400).send({ error: err.message });
         }
     });

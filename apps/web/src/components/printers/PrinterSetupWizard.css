@@ -3,11 +3,10 @@
     flex-direction: column;
     gap: 1.5rem;
     font-family: inherit;
-    direction: rtl;
-    text-align: right;
+    text-align: start;
     max-height: 80vh;
     overflow-y: auto;
-    padding-right: 4px;
+    padding-inline-end: 4px;
 }
 
 /* Stepper Progress Bar */

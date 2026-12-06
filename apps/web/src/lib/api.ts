@@ -241,7 +241,30 @@ const sendRequest = async <T>(
     const url = buildApiUrl(baseUrl, path);
 
     try {
-        const response = await fetch(url, createFetchOptions(options, method, token, controller.signal));
+        const requestHeaders = new Headers(options.headers || {});
+        const normalizedMethod = method.toUpperCase();
+        if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(normalizedMethod) && typeof localStorage !== 'undefined') {
+            try {
+                if (!requestHeaders.has('X-DMS-Database-Epoch')) {
+                    const rawEpoch = localStorage.getItem('dms-outbox-epoch-map');
+                    const epoch = rawEpoch ? (JSON.parse(rawEpoch) as Record<string, string>)?.[baseUrl] : null;
+                    if (typeof epoch === 'string' && epoch.trim() && epoch !== 'unknown') {
+                        requestHeaders.set('X-DMS-Database-Epoch', epoch.trim());
+                    }
+                }
+                if (!requestHeaders.has('X-DMS-Installation-Id')) {
+                    const rawInst = localStorage.getItem('dms-outbox-installation-map');
+                    const inst = rawInst ? (JSON.parse(rawInst) as Record<string, string>)?.[baseUrl] : null;
+                    if (typeof inst === 'string' && inst.trim() && inst !== 'local') {
+                        requestHeaders.set('X-DMS-Installation-Id', inst.trim());
+                    }
+                }
+            } catch {
+                // Ignore malformed localStorage cache
+            }
+        }
+        const enrichedOptions: ApiFetchOptions = { ...options, headers: requestHeaders };
+        const response = await fetch(url, createFetchOptions(enrichedOptions, method, token, controller.signal));
         const body = response.status === 204 ? {} : await parseResponseBody(response);
 
         if (!response.ok) {

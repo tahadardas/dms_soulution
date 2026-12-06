@@ -46,6 +46,22 @@ const packedModules = path.join(resourcesRoot, 'app.asar', 'node_modules');
 process.env.NODE_PATH = [unpackedModules, packedModules].join(path.delimiter);
 Module._initPaths();
 
+const tlsEnabled = runtime.tlsEnabled === true || process.env.DMS_TLS_ENABLED === 'true';
+const tlsHost = String(runtime.tlsHost || process.env.DMS_TLS_HOST || '127.0.0.1').trim() || '127.0.0.1';
+const tlsKeyPath = String(runtime.tlsKeyPath || process.env.DMS_TLS_KEY_PATH || '').trim();
+const tlsCertPath = String(runtime.tlsCertPath || process.env.DMS_TLS_CERT_PATH || '').trim();
+const tlsCaPath = String(runtime.tlsCaPath || process.env.DMS_TLS_CA_PATH || '').trim();
+if (tlsEnabled && (!tlsKeyPath || !tlsCertPath || !fs.existsSync(tlsKeyPath) || !fs.existsSync(tlsCertPath))) {
+    fail('DMS HOST TLS is enabled but valid TLS key/certificate files were not found.');
+}
+const protocol = tlsEnabled ? 'https' : 'http';
+const corsOrigins = new Set([
+    'dms-app://bundle',
+    `${protocol}://127.0.0.1:${port}`,
+    `${protocol}://localhost:${port}`,
+    `${protocol}://${tlsHost}:${port}`
+]);
+
 Object.assign(process.env, {
     DMS_PORT: String(port),
     DMS_HOST: '0.0.0.0',
@@ -55,13 +71,17 @@ Object.assign(process.env, {
     NODE_ENV: 'production',
     JWT_SECRET: secrets.jwtSecret,
     REFRESH_SECRET: secrets.refreshSecret,
-    DMS_CORS_ORIGINS: `dms-app://bundle,http://127.0.0.1:${port},http://localhost:${port}`,
+    DMS_CORS_ORIGINS: Array.from(corsOrigins).join(','),
     DMS_DESKTOP: 'true',
     DMS_APP_VERSION: String(runtime.version || '0.0.0'),
     DMS_INSTALLATION_MODE: 'HOST',
     DMS_SERVE_WEB: 'true',
     DMS_ENABLE_LEGACY_ROOT_ROUTES: 'false',
-    DMS_WEB_DIST: path.join(resourcesRoot, 'web-dist')
+    DMS_WEB_DIST: path.join(resourcesRoot, 'web-dist'),
+    DMS_TLS_ENABLED: tlsEnabled ? 'true' : 'false',
+    ...(tlsKeyPath ? { DMS_TLS_KEY_PATH: tlsKeyPath } : {}),
+    ...(tlsCertPath ? { DMS_TLS_CERT_PATH: tlsCertPath } : {}),
+    ...(tlsCaPath ? { DMS_TLS_CA_PATH: tlsCaPath } : {})
 });
 
 require(path.join(resourcesRoot, 'api', 'dist', 'index.js'));
