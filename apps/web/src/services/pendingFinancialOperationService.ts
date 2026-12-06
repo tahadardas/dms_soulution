@@ -103,6 +103,8 @@ const DEFINITE_PRE_COMMIT_REJECTION_CODES = new Set([
     'COURIER_NOT_FOUND',
     'CUSTOMER_NOT_FOUND',
     'ORDER_NOT_FOUND',
+    // The server re-checked every order before touching any and rolled the whole batch back.
+    'BULK_COLLECTION_STALE',
     'COUPON_INVALID_OR_EXPIRED',
     'COUPON_LIMIT_EXCEEDED',
     'DISCOUNT_LIMIT_EXCEEDED',

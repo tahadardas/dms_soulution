@@ -77,6 +77,31 @@ export interface PendingDeliveryOrder {
     customer_name?: string;
     customer_phone?: string;
     items_count: number;
+    /** What is still owed (order value minus completed payments); absent on older servers. */
+    outstanding_amount?: number;
+    currency_code?: string;
+}
+
+export interface PendingDeliveryTotal {
+    currencyCode: string;
+    orderCount: number;
+    totalOutstanding: number;
+}
+
+export interface PendingDeliverySummary {
+    orderCount: number;
+    /** Null when the orders span several currencies; those are never added together. */
+    totalOutstanding: number | null;
+    totalsByCurrency: PendingDeliveryTotal[];
+}
+
+export interface BulkDeliveryCollectionResult {
+    success: boolean;
+    batchId: string;
+    collectedCount: number;
+    totalCollected: number | null;
+    totalsByCurrency: PendingDeliveryTotal[];
+    idempotent?: boolean;
 }
 
 export interface ReturnRecord {

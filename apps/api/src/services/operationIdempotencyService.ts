@@ -190,6 +190,7 @@ export class OperationIdempotencyService {
             'POS_CASH_OUT',
             'POS_TABLE_SETTLEMENT',
             'POS_DELIVERY_COLLECTION',
+            'POS_DELIVERY_BULK_COLLECTION',
             'POS_VOID'
         ]).has(scope.operationType);
 

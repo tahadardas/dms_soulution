@@ -117,6 +117,7 @@ const OperationTypeEnum = z.enum([
     'POS_RETURN',
     'POS_TABLE_SETTLEMENT',
     'POS_DELIVERY_COLLECTION',
+    'POS_DELIVERY_BULK_COLLECTION',
     'POS_VOID',
     'INVENTORY_ADJUST',
     'INVENTORY_TRANSFER',
@@ -134,6 +135,7 @@ const OPERATION_REQUIRED_PERMISSIONS: Record<z.infer<typeof OperationTypeEnum>, 
     POS_CASH_OUT: [PERMISSIONS.POS_CASH_OUT],
     POS_RETURN: [PERMISSIONS.POS_RETURN_CREATE, PERMISSIONS.POS_RETURNS],
     POS_DELIVERY_COLLECTION: [PERMISSIONS.POS_DELIVERY_COLLECT],
+    POS_DELIVERY_BULK_COLLECTION: [PERMISSIONS.POS_DELIVERY_COLLECT],
     POS_VOID: [PERMISSIONS.POS_ORDER_VOID],
     INVENTORY_ADJUST: [PERMISSIONS.INV_ADJUST],
     INVENTORY_TRANSFER: [PERMISSIONS.INV_TRANSFER],
@@ -149,6 +151,18 @@ const DeliveryCollectionBodySchema = z.object({
     notes: optionalTextSchema,
     sessionId: optionalTextSchema,
     clientOperationUuid: z.string().uuid().optional()
+}).strict();
+
+const BulkDeliveryCollectionBodySchema = z.object({
+    orderIds: z.array(idSchema).min(1).max(100),
+    expectedTotals: z.array(z.object({
+        orderId: idSchema,
+        amount: z.coerce.number().positive(),
+        currencyCode: z.string().regex(/^[A-Za-z]{3}$/)
+    }).strict()).min(1).max(100),
+    sessionId: idSchema,
+    paymentMethod: z.enum(['CASH', 'CARD', 'TRANSFER']).optional().default('CASH'),
+    clientOperationUuid: z.string().uuid()
 }).strict();
 
 const ReorderPOSProductBodySchema = z.object({
@@ -749,6 +763,30 @@ export async function posRoutes(fastify: FastifyInstance) {
             });
         } catch (err) {
             return sendAppError(reply, err);
+        }
+    });
+
+    fastify.post('/pos/orders/collect-delivery-bulk', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_DELIVERY_COLLECT), auditAction('POS.CollectDeliveryBulk')]
+    }, async (request, reply) => {
+        const body = parseBody(BulkDeliveryCollectionBodySchema, request.body, reply);
+        if (!body) return;
+        const userId = (request as any).user?.userId;
+        if (!userId) {
+            reply.status(400).send({ error: 'User is required.' });
+            return;
+        }
+        try {
+            return service.collectDeliveryOrdersBulk({
+                orderIds: body.orderIds.map(String),
+                expectedTotals: body.expectedTotals.map(entry => ({ ...entry, orderId: String(entry.orderId) })),
+                sessionId: String(body.sessionId),
+                paymentMethod: body.paymentMethod,
+                clientOperationUuid: body.clientOperationUuid
+            }, userId);
+        } catch (err: any) {
+            if (err instanceof AppError) return sendAppError(reply, err);
+            reply.status(400).send({ error: err.message });
         }
     });
 

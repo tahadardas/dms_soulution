@@ -116,6 +116,10 @@ const PROTECTED_FINANCIAL_ROUTE_PATTERNS: Array<{ methods: ReadonlyArray<string>
     },
     {
         methods: ['POST'],
+        pattern: /^\/pos\/orders\/collect-delivery-bulk$/
+    },
+    {
+        methods: ['POST'],
         pattern: /^\/pos\/(returns|cash-in|cash-out)$/
     },
     {
