@@ -460,7 +460,8 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                         {t('pos.paymentDeferredHint', 'لا يُسجَّل أي قبض الآن. تُحدَّد وسيلة الدفع عند التحصيل.')}
                     </div>
                 )}
-                <div className="pos-cart__payment-method" hidden={paymentDeferred}>
+                {!paymentDeferred && (
+                <div className="pos-cart__payment-method">
                     {methods.map((method) => (
                         <button
                             type="button"
@@ -476,6 +477,7 @@ export const CartPanel: React.FC<CartPanelProps> = ({
                         </button>
                     ))}
                 </div>
+                )}
 
                 <div className="pos-cart__summary" data-tour="pos-cart-summary">
                     <div className="pos-cart__summary-row">
