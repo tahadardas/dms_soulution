@@ -200,7 +200,13 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     const [notes, setNotes] = useState<string[]>([]);
     const [orderType, setOrderTypeState] = useState<OrderType>('TAKEAWAY');
     const orderTypeRef = useRef<OrderType>('TAKEAWAY');
-    const [paymentMode, setPaymentMode] = useState<'PAY_NOW' | 'PAY_LATER'>('PAY_NOW');
+    const [paymentMode, setPaymentModeState] = useState<'PAY_NOW' | 'PAY_LATER'>('PAY_NOW');
+    const setPaymentMode = useCallback((mode: 'PAY_NOW' | 'PAY_LATER') => {
+        setPaymentModeState(mode);
+        // Pay later means no money is booked now, so a payment method chosen for "pay now" (card,
+        // transfer, credit) must not travel with it; the method is chosen at collection.
+        if (mode === 'PAY_LATER') setPaymentMethod('CASH');
+    }, []);
     const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CARD' | 'TRANSFER' | 'CREDIT'>('CASH');
     const [customerId, setCustomerId] = useState<number | null>(null);
     const [selectedCustomer, setSelectedCustomer] = useState<SelectedPOSCustomer | null>(null);

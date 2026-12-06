@@ -18,6 +18,12 @@ describe('save order label', () => {
         expect(label('DINE_IN', 'PAY_LATER')).toBe('pos.toolbar.saveDineInCheck');
         expect(label('DINE_IN', 'PAY_NOW')).toBe('pos.toolbar.save');
     });
+    it('says sale on account for a credit sale on delivery and dine-in when it is paid now', () => {
+        expect(label('DELIVERY', 'PAY_NOW', 'CREDIT')).toBe('pos.toolbar.saveOnAccount');
+        expect(label('DINE_IN', 'PAY_NOW', 'CREDIT')).toBe('pos.toolbar.saveOnAccount');
+        expect(label('DINE_IN', 'PAY_LATER', 'CREDIT')).toBe('pos.toolbar.saveDineInCheck');
+        expect(label('PHONE_PICKUP', 'PAY_LATER', 'CREDIT')).toBe('pos.toolbar.savePhonePickup');
+    });
     it('only says sale on account for a real credit sale', () => {
         expect(label('TAKEAWAY', 'PAY_NOW', 'CREDIT')).toBe('pos.toolbar.saveOnAccount');
     });

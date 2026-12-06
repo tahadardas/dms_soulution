@@ -12,6 +12,7 @@ export type FinancialOperationType =
     | 'POS_TABLE_SETTLEMENT'
     | 'POS_DELIVERY_COLLECTION'
     | 'POS_DELIVERY_BULK_COLLECTION'
+    | 'POS_ORDER_EDIT'
     | 'POS_VOID'
     | 'INVENTORY_ADJUST'
     | 'INVENTORY_TRANSFER'

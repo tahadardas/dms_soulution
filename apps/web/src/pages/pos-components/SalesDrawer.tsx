@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { parseServerDate } from '../../lib/serverDate';
 import { Button } from '@dms/ui';
 import { ArrowRight, Eye, RotateCcw } from 'lucide-react';
@@ -32,23 +32,29 @@ export const SalesDrawer: React.FC<SalesDrawerProps> = ({
     const [error, setError] = useState('');
     const [viewOrderId, setViewOrderId] = useState<string | null>(null);
 
+    // Only the newest request may write state; closing the drawer invalidates whatever is in flight.
+    const loadSeqRef = useRef(0);
     const loadOrders = useCallback(async () => {
+        const seq = ++loadSeqRef.current;
         setLoading(true);
         setError('');
         try {
             const sessionParam = sessionId ? `&sessionId=${sessionId}` : '';
             const data = await api<{ items: Order[] }>(`/pos/orders?pageSize=50${sessionParam}`);
-            setOrders(data.items || []);
+            if (seq === loadSeqRef.current) setOrders(data.items || []);
         } catch (err: any) {
-            setError(err?.message || t('errors.pos.loadOrderFailed'));
+            if (seq === loadSeqRef.current) setError(err?.message || t('errors.pos.loadOrderFailed'));
         } finally {
-            setLoading(false);
+            if (seq === loadSeqRef.current) setLoading(false);
         }
     }, [api, sessionId, t]);
 
     useEffect(() => {
         if (isOpen) void loadOrders();
-        else setViewOrderId(null);
+        else {
+            loadSeqRef.current += 1;
+            setViewOrderId(null);
+        }
     }, [isOpen, loadOrders]);
 
     const handleOrderReplaced = (replacement: OrderReplacement) => {

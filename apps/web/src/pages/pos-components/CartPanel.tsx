@@ -220,6 +220,8 @@ export const CartPanel: React.FC<CartPanelProps> = ({
     };
 
     const methods: Array<'CASH' | 'CARD' | 'TRANSFER' | 'CREDIT'> = ['CASH', 'CARD', 'TRANSFER'];
+    // Delivery saved for later and phone pick-up are collected later: no payment method applies yet.
+    const paymentDeferred = orderType === 'PHONE_PICKUP' || (orderType === 'DELIVERY' && paymentMode === 'PAY_LATER');
     if (customerId) methods.push('CREDIT');
 
     const allowDiscount = posSettings.allowDiscounts !== false;
@@ -453,7 +455,12 @@ export const CartPanel: React.FC<CartPanelProps> = ({
             </div>
 
             <div className="pos-cart__footer">
-                <div className="pos-cart__payment-method">
+                {paymentDeferred && (
+                    <div className="pos-cart__payment-deferred" role="note">
+                        {t('pos.paymentDeferredHint', 'لا يُسجَّل أي قبض الآن. تُحدَّد وسيلة الدفع عند التحصيل.')}
+                    </div>
+                )}
+                <div className="pos-cart__payment-method" hidden={paymentDeferred}>
                     {methods.map((method) => (
                         <button
                             type="button"

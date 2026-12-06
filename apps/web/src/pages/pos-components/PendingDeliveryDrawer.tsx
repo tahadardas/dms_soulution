@@ -11,7 +11,8 @@ import {
     PendingDeliveryOrder,
     PendingDeliverySummary,
     PendingDeliveryTotal,
-    BulkDeliveryCollectionResult
+    BulkDeliveryCollectionResult,
+    AwaitingDeliveryOrder
 } from '../../types/orders';
 import { formatMoney } from '../../utils/format';
 import { useCan } from '../../hooks/useCan';
@@ -82,25 +83,65 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
     const [pendingCollectOp, setPendingCollectOp] = useState<PendingFinancialOperation | null>(null);
     const collectLockRef = useRef<boolean>(false);
 
+    // Only the newest request may write state; closing the drawer invalidates whatever is in flight.
+    const fetchSeqRef = useRef(0);
+    const [awaitingHandover, setAwaitingHandover] = useState<AwaitingDeliveryOrder[]>([]);
+    const [handoverBusyIds, setHandoverBusyIds] = useState<Set<string>>(new Set());
+    const handoverLockRef = useRef<Set<string>>(new Set());
+
     const fetchOrders = useCallback(async () => {
         if (!session?.id) return;
+        const seq = ++fetchSeqRef.current;
         setLoading(true);
         setError('');
         try {
             const data = await api<{ items: PendingDeliveryOrder[]; summary?: PendingDeliverySummary }>(
                 '/pos/orders/pending-delivery'
             );
+            if (seq !== fetchSeqRef.current) return;
             const items = data.items || [];
             setOrders(items);
             setSummary(data.summary ?? null);
             // Keep only exclusions that still refer to a listed order.
             setExcludedIds(previous => new Set(Array.from(previous).filter(id => items.some(order => order.id === id))));
+            try {
+                const awaiting = await api<{ items: AwaitingDeliveryOrder[] }>('/pos/orders/awaiting-delivery');
+                if (seq === fetchSeqRef.current) setAwaitingHandover(awaiting.items || []);
+            } catch {
+                // Older servers do not have the handover list; the collection list is unaffected.
+                if (seq === fetchSeqRef.current) setAwaitingHandover([]);
+            }
         } catch (err: any) {
+            if (seq !== fetchSeqRef.current) return;
             setError(err?.message || t('pos.pendingOrders.loadFailed'));
         } finally {
-            setLoading(false);
+            if (seq === fetchSeqRef.current) setLoading(false);
         }
     }, [api, session?.id, t]);
+
+    const handleConfirmHandover = async (orderId: string) => {
+        if (handoverLockRef.current.has(orderId)) return;
+        handoverLockRef.current.add(orderId);
+        setHandoverBusyIds(previous => new Set(previous).add(orderId));
+        try {
+            await api(`/pos/orders/${orderId}/confirm-delivery`, { method: 'POST', body: JSON.stringify({}) });
+            setAwaitingHandover(previous => previous.filter(order => order.id !== orderId));
+            toast.success(t('pos.pendingOrders.handoverConfirmed', 'تم تأكيد تسليم الطلب.'));
+        } catch (err: any) {
+            toast.error(err?.message || t('pos.pendingOrders.handoverFailed', 'تعذر تأكيد التسليم.'));
+        } finally {
+            handoverLockRef.current.delete(orderId);
+            setHandoverBusyIds(previous => {
+                const next = new Set(previous);
+                next.delete(orderId);
+                return next;
+            });
+        }
+    };
+
+    useEffect(() => {
+        if (!isOpen) fetchSeqRef.current += 1;
+    }, [isOpen]);
 
     useEffect(() => {
         if (isOpen) {
@@ -121,14 +162,23 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
     // refresh the pending list (the cancelled order disappears) and the session stats/inventory.
     const handleOrderReplaced = useCallback((replacement: OrderReplacement) => {
         setViewOrderId(replacement.replacementOrderId);
+        // The cashier's exclusion follows the order to its replacement; a replacement of an order that
+        // was selected stays selected (it is never excluded automatically).
         setExcludedIds(previous => {
             const next = new Set(previous);
-            next.delete(replacement.originalOrderId);
+            const wasExcluded = next.delete(replacement.originalOrderId);
+            if (wasExcluded) next.add(replacement.replacementOrderId);
             return next;
         });
+        // A bulk confirmation that was open showed the old amounts: it must be confirmed again.
+        if (bulkConfirmOpen) {
+            setBulkConfirmOpen(false);
+            setBulkAcknowledged(false);
+            setBulkError(t('pos.pendingOrders.bulkStale'));
+        }
         void fetchOrders();
         onCompleted?.();
-    }, [fetchOrders, onCompleted]);
+    }, [bulkConfirmOpen, fetchOrders, onCompleted, t]);
 
     const formatTotals = useCallback((totals: PendingDeliveryTotal[]) => (
         totals.length === 0
@@ -599,6 +649,30 @@ export const PendingDeliveryDrawer: React.FC<PendingDeliveryDrawerProps> = ({ is
                         </Button>
                     </div>
                     {bulkError && <div className="pos-pending-error" role="alert">{bulkError}</div>}
+                    {awaitingHandover.length > 0 && (
+                        <section className="pos-handover" aria-label={t('pos.pendingOrders.awaitingHandover', 'مدفوعة بانتظار التسليم')}>
+                            <h4>{t('pos.pendingOrders.awaitingHandover', 'مدفوعة بانتظار التسليم')} ({awaitingHandover.length})</h4>
+                            <small>{t('pos.pendingOrders.awaitingHandoverHint', 'هذه الطلبات مدفوعة؛ لا يوجد مبلغ للتحصيل، فقط تأكيد وصولها للزبون.')}</small>
+                            <ul>
+                                {awaitingHandover.map(order => (
+                                    <li key={order.id}>
+                                        <span dir="ltr">{order.order_number}</span>
+                                        <span>{order.customer_name || order.delivery_person_name || '—'}</span>
+                                        {canCollectDelivery && (
+                                            <Button
+                                                type="button"
+                                                variant="secondary"
+                                                disabled={handoverBusyIds.has(order.id)}
+                                                onClick={() => void handleConfirmHandover(order.id)}
+                                            >
+                                                {t('pos.pendingOrders.confirmHandover', 'تأكيد التسليم')}
+                                            </Button>
+                                        )}
+                                    </li>
+                                ))}
+                            </ul>
+                        </section>
+                    )}
                     <div className="pos-order-grid">
                         {orders.map((order) => (
                             <article key={order.id} className="pos-order-card">

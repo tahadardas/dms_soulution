@@ -1692,6 +1692,7 @@
     "startSession": "بدء جلسة",
     "stationSettings": "إعدادات المحطة",
     "submitOrder": "إرسال الطلب",
+    "paymentDeferredHint": "لا يُسجَّل أي قبض الآن. تُحدَّد وسيلة الدفع عند التحصيل.",
     "lineNote": "ملاحظة المنتج",
     "lineNotePlaceholder": "أضف ملاحظة...",
     "managerApproval": "موافقة المدير",

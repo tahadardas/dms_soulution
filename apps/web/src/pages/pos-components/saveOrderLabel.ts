@@ -20,13 +20,16 @@ export interface SaveLabelInput {
  * the POS sends: delivery and phone pick-up saved for later are never described as a sale on account.
  */
 export function resolveSaveLabelKey({ orderType, paymentMode, paymentMethod }: SaveLabelInput): SaveLabelKey {
-    if (orderType === 'DELIVERY') {
-        return paymentMode === 'PAY_NOW' ? 'pos.toolbar.saveDeliveryPaid' : 'pos.toolbar.saveDelivery';
-    }
     if (orderType === 'PHONE_PICKUP') return 'pos.toolbar.savePhonePickup';
-    if (orderType === 'DINE_IN') {
-        return paymentMode === 'PAY_LATER' ? 'pos.toolbar.saveDineInCheck' : 'pos.toolbar.save';
+    const onAccount = paymentMethod === 'CREDIT' && paymentMode === 'PAY_NOW';
+    if (orderType === 'DELIVERY') {
+        if (paymentMode === 'PAY_LATER') return 'pos.toolbar.saveDelivery';
+        return onAccount ? 'pos.toolbar.saveOnAccount' : 'pos.toolbar.saveDeliveryPaid';
     }
-    if (paymentMethod === 'CREDIT' && paymentMode === 'PAY_NOW') return 'pos.toolbar.saveOnAccount';
+    if (orderType === 'DINE_IN') {
+        if (paymentMode === 'PAY_LATER') return 'pos.toolbar.saveDineInCheck';
+        return onAccount ? 'pos.toolbar.saveOnAccount' : 'pos.toolbar.save';
+    }
+    if (onAccount) return 'pos.toolbar.saveOnAccount';
     return orderType === 'TAKEAWAY' ? 'pos.toolbar.saveTakeaway' : 'pos.toolbar.save';
 }

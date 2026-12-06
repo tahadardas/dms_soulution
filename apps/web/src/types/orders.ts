@@ -60,6 +60,14 @@ export interface OrderDetail extends Omit<Order, 'notes'> {
     customer_name_snapshot?: string;
     customer_phone_snapshot?: string;
     currency_code?: string;
+    session_id?: string;
+    discount_input_value?: number | null;
+    discount_rule_id?: number | null;
+    coupon_id?: number | null;
+    delivery_courier_id?: number | null;
+    delivery_commission_type?: string | null;
+    delivery_commission_value?: number | null;
+    delivery_commission_amount?: number | null;
     edit?: { editable: boolean; windowMinutes: number; remainingSeconds: number; reason: string | null };
 }
 
@@ -80,6 +88,19 @@ export interface PendingDeliveryOrder {
     /** What is still owed (order value minus completed payments); absent on older servers. */
     outstanding_amount?: number;
     currency_code?: string;
+}
+
+/** A prepaid delivery that has not been handed over yet: nothing is owed, only the handover is pending. */
+export interface AwaitingDeliveryOrder {
+    id: string;
+    order_number: string;
+    created_at: string;
+    total: number;
+    currency_code?: string;
+    payment_method?: string;
+    customer_name?: string;
+    delivery_person_name?: string;
+    delivery_address?: string;
 }
 
 export interface PendingDeliveryTotal {

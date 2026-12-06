@@ -46,7 +46,7 @@ const REQUIRED_DMS_TABLES = [
     'products'
 ] as const;
 
-const MAX_SUPPORTED_MIGRATION_VERSION = 79;
+const MAX_SUPPORTED_MIGRATION_VERSION = 80;
 
 export function getRestoreManifestPath(dbPath: string): string {
     return `${dbPath}.restore-manifest.json`;

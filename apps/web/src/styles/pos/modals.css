@@ -1245,3 +1245,36 @@ textarea.pos-operation-input {
     grid-column: 1;
   }
 }
+
+.pos-handover {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--pos-border);
+  border-radius: var(--pos-radius-lg);
+  background: var(--pos-surface);
+}
+
+.pos-handover h4 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.pos-handover ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pos-handover li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}

@@ -1692,6 +1692,7 @@
     "startSession": "Start Session",
     "stationSettings": "Station Settings",
     "submitOrder": "Submit Order",
+    "paymentDeferredHint": "No payment is recorded now. The payment method is chosen at collection.",
     "lineNote": "Line Note",
     "lineNotePlaceholder": "Add note...",
     "managerApproval": "Manager Approval",

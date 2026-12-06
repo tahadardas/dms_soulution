@@ -860,3 +860,12 @@
   color: var(--pos-text-tertiary);
   padding: 4px;
 }
+
+.pos-cart__payment-deferred {
+  padding: 8px 12px;
+  border-radius: var(--pos-radius-md, 8px);
+  background: var(--pos-warning-light);
+  color: var(--pos-text-primary);
+  font-size: 13px;
+  line-height: 1.4;
+}

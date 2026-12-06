@@ -118,6 +118,7 @@ const OperationTypeEnum = z.enum([
     'POS_TABLE_SETTLEMENT',
     'POS_DELIVERY_COLLECTION',
     'POS_DELIVERY_BULK_COLLECTION',
+    'POS_ORDER_EDIT',
     'POS_VOID',
     'INVENTORY_ADJUST',
     'INVENTORY_TRANSFER',
@@ -136,6 +137,7 @@ const OPERATION_REQUIRED_PERMISSIONS: Record<z.infer<typeof OperationTypeEnum>, 
     POS_RETURN: [PERMISSIONS.POS_RETURN_CREATE, PERMISSIONS.POS_RETURNS],
     POS_DELIVERY_COLLECTION: [PERMISSIONS.POS_DELIVERY_COLLECT],
     POS_DELIVERY_BULK_COLLECTION: [PERMISSIONS.POS_DELIVERY_COLLECT],
+    POS_ORDER_EDIT: [PERMISSIONS.POS_SALE],
     POS_VOID: [PERMISSIONS.POS_ORDER_VOID],
     INVENTORY_ADJUST: [PERMISSIONS.INV_ADJUST],
     INVENTORY_TRANSFER: [PERMISSIONS.INV_TRANSFER],
@@ -451,9 +453,23 @@ export async function posRoutes(fastify: FastifyInstance) {
     });
 
     const EditOrderBodySchema = z.object({
-        items: AddItemsBodySchema.shape.items,
+        items: z.array(z.object({
+            productId: z.coerce.number().int().positive(),
+            quantity: z.coerce.number().positive(),
+            note: z.string().max(500).optional().nullable(),
+            addons: z.array(z.object({
+                addonId: z.coerce.number().int().positive(),
+                quantity: z.coerce.number().positive()
+            }).strict()).max(20).optional(),
+            // The order line this item continues (keeps its original prices); null marks a new line.
+            originalLineId: z.coerce.number().int().positive().nullable().optional()
+        }).strict()).min(1).max(50),
         printNow: z.boolean().optional(),
-        printTypes: z.array(z.enum(['RECEIPT', 'KOT'])).min(1).max(2).optional()
+        printTypes: z.array(z.enum(['RECEIPT', 'KOT'])).min(1).max(2).optional(),
+        clientOperationUuid: z.string().uuid().optional(),
+        expectedTotalAmount: z.coerce.number().nonnegative().optional(),
+        expectedPaymentStatus: z.enum(['PAID', 'UNPAID']).optional(),
+        deliveryCommissionAmount: z.coerce.number().nonnegative().optional()
     }).strict();
 
     // Corrects an order's items; allowed only during the first 20 minutes after creation.
@@ -472,9 +488,14 @@ export async function posRoutes(fastify: FastifyInstance) {
             return service.editOrder(orderId, {
                 items: body.items as any,
                 printNow: body.printNow,
-                printTypes: body.printTypes
+                printTypes: body.printTypes,
+                clientOperationUuid: body.clientOperationUuid,
+                expectedTotalAmount: body.expectedTotalAmount,
+                expectedPaymentStatus: body.expectedPaymentStatus,
+                deliveryCommissionAmount: body.deliveryCommissionAmount
             }, userId);
         } catch (err: any) {
+            if (err instanceof AppError) return sendAppError(reply, err);
             reply.status(400).send({ error: err.message });
         }
     });
@@ -761,6 +782,34 @@ export async function posRoutes(fastify: FastifyInstance) {
                 branchId,
                 sessionId: query.sessionId
             });
+        } catch (err) {
+            return sendAppError(reply, err);
+        }
+    });
+
+    fastify.get('/pos/orders/awaiting-delivery', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_SALE)]
+    }, async (request, reply) => {
+        try {
+            const query = request.query as any;
+            const branchId = accessScope.resolveBranch(request.user!.userId, query.branchId);
+            return service.listAwaitingDeliveryOrders({ branchId, sessionId: query.sessionId });
+        } catch (err) {
+            return sendAppError(reply, err);
+        }
+    });
+
+    fastify.post('/pos/orders/:orderId/confirm-delivery', {
+        preHandler: [authenticate, requirePermission(PERMISSIONS.POS_DELIVERY_COLLECT), auditAction('POS.ConfirmDelivery')]
+    }, async (request, reply) => {
+        const { orderId } = request.params as { orderId: string };
+        const userId = (request as any).user?.userId;
+        if (!userId) {
+            reply.status(401).send({ message: 'غير مصرح بتنفيذ العملية.' });
+            return;
+        }
+        try {
+            return service.confirmDeliveryHandover(orderId, userId);
         } catch (err) {
             return sendAppError(reply, err);
         }

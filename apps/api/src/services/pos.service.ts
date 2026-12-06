@@ -42,6 +42,22 @@ interface CommittedOrderResult {
     shouldEmitCreatedEvent: boolean;
 }
 
+/**
+ * Pricing and discount terms an edited order must keep. Only editOrder supplies this; the normal
+ * sale path never does, so new sales are always priced from the current catalogue.
+ */
+interface EditOrderContext {
+    pricing: Map<number, {
+        baseUnitPrice: number;
+        addons: Map<number, { name: string; unitPrice: number }>;
+    }>;
+    resolveDiscount: (subtotal: number) => { value: number; type: 'PERCENTAGE' | 'FIXED' } | null;
+}
+
+type EditDiscountPlan =
+    | { ok: true; resolve: EditOrderContext['resolveDiscount']; couponId: number | null; couponCode: string | null }
+    | { ok: false; reason: string };
+
 // The database stores UTC ("YYYY-MM-DD HH:MM:SS"). Printed papers show the clock of the
 // computer the program runs on, so convert with the machine's own time zone.
 const parseDbTimestamp = (value: unknown): Date | null => {
@@ -110,6 +126,8 @@ interface CreateOrderDTO {
     deliveryCourierOneTime?: boolean;
     deliveryCommissionAmount?: number;
     deliveryCommissionType?: 'NONE' | 'FIXED_PER_ORDER' | 'PERCENT_OF_ORDER' | 'MANUAL';
+    /** Rate (percent) or fixed value the commission is priced with; absent means "use the courier's setting". */
+    deliveryCommissionValue?: number;
     sourceDocumentType?: string;
     sourceDocumentId?: string;
     printNow?: boolean;
@@ -303,6 +321,14 @@ export class POSService {
         }
         if (paymentMethod === 'CREDIT' && !data.customerId) {
             throw new Error('اختيار العميل مطلوب عند البيع على الحساب.');
+        }
+        // A deferred delivery / phone order is collected later: it cannot also be booked as a credit
+        // sale now. The payment method of such an order is chosen when the money is collected.
+        if (
+            data.paymentMethod === 'CREDIT'
+            && (orderType === 'PHONE_PICKUP' || (orderType === 'DELIVERY' && paymentMode === 'PAY_LATER'))
+        ) {
+            throw new AppError('VALIDATION_ERROR', 422, { reason: 'credit_conflicts_with_deferred_order' });
         }
         if (Number(data.discountAmount || 0) < 0) {
             throw new Error('قيمة الخصم لا يمكن أن تكون سالبة.');
@@ -2326,7 +2352,8 @@ export class POSService {
     private createOrderInternal(
         data: CreateOrderDTO,
         userId: number,
-        canonicalRequestForHash: CreateOrderDTO = data
+        canonicalRequestForHash: CreateOrderDTO = data,
+        editContext?: EditOrderContext
     ): CommittedOrderResult {
         if (!data.items || data.items.length === 0) {
             throw new AppError('VALIDATION_ERROR', 422, { reason: 'empty_order_items' });
@@ -2428,8 +2455,10 @@ export class POSService {
 
             const orderStatus = isDeferredPending ? 'PENDING_DELIVERY' : (isDineInPending ? 'OPEN_CHECK' : 'COMPLETED');
             const paymentStatus = isUnpaidPending ? 'UNPAID' : 'PAID';
+            // Payment and fulfilment are independent: a prepaid delivery is still out for delivery
+            // until the handover is confirmed.
             const deliveryStatus = orderType === 'DELIVERY'
-                ? (isDeliveryPending ? 'OUT_FOR_DELIVERY' : 'DELIVERED')
+                ? 'OUT_FOR_DELIVERY'
                 : orderType === 'PHONE_PICKUP'
                     ? 'AWAITING_PICKUP'
                     : null;
@@ -2564,10 +2593,11 @@ export class POSService {
                 ) VALUES (?, ?, ?, ?, ?, ?)
             `);
 
-            for (const item of data.items) {
+            for (const [itemIndex, item] of data.items.entries()) {
                 if (!Number.isFinite(Number(item.quantity)) || Number(item.quantity) <= 0) {
                     throw new Error('كمية الصنف يجب أن تكون أكبر من صفر.');
                 }
+                const historic = editContext?.pricing.get(itemIndex);
                 const product = productStmt.get(item.productId) as { id: number; price: number; cost: number; type: string } | undefined;
                 if (!product) {
                     const inactiveExists = this.db.prepare('SELECT 1 FROM products WHERE id = ?').get(item.productId);
@@ -2590,7 +2620,10 @@ export class POSService {
                     if (!Number.isFinite(addonQuantity) || addonQuantity <= 0) {
                         throw new Error('كمية الإضافة يجب أن تكون أكبر من صفر.');
                     }
-                    const addon = addonForProductStmt.get(addonId, item.productId) as { id: number; name: string; price: number } | undefined;
+                    const keptAddon = historic?.addons.get(addonId);
+                    const addon = keptAddon
+                        ? { id: addonId, name: keptAddon.name, price: keptAddon.unitPrice }
+                        : addonForProductStmt.get(addonId, item.productId) as { id: number; name: string; price: number } | undefined;
                     if (!addon) {
                         throw new Error('إحدى الإضافات غير فعالة أو غير مرتبطة بهذا المنتج.');
                     }
@@ -2605,7 +2638,7 @@ export class POSService {
                     (sum, addon) => sum + addon.unitPrice * addon.quantity,
                     0
                 );
-                const unitPrice = Number(product.price || 0) + addonsPerUnit;
+                const unitPrice = Number(historic ? historic.baseUnitPrice : (product.price || 0)) + addonsPerUnit;
                 const lineTotal = unitPrice * item.quantity;
                 let lineUnitCost = product.cost || 0;
                 let recognitionKind: 'DIRECT' | 'RECIPE' | 'NON_STOCK' = this.resolveRecognitionKind(item.productId, product.type);
@@ -2677,6 +2710,12 @@ export class POSService {
                 }
             }
 
+            if (editContext) {
+                // The original discount rule is re-applied to the corrected total.
+                const resolved = editContext.resolveDiscount(totalAmount);
+                data.discountAmount = resolved ? resolved.value : 0;
+                if (resolved) data.discountType = resolved.type;
+            }
             let actualDiscount = 0;
             if (data.discountAmount) {
                 if (data.discountType === 'PERCENTAGE') {
@@ -2695,13 +2734,35 @@ export class POSService {
             const finalAmount = totalAmount - actualDiscount + serviceCharge + tipsAmount;
 
             // Update commission based on final total
-            if (deliveryCommissionStatus === 'EARNED' && data.deliveryCommissionAmount === undefined) {
-                deliveryCommissionAmount = this.deliveryCourierService.calculateCommission({
-                    courierId: data.deliveryCourierId,
-                    orderTotal: finalAmount,
-                    commissionType: data.deliveryCommissionType,
-                    commissionValue: undefined // service will fetch it if courierId is provided
-                });
+            let commissionTypeToStore = deliveryCommissionType;
+            let commissionSnapshotValue: number | null = null;
+            if (deliveryCommissionStatus === 'EARNED') {
+                if (data.deliveryCommissionAmount !== undefined && data.deliveryCommissionAmount !== null) {
+                    // An explicit amount (including a deliberate 0) is kept as entered.
+                    const explicit = Number(data.deliveryCommissionAmount);
+                    if (!Number.isFinite(explicit) || explicit < 0) {
+                        throw new AppError('VALIDATION_ERROR', 422, { reason: 'invalid_delivery_commission' });
+                    }
+                    deliveryCommissionAmount = this.roundOperationalMoney(explicit);
+                    commissionSnapshotValue = deliveryCommissionAmount;
+                    if (!data.deliveryCommissionType || data.deliveryCommissionType === 'NONE') {
+                        commissionTypeToStore = 'MANUAL';
+                    }
+                } else {
+                    const policy = this.deliveryCourierService.resolveCommissionPolicy({
+                        courierId: data.deliveryCourierId,
+                        commissionType: data.deliveryCommissionType,
+                        commissionValue: data.deliveryCommissionValue
+                    });
+                    deliveryCommissionAmount = this.roundOperationalMoney(this.deliveryCourierService.calculateCommission({
+                        courierId: data.deliveryCourierId,
+                        orderTotal: finalAmount,
+                        commissionType: policy.type,
+                        commissionValue: policy.value
+                    }));
+                    commissionTypeToStore = policy.type as typeof deliveryCommissionType;
+                    commissionSnapshotValue = policy.value;
+                }
             }
 
             this.db.prepare(`
@@ -2726,6 +2787,16 @@ export class POSService {
                 finalAmount * currency.exchangeRate,
                 orderId
             );
+            if (this.hasColumn('orders', 'discount_input_value')) {
+                this.db.prepare(
+                    'UPDATE orders SET discount_input_value = ?, delivery_commission_value = ?, delivery_commission_type = ? WHERE id = ?'
+                ).run(
+                    data.discountAmount ? Number(data.discountAmount) : null,
+                    commissionSnapshotValue,
+                    commissionTypeToStore,
+                    orderId
+                );
+            }
             if (hasOrderPayloadHash && data.clientOrderUuid) {
                 if (hasOrderPayloadHashVersion) {
                     this.db.prepare('UPDATE orders SET payload_hash = ?, payload_hash_version = 3 WHERE id = ?').run(orderPayloadHash, orderId);
@@ -6270,6 +6341,56 @@ export class POSService {
         `).get(lineId, orderId);
     }
 
+    // Prepaid deliveries (payment complete) that the courier has not handed over yet. They are never
+    // part of the collection lists: nothing is owed on them, only the handover is pending.
+    listAwaitingDeliveryOrders(filters: { branchId?: number; sessionId?: string } = {}) {
+        let sql = `
+            SELECT o.id, o.order_number, o.created_at, o.total_amount AS total, o.currency_code,
+                   o.payment_method, o.payment_status, o.delivery_status,
+                   COALESCE(o.customer_name_snapshot, c.name) AS customer_name,
+                   COALESCE(o.customer_phone_snapshot, c.phone) AS customer_phone,
+                   COALESCE(o.delivery_courier_name, o.delivery_person_name) AS delivery_person_name,
+                   o.delivery_address
+            FROM orders o
+            LEFT JOIN pos_sessions s ON s.id = o.session_id
+            LEFT JOIN customers c ON c.id = o.customer_id
+            WHERE o.order_type = 'DELIVERY' AND o.status = 'COMPLETED'
+              AND o.payment_status = 'PAID' AND o.delivery_status = 'OUT_FOR_DELIVERY'
+        `;
+        const params: (string | number)[] = [];
+        if (filters.sessionId) { sql += ' AND o.session_id = ?'; params.push(filters.sessionId); }
+        if (filters.branchId) { sql += ' AND COALESCE(o.branch_id, s.branch_id) = ?'; params.push(filters.branchId); }
+        sql += ' ORDER BY o.created_at ASC';
+        const items = this.db.prepare(sql).all(...params) as any[];
+        return { items, count: items.length };
+    }
+
+    // Records the handover of a prepaid delivery. Fulfilment only: no payment, no journal entry and
+    // no stock movement are created, and repeating it is harmless.
+    confirmDeliveryHandover(orderId: string, userId: number) {
+        this.accessScope.assertOrderAccess(userId, orderId);
+        const outcome = this.db.transaction(() => {
+            const order = this.db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as any;
+            if (!order) throw new AppError('ORDER_NOT_FOUND', 404);
+            if (order.order_type !== 'DELIVERY' || order.status !== 'COMPLETED' || order.payment_status !== 'PAID') {
+                throw new AppError('CONFLICT', 409, { reason: 'handover_requires_paid_delivery' });
+            }
+            if (order.delivery_status === 'DELIVERED') return { alreadyDelivered: true };
+            const changed = this.db.prepare(
+                "UPDATE orders SET delivery_status = 'DELIVERED' WHERE id = ? AND delivery_status = 'OUT_FOR_DELIVERY'"
+            ).run(orderId);
+            if (changed.changes !== 1) throw new AppError('CONFLICT', 409, { reason: 'delivery_status_changed' });
+            return { alreadyDelivered: false };
+        })();
+        if (!outcome.alreadyDelivered) {
+            this.policyService.writeAuditLog({
+                userId, action: 'POS.DELIVERY_HANDOVER', entityType: 'ORDER', entityId: orderId,
+                newValue: { deliveryStatus: 'DELIVERED' }
+            });
+        }
+        return { orderId, deliveryStatus: 'DELIVERED', alreadyDelivered: outcome.alreadyDelivered };
+    }
+
     listPendingDeliveryOrders(filters: { branchId?: number; sessionId?: string } = {}) {
         let sql = `
             SELECT o.id, o.order_number, o.created_at, o.total_amount as total,
@@ -7247,9 +7368,8 @@ export class POSService {
         }
         const session = this.db.prepare('SELECT status FROM pos_sessions WHERE id = ?').get(order.session_id) as any;
         if (!session || session.status !== 'OPEN') return state('جلسة البيع مغلقة، لا يمكن تعديل الطلب.');
-        if (Number(order.discount_amount || 0) > 0) {
-            return state('الطلب عليه خصم؛ ألغِه بموافقة المدير وأنشئ طلباً جديداً بدل تعديله.');
-        }
+        const discountPlan = this.resolveEditDiscountPlan(order);
+        if (!discountPlan.ok) return state(discountPlan.reason);
         if (String(order.order_type || '') === 'DINE_IN' && String(order.table_number || '').trim()) {
             return state('طلب الصالة المرتبط بطاولة يُعدَّل بإضافة الأصناف إلى حساب الطاولة.');
         }
@@ -7258,15 +7378,140 @@ export class POSService {
         return state(null);
     }
 
+    // Decides how an order's discount is carried into its corrected replacement. The original
+    // terms (percentage, fixed amount, rule or coupon) are re-applied to the new total; nothing is
+    // guessed when the stored data is not enough, and no discount can grow beyond its own rule.
+    private resolveEditDiscountPlan(order: any): EditDiscountPlan {
+        const originalAmount = Number(order?.discount_amount || 0);
+        const couponId = order?.coupon_id ? Number(order.coupon_id) : null;
+        if (originalAmount <= 0 && !couponId) {
+            return { ok: true, resolve: () => null, couponId: null, couponCode: null };
+        }
+        if (couponId) {
+            const rule = this.db.prepare(`
+                SELECT c.code, c.is_active AS coupon_active, dr.type, dr.value, dr.max_discount_amount,
+                       dr.min_order_amount, dr.is_active AS rule_active
+                FROM coupons c JOIN discount_rules dr ON dr.id = c.discount_rule_id
+                WHERE c.id = ?
+            `).get(couponId) as any;
+            if (!rule) return { ok: false, reason: 'الكوبون المستخدم في الطلب لم يعد موجوداً؛ ألغِ الطلب بموافقة المدير وأنشئ طلباً جديداً.' };
+            return {
+                ok: true,
+                couponId,
+                couponCode: String(rule.code),
+                resolve: subtotal => {
+                    if (subtotal < Number(rule.min_order_amount || 0)) {
+                        throw new AppError('CONFLICT', 409, { reason: 'coupon_not_eligible_after_edit', message: 'قيمة الطلب بعد التعديل لا تحقق الحد الأدنى للكوبون.' });
+                    }
+                    const amount = this.discountService.calculateDiscount(rule.type, rule.value, subtotal, rule.max_discount_amount);
+                    return { value: amount, type: 'FIXED' as const };
+                }
+            };
+        }
+        if (order?.discount_rule_id) {
+            const ruleId = Number(order.discount_rule_id);
+            const customerId = order.customer_id ?? null;
+            return {
+                ok: true,
+                couponId: null,
+                couponCode: null,
+                resolve: subtotal => {
+                    // Throws when the rule is no longer valid for the corrected total.
+                    const validation = this.discountService.validateRuleForOrder(ruleId, subtotal, customerId);
+                    return { value: Number(validation.discountAmount), type: 'FIXED' as const };
+                }
+            };
+        }
+        const type = order.discount_type === 'PERCENTAGE' ? 'PERCENTAGE' : 'FIXED';
+        const stored = order.discount_input_value;
+        if (stored !== null && stored !== undefined && Number(stored) > 0) {
+            return { ok: true, couponId: null, couponCode: null, resolve: () => ({ value: Number(stored), type }) };
+        }
+        if (type === 'FIXED') {
+            // A fixed discount's stored amount is its entered value.
+            return { ok: true, couponId: null, couponCode: null, resolve: () => ({ value: originalAmount, type: 'FIXED' as const }) };
+        }
+        return { ok: false, reason: 'الطلب عليه خصم نسبي قديم لا تتوفر نسبته الأصلية؛ ألغِه بموافقة المدير وأنشئ طلباً جديداً.' };
+    }
+
+    // Maps each submitted item to the order line it came from, so unchanged and re-quantified
+    // lines keep their original unit price and add-on prices. The server reads those prices from the
+    // stored order; prices sent by a client are never trusted. Items marked with a null
+    // originalLineId (or, for old clients that send no ids at all, items that match no line) are new
+    // lines and use today's catalogue price.
+    private buildEditPricing(
+        orderId: string,
+        items: Array<{ productId: number; addons?: Array<{ addonId: number }>; originalLineId?: number | null }>
+    ): EditOrderContext['pricing'] {
+        const lines = this.db.prepare(
+            'SELECT id, product_id, unit_price FROM order_lines WHERE order_id = ? ORDER BY id'
+        ).all(orderId) as Array<{ id: number; product_id: number; unit_price: number }>;
+        const addonRows = this.db.prepare(`
+            SELECT ola.order_line_id, ola.addon_id, ola.addon_name, ola.quantity, ola.unit_price
+            FROM order_line_addons ola
+            JOIN order_lines ol ON ol.id = ola.order_line_id
+            WHERE ol.order_id = ?
+        `).all(orderId) as Array<{ order_line_id: number; addon_id: number; addon_name: string; quantity: number; unit_price: number }>;
+        const addonsByLine = new Map<number, typeof addonRows>();
+        for (const row of addonRows) {
+            const list = addonsByLine.get(Number(row.order_line_id)) ?? [];
+            list.push(row);
+            addonsByLine.set(Number(row.order_line_id), list);
+        }
+        const lineById = new Map(lines.map(line => [Number(line.id), line]));
+        const explicitMode = items.some(item => item.originalLineId !== undefined);
+        const used = new Set<number>();
+        const pricing: EditOrderContext['pricing'] = new Map();
+
+        const signature = (ids: number[]) => [...ids].sort((a, b) => a - b).join(',');
+        items.forEach((item, index) => {
+            let line: { id: number; product_id: number; unit_price: number } | undefined;
+            if (explicitMode) {
+                if (item.originalLineId === null || item.originalLineId === undefined) return;
+                line = lineById.get(Number(item.originalLineId));
+                if (!line) {
+                    throw new AppError('VALIDATION_ERROR', 422, { reason: 'original_line_not_in_order', originalLineId: item.originalLineId });
+                }
+                if (Number(line.product_id) !== Number(item.productId)) {
+                    throw new AppError('VALIDATION_ERROR', 422, { reason: 'original_line_product_mismatch', originalLineId: item.originalLineId });
+                }
+            } else {
+                const wanted = signature((item.addons || []).map(addon => Number(addon.addonId)));
+                line = lines.find(candidate =>
+                    !used.has(Number(candidate.id))
+                    && Number(candidate.product_id) === Number(item.productId)
+                    && signature((addonsByLine.get(Number(candidate.id)) || []).map(row => Number(row.addon_id))) === wanted
+                );
+                if (!line) return;
+            }
+            if (used.has(Number(line.id))) {
+                throw new AppError('VALIDATION_ERROR', 422, { reason: 'original_line_used_twice', originalLineId: line.id });
+            }
+            used.add(Number(line.id));
+            const lineAddons = addonsByLine.get(Number(line.id)) || [];
+            const addonsPerUnit = lineAddons.reduce((sum, row) => sum + Number(row.unit_price || 0) * Number(row.quantity || 1), 0);
+            pricing.set(index, {
+                baseUnitPrice: this.roundOperationalMoney(Math.max(0, Number(line.unit_price || 0) - addonsPerUnit)),
+                addons: new Map(lineAddons.map(row => [Number(row.addon_id), { name: String(row.addon_name), unitPrice: Number(row.unit_price || 0) }]))
+            });
+        });
+        return pricing;
+    }
+
     // Replaces the order's items inside the edit window. All effects of the original order
     // (stock, journal, payment, KDS) are reversed and the corrected order is created in the
-    // SAME transaction, so a failure leaves the original order untouched.
+    // SAME transaction together with the idempotency record, so a failure leaves the original
+    // order untouched and a retry of the same operation returns the first result.
     editOrder(
         orderId: string,
         input: {
-            items: CreateOrderDTO['items'];
+            items: Array<CreateOrderDTO['items'][number] & { originalLineId?: number | null }>;
             printNow?: boolean;
             printTypes?: Array<'RECEIPT' | 'KOT'>;
+            clientOperationUuid?: string;
+            expectedTotalAmount?: number;
+            expectedPaymentStatus?: 'PAID' | 'UNPAID';
+            deliveryCommissionAmount?: number;
         },
         userId: number
     ) {
@@ -7276,26 +7521,63 @@ export class POSService {
         this.assertUserOrderBranch(userId, orderId);
         const order = this.db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as any;
         if (!order) throw new Error('الطلب غير موجود.');
-        const state = this.getOrderEditState(order);
-        if (!state.editable) throw new Error(state.reason || 'لا يمكن تعديل الطلب.');
 
         const session = this.db.prepare('SELECT id, user_id, branch_id, station_id FROM pos_sessions WHERE id = ?')
             .get(order.session_id) as any;
         if (!session || Number(session.user_id) !== Number(userId)) {
             throw new Error('يمكن تعديل الطلب من كاشير الجلسة التي أنشأته فقط.');
         }
+
+        // A retry whose first attempt already committed must get that result back, even though the
+        // original order is now cancelled and would otherwise be refused as "not editable".
+        const opScope = {
+            operationType: 'POS_ORDER_EDIT' as const,
+            userId,
+            branchId: Number(session.branch_id ?? order.branch_id),
+            sessionId: String(order.session_id),
+            stationId: session.station_id ?? undefined
+        };
+        const payloadHash = hashOperationPayload({
+            orderId,
+            items: input.items.map(item => ({
+                productId: Number(item.productId),
+                quantity: Number(item.quantity),
+                note: item.note ?? null,
+                originalLineId: item.originalLineId === undefined ? undefined : (item.originalLineId ?? null),
+                addons: (item.addons || [])
+                    .map(a => ({ addonId: Number(a.addonId), quantity: Number(a.quantity || 1) }))
+                    .sort((a, b) => a.addonId - b.addonId)
+            })),
+            deliveryCommissionAmount: input.deliveryCommissionAmount ?? null,
+            expectedTotalAmount: input.expectedTotalAmount ?? null,
+            expectedPaymentStatus: input.expectedPaymentStatus ?? null
+        });
+        const cached = this.operationIdempotency.lookup<any>(opScope, input.clientOperationUuid, payloadHash);
+        if (cached.hit) return { ...cached.response, idempotent: true };
+
+        const state = this.getOrderEditState(order);
+        if (!state.editable) throw new Error(state.reason || 'لا يمكن تعديل الطلب.');
+
+        const currentCurrency = this.currencyService.assertPosBaseCurrencyCompatible();
+        if (order.currency_code && String(order.currency_code) !== String(currentCurrency.currencyCode)) {
+            throw new AppError('CONFLICT', 409, {
+                reason: 'currency_changed_edit_blocked',
+                message: 'تغيرت عملة النظام منذ إنشاء الطلب؛ لا يمكن تعديله بأمان.'
+            });
+        }
+
+        const closedPaymentSessions = () => this.db.prepare(`
+            SELECT ps.id
+            FROM payments p
+            JOIN pos_sessions ps ON ps.id = p.session_id
+            WHERE p.order_id = ?
+              AND p.type IN ('PAYMENT', 'DELIVERY_COLLECTION')
+              AND p.status = 'COMPLETED'
+              AND ps.status <> 'OPEN'
+            LIMIT 1
+        `).get(orderId) as { id: string } | undefined;
         const assertNoClosedPaymentSessions = () => {
-            const closedPayment = this.db.prepare(`
-                SELECT ps.id
-                FROM payments p
-                JOIN pos_sessions ps ON ps.id = p.session_id
-                WHERE p.order_id = ?
-                  AND p.type IN ('PAYMENT', 'DELIVERY_COLLECTION')
-                  AND p.status = 'COMPLETED'
-                  AND ps.status <> 'OPEN'
-                LIMIT 1
-            `).get(orderId) as { id: string } | undefined;
-            if (closedPayment) {
+            if (closedPaymentSessions()) {
                 throw new AppError('CONFLICT', 409, {
                     reason: 'closed_session_edit_blocked',
                     message: 'لا يمكن تعديل طلب مرتبط بدفعة في جلسة مغلقة.'
@@ -7304,55 +7586,136 @@ export class POSService {
         };
         assertNoClosedPaymentSessions();
 
-        const originalNotes = (this.db.prepare('SELECT content FROM order_notes WHERE order_id = ? ORDER BY id').all(orderId) as any[])
-            .map(note => String(note.content || '').trim())
-            .filter(Boolean);
-        const isPaid = order.payment_status === 'PAID';
-        const dto: CreateOrderDTO = {
-            sessionId: String(order.session_id),
-            customerId: order.customer_id ?? undefined,
-            customerName: order.customer_name_snapshot || undefined,
-            customerPhone: order.customer_phone_snapshot || undefined,
-            items: input.items,
-            notes: originalNotes.length > 0 ? originalNotes : undefined,
-            tableNumber: order.table_number || undefined,
-            orderType: order.order_type,
-            paymentMode: isPaid ? 'PAY_NOW' : 'PAY_LATER',
-            paymentMethod: isPaid ? (order.payment_method || 'CASH') : undefined,
-            deliveryPersonName: order.delivery_person_name || undefined,
-            deliveryPhone: order.delivery_phone || undefined,
-            deliveryCourierPhone: order.delivery_courier_phone || undefined,
-            deliveryAddress: order.delivery_address || undefined,
-            deliveryNotes: order.delivery_notes || undefined,
-            deliveryCourierId: order.delivery_courier_id || undefined,
-            deliveryCourierOneTime: Number(order.delivery_courier_one_time || 0) === 1 || undefined,
-            deliveryCommissionType: order.delivery_commission_type || undefined,
-            // A manual courier commission is a cashier decision and is kept as entered; fixed and
-            // percentage commissions are recomputed from the corrected total by createOrderInternal.
-            deliveryCommissionAmount: order.delivery_commission_type === 'MANUAL'
-                ? Number(order.delivery_commission_amount || 0)
-                : undefined,
-            serviceCharge: Number(order.service_charge || 0) || undefined,
-            tipsAmount: Number(order.tips_amount || 0) || undefined,
-            receiptIntent: 'NONE',
-            kitchenIntent: 'NONE'
-        };
-
-        let txResult: { replacement: CommittedOrderResult; requestedTypes: Array<'RECEIPT' | 'KOT'> };
+        const preCommitEpoch = this.assertTxnDatabaseEpoch();
+        let txResult: { replacement: CommittedOrderResult; requestedTypes: Array<'RECEIPT' | 'KOT'>; response: any };
         try {
             txResult = this.db.transaction(() => {
+                assertOperationDatabaseEpoch(preCommitEpoch, getOrCreateDatabaseEpoch());
+                const replayedOp = this.operationIdempotency.lookup<any>(opScope, input.clientOperationUuid, payloadHash);
+                if (replayedOp.hit) {
+                    return { replayed: replayedOp.response } as any;
+                }
+                // Re-read inside the transaction: the order may have been collected, voided or edited
+                // since the cashier opened the edit window.
+                const fresh = this.db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as any;
+                const freshState = this.getOrderEditState(fresh);
+                if (!freshState.editable) {
+                    throw new AppError('CONFLICT', 409, { reason: 'order_not_editable', message: freshState.reason || 'لا يمكن تعديل الطلب.' });
+                }
+                if (
+                    fresh.status !== order.status
+                    || fresh.payment_status !== order.payment_status
+                    || Number(fresh.total_amount) !== Number(order.total_amount)
+                    || (input.expectedPaymentStatus && fresh.payment_status !== input.expectedPaymentStatus)
+                    || (input.expectedTotalAmount !== undefined
+                        && this.roundOperationalMoney(Number(input.expectedTotalAmount)) !== this.roundOperationalMoney(Number(fresh.total_amount)))
+                ) {
+                    throw new AppError('CONFLICT', 409, {
+                        reason: 'order_changed_since_opened',
+                        message: 'تغير الطلب منذ فتح نافذة التعديل. أعد فتحه وحاول مرة أخرى.'
+                    });
+                }
                 assertNoClosedPaymentSessions();
+
+                const discountPlan = this.resolveEditDiscountPlan(fresh);
+                if (!discountPlan.ok) {
+                    throw new AppError('CONFLICT', 409, { reason: 'discount_not_editable', message: discountPlan.reason });
+                }
+                const editContext: EditOrderContext = {
+                    pricing: this.buildEditPricing(orderId, input.items),
+                    resolveDiscount: discountPlan.resolve
+                };
+
+                const originalNotes = (this.db.prepare('SELECT content FROM order_notes WHERE order_id = ? ORDER BY id').all(orderId) as any[])
+                    .map(note => String(note.content || '').trim())
+                    .filter(Boolean);
+                const isPaid = fresh.payment_status === 'PAID';
+                const dto: CreateOrderDTO = {
+                    sessionId: String(fresh.session_id),
+                    customerId: fresh.customer_id ?? undefined,
+                    customerName: fresh.customer_name_snapshot || undefined,
+                    customerPhone: fresh.customer_phone_snapshot || undefined,
+                    items: input.items.map(({ originalLineId: _ignored, ...item }) => item),
+                    notes: originalNotes.length > 0 ? originalNotes : undefined,
+                    tableNumber: fresh.table_number || undefined,
+                    orderType: fresh.order_type,
+                    paymentMode: isPaid ? 'PAY_NOW' : 'PAY_LATER',
+                    paymentMethod: isPaid ? (fresh.payment_method || 'CASH') : undefined,
+                    deliveryPersonName: fresh.delivery_person_name || undefined,
+                    deliveryPhone: fresh.delivery_phone || undefined,
+                    deliveryCourierPhone: fresh.delivery_courier_phone || undefined,
+                    deliveryAddress: fresh.delivery_address || undefined,
+                    deliveryNotes: fresh.delivery_notes || undefined,
+                    deliveryCourierId: fresh.delivery_courier_id || undefined,
+                    deliveryCourierOneTime: Number(fresh.delivery_courier_one_time || 0) === 1 || undefined,
+                    discountReason: fresh.discount_reason || undefined,
+                    serviceCharge: Number(fresh.service_charge || 0) || undefined,
+                    tipsAmount: Number(fresh.tips_amount || 0) || undefined,
+                    receiptIntent: 'NONE',
+                    kitchenIntent: 'NONE'
+                };
+
+                // Courier commission: the original policy is kept; a rate that was never stored is
+                // not guessed - the cashier must confirm the commission amount explicitly.
+                const hasCourier = fresh.order_type === 'DELIVERY' && (fresh.delivery_courier_id || fresh.delivery_courier_name);
+                if (hasCourier) {
+                    const originalType = String(fresh.delivery_commission_type || 'NONE');
+                    const originalAmount = Number(fresh.delivery_commission_amount || 0);
+                    const snapshot = fresh.delivery_commission_value;
+                    if (input.deliveryCommissionAmount !== undefined && input.deliveryCommissionAmount !== null) {
+                        dto.deliveryCommissionType = 'MANUAL';
+                        dto.deliveryCommissionAmount = Number(input.deliveryCommissionAmount);
+                    } else if (originalType === 'MANUAL') {
+                        dto.deliveryCommissionType = 'MANUAL';
+                        dto.deliveryCommissionAmount = originalAmount;
+                    } else if (originalType === 'FIXED_PER_ORDER') {
+                        dto.deliveryCommissionType = 'FIXED_PER_ORDER';
+                        dto.deliveryCommissionValue = snapshot !== null && snapshot !== undefined ? Number(snapshot) : originalAmount;
+                    } else if (originalType === 'PERCENT_OF_ORDER') {
+                        if (snapshot === null || snapshot === undefined) {
+                            throw new AppError('CONFLICT', 409, {
+                                reason: 'commission_policy_unknown',
+                                message: 'نسبة عمولة المندوب الأصلية غير محفوظة؛ أدخل مبلغ العمولة الجديد صراحة.'
+                            });
+                        }
+                        dto.deliveryCommissionType = 'PERCENT_OF_ORDER';
+                        dto.deliveryCommissionValue = Number(snapshot);
+                    } else {
+                        dto.deliveryCommissionType = 'NONE';
+                    }
+                }
+
                 this.applyOrderVoidEffects(
-                    { ...order, branch_id: session.branch_id ?? order.branch_id },
+                    { ...fresh, branch_id: session.branch_id ?? fresh.branch_id },
                     orderId,
                     'تعديل الطلب خلال مهلة التعديل',
                     userId,
                     null,
                     'تحرير الطاولة بعد تعديل الطلب'
                 );
-                const replacement = this.createOrderInternal(dto, userId, dto);
+                const replacement = this.createOrderInternal(dto, userId, dto, editContext);
                 const newOrderId = String(replacement.orderId);
                 const newOrderNumber = String(replacement.orderNumber);
+
+                // Carry the discount's approval trail and coupon link over to the replacement.
+                this.db.prepare(`
+                    UPDATE orders
+                    SET discount_rule_id = ?, discount_approved_by = ?, discount_reason = ?
+                    WHERE id = ?
+                `).run(fresh.discount_rule_id ?? null, fresh.discount_approved_by ?? null, fresh.discount_reason ?? null, newOrderId);
+                if (discountPlan.couponId) {
+                    // The coupon was already redeemed by the original order: move that redemption instead
+                    // of redeeming again, so usage counts stay exact.
+                    this.db.prepare('UPDATE coupon_redemptions SET order_id = ? WHERE order_id = ? AND coupon_id = ?')
+                        .run(newOrderId, orderId, discountPlan.couponId);
+                    this.db.prepare('UPDATE orders SET coupon_id = ?, coupon_code = ? WHERE id = ?')
+                        .run(discountPlan.couponId, discountPlan.couponCode, newOrderId);
+                }
+                // Fulfilment that already happened is not undone by correcting the items.
+                if (fresh.delivery_status === 'DELIVERED' || fresh.delivery_status === 'PICKED_UP') {
+                    this.db.prepare("UPDATE orders SET delivery_status = ? WHERE id = ? AND payment_status = 'PAID'")
+                        .run(fresh.delivery_status, newOrderId);
+                }
 
                 // The old kitchen/receipt papers that were not printed yet must never reach the printer.
                 this.db.prepare(`
@@ -7371,7 +7734,7 @@ export class POSService {
                 }
                 const addNote = this.db.prepare('INSERT INTO order_notes (order_id, content, created_by) VALUES (?, ?, ?)');
                 addNote.run(orderId, `تم تعديل الطلب واستُبدل بالطلب ${newOrderNumber}`, userId);
-                addNote.run(newOrderId, `طلب معدَّل عن الطلب ${order.order_number}`, userId);
+                addNote.run(newOrderId, `طلب معدَّل عن الطلب ${fresh.order_number}`, userId);
 
                 this.policyService.writeAuditLog({
                     userId,
@@ -7382,10 +7745,12 @@ export class POSService {
                     newValue: { replacedBy: newOrderId, replacedByNumber: newOrderNumber }
                 });
 
+                // Printing follows the configured receipt and kitchen policies (or the explicit choice
+                // the client made); the edit is committed regardless of what the printer does later.
                 let requestedTypes: Array<'RECEIPT' | 'KOT'> = [];
                 if (input.printNow !== false) {
                     const explicitlyRequested = Array.from(new Set(input.printTypes || []));
-                    requestedTypes = explicitlyRequested.length > 0 ? explicitlyRequested : [];
+                    requestedTypes = explicitlyRequested;
                     if (requestedTypes.length === 0) {
                         const decisions = this.resolvePrintDecisions({ ...dto, receiptIntent: 'DEFAULT', kitchenIntent: 'DEFAULT' });
                         if (decisions.receipt === 'PRINT') requestedTypes.push('RECEIPT');
@@ -7407,7 +7772,24 @@ export class POSService {
                     }
                 }
 
-                return { replacement, requestedTypes };
+                const row = this.db.prepare(
+                    'SELECT status, payment_status, delivery_status, total_amount FROM orders WHERE id = ?'
+                ).get(newOrderId) as { status: string; payment_status: string; delivery_status: string | null; total_amount: number };
+                const response = {
+                    orderId: newOrderId,
+                    orderNumber: newOrderNumber,
+                    replacedOrderId: orderId,
+                    replacedOrderNumber: fresh.order_number,
+                    originalOrderId: orderId,
+                    replacementOrderId: newOrderId,
+                    replacementOrderNumber: newOrderNumber,
+                    orderStatus: row.status,
+                    paymentStatus: row.payment_status,
+                    deliveryStatus: row.delivery_status,
+                    totalAmount: Number(row.total_amount)
+                };
+                this.operationIdempotency.save(opScope, input.clientOperationUuid, payloadHash, 'ORDER', newOrderId, response, 2);
+                return { replacement, requestedTypes, response };
             })();
         } catch (err) {
             if (!this.db.inTransaction) {
@@ -7416,30 +7798,15 @@ export class POSService {
             throw err;
         }
 
+        if ((txResult as any).replayed) return { ...(txResult as any).replayed, idempotent: true };
+
         this.safeEmitRealtime('order.voided', { orderId, reason: 'تعديل الطلب' });
         const finalized = this.finalizeCommittedOrderEffects(txResult.replacement, userId, {
             emitCreatedEvent: true,
             printTypesOverride: txResult.requestedTypes,
             skipPrinting: input.printNow === false
         });
-
-        // Typed result (additive: every field the response carried before is still present).
-        const replacementRow = this.db.prepare(
-            'SELECT status, payment_status, delivery_status, total_amount FROM orders WHERE id = ?'
-        ).get(String(txResult.replacement.orderId)) as
-            { status: string; payment_status: string; delivery_status: string | null; total_amount: number } | undefined;
-        return {
-            ...finalized,
-            replacedOrderId: orderId,
-            replacedOrderNumber: order.order_number,
-            originalOrderId: orderId,
-            replacementOrderId: String(txResult.replacement.orderId),
-            replacementOrderNumber: String(txResult.replacement.orderNumber),
-            orderStatus: replacementRow?.status ?? null,
-            paymentStatus: replacementRow?.payment_status ?? txResult.replacement.paymentStatus,
-            deliveryStatus: replacementRow?.delivery_status ?? txResult.replacement.deliveryStatus,
-            totalAmount: Number(replacementRow?.total_amount ?? txResult.replacement.totalAmount)
-        };
+        return { ...finalized, ...txResult.response };
     }
 
     // Reverses every effect of a sale (status, payments, stock, journal, KDS, table).
