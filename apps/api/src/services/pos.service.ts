@@ -20,7 +20,7 @@ import { normalizePagination, paginationMeta } from '../utils/pagination';
 import { AccessScopeService } from './accessScopeService';
 import { OperationIdempotencyService, hashOperationPayload } from './operationIdempotencyService';
 import { assertOperationDatabaseEpoch, getOrCreateDatabaseEpoch } from '../db/databaseEpoch';
-import { quantize, resolveCurrencyPolicy } from '@dms/shared';
+import { quantize, resolveCurrencyPolicy, sumMoney } from '@dms/shared';
 
 type AccountResolutionMode = 'FIRST_RECOGNITION' | 'HISTORICAL_REVERSAL';
 
@@ -6281,6 +6281,12 @@ export class POSService {
                    o.delivery_courier_phone as delivery_courier_phone,
                    o.delivery_address,
                    o.delivery_courier_id,
+                   o.currency_code as currency_code,
+                   COALESCE((
+                       SELECT SUM(p.amount) FROM payments p
+                       WHERE p.order_id = o.id AND p.status = 'COMPLETED'
+                         AND p.type IN ('PAYMENT', 'DELIVERY_COLLECTION')
+                   ), 0) as paid_amount,
                    (SELECT COUNT(*) FROM order_lines ol WHERE ol.order_id = o.id) as items_count
             FROM orders o
             LEFT JOIN pos_sessions s ON s.id = o.session_id
@@ -6299,8 +6305,37 @@ export class POSService {
         }
 
         sql += ' ORDER BY o.created_at DESC';
-        const items = this.db.prepare(sql).all(...params);
-        return { items, total: items.length };
+        const rows = this.db.prepare(sql).all(...params) as any[];
+        let activeCurrency: string | null = null;
+        // `total` stays the original order value (and `total` the order count) for older clients;
+        // `outstanding_amount` is what is still owed and is what collection compares against.
+        const items = rows.map(row => {
+            if (!row.currency_code && activeCurrency === null) {
+                activeCurrency = this.currencyService.assertPosBaseCurrencyCompatible().currencyCode;
+            }
+            const currencyCode = String(row.currency_code || activeCurrency).trim().toUpperCase();
+            const policy = resolveCurrencyPolicy(currencyCode);
+            const { paid_amount: paidAmount, ...rest } = row;
+            return {
+                ...rest,
+                currency_code: currencyCode,
+                outstanding_amount: Number(quantize(Number(row.total || 0) - Number(paidAmount || 0), policy))
+            };
+        });
+        const totalsByCurrency = this.totalsByCurrency(items.map(item => ({
+            currencyCode: item.currency_code,
+            amount: item.outstanding_amount
+        })));
+        return {
+            items,
+            total: items.length,
+            summary: {
+                orderCount: items.length,
+                // Mixed currencies are never added together: the single figure exists only for one currency.
+                totalOutstanding: totalsByCurrency.length <= 1 ? (totalsByCurrency[0]?.totalOutstanding ?? 0) : null,
+                totalsByCurrency
+            }
+        };
     }
 
     async collectDeliveryOrder(orderId: string, payload: { amount: number; paymentMethod?: string; notes?: string; sessionId?: string; clientOperationUuid?: string }, userId: number) {
@@ -6395,130 +6430,13 @@ export class POSService {
                 });
             }
 
-            const paymentCurrency = this.currencyService.resolveStoredTransactionCurrency(freshOrder);
-            const paid = this.db.prepare(`
-                SELECT COALESCE(SUM(amount), 0) as total
-                FROM payments
-                WHERE order_id = ?
-                  AND status = 'COMPLETED'
-                  AND type IN ('PAYMENT', 'DELIVERY_COLLECTION')
-            `).get(orderId) as { total: number };
-            const remainingAmount = Number(freshOrder.total_amount || 0) - Number(paid?.total || 0);
-            if (remainingAmount <= 0.001) {
-                throw new Error('هذا الطلب تم تحصيله مسبقاً.');
-            }
-            if (Math.abs(Number(payload.amount) - remainingAmount) > 0.001) {
-                throw new Error('المبلغ المحصل لا يطابق المبلغ المطلوب للطلب.');
-            }
-
-            const completedFulfillmentStatus = freshOrder.order_type === 'PHONE_PICKUP' ? 'PICKED_UP' : 'DELIVERED';
-            // 4. Update order status
-            const updateInfo = this.db.prepare(`
-                UPDATE orders
-                SET status = 'COMPLETED', payment_status = 'PAID', delivery_status = ?, payment_method = ?,
-                    collected_at = datetime('now'), collected_by = ?
-                WHERE id = ?
-                  AND status = 'PENDING_DELIVERY'
-                  AND payment_status = 'UNPAID'
-            `).run(completedFulfillmentStatus, paymentMethod, userId, orderId);
-
-            if (updateInfo.changes === 0) {
-                throw new Error('هذا الطلب تم تحصيله مسبقاً.');
-            }
-
-            // 5. Resolve accounting accounts and create payment record with ledger_account_id
-            const accounts = this.resolveOrderAccountSnapshot(freshOrder, 'FIRST_RECOGNITION');
-            this.persistOrderAccountSnapshot(orderId, accounts);
-            const paymentAccountId = paymentMethod === 'CASH' ? accounts.cashId! : accounts.bankId!;
-            const hasPaymentLedgerAccount = this.hasColumn('payments', 'ledger_account_id');
-            if (hasPaymentLedgerAccount) {
-                this.db.prepare(`
-                    INSERT INTO payments (
-                        id, order_id, session_id, type, method, amount, status, notes, created_by,
-                        currency_code, exchange_rate, base_currency_code, total_before_discount, base_total_amount, ledger_account_id
-                    ) VALUES (?, ?, ?, 'DELIVERY_COLLECTION', ?, ?, 'COMPLETED', ?, ?, ?, ?, ?, ?, ?, ?)
-                `).run(
-                    randomUUID(), orderId, targetSessionId, paymentMethod, payload.amount,
-                    payload.notes || null, userId, paymentCurrency.currencyCode,
-                    paymentCurrency.exchangeRate, paymentCurrency.baseCurrencyCode, payload.amount, payload.amount * paymentCurrency.exchangeRate, paymentAccountId
-                );
-            } else {
-                this.db.prepare(`
-                    INSERT INTO payments (
-                        id, order_id, session_id, type, method, amount, status, notes, created_by,
-                        currency_code, exchange_rate, base_currency_code, total_before_discount, base_total_amount
-                    ) VALUES (?, ?, ?, 'DELIVERY_COLLECTION', ?, ?, 'COMPLETED', ?, ?, ?, ?, ?, ?, ?)
-                `).run(
-                    randomUUID(), orderId, targetSessionId, paymentMethod, payload.amount,
-                    payload.notes || null, userId, paymentCurrency.currencyCode,
-                    paymentCurrency.exchangeRate, paymentCurrency.baseCurrencyCode, payload.amount, payload.amount * paymentCurrency.exchangeRate
-                );
-            }
-
-            // 6. Create accounting entry
-            const hasRecognizedRevenue = this.hasSalesRevenueRecognition(orderId, accounts.salesId!);
-            const totalCogs = hasRecognizedRevenue ? 0 : this.recognizeDeliveryInventory(freshOrder, userId);
-            const subtotal = this.getOrderSubtotal(orderId);
-            const discountAmount = Number(freshOrder.discount_amount || 0);
-            const serviceCharge = Number(freshOrder.service_charge || 0);
-            const tipsAmount = Number(freshOrder.tips_amount || 0);
-            const effectiveBranchId = Number(freshOrder.effective_branch_id ?? freshOrder.branch_id ?? 1);
-            const lines = hasRecognizedRevenue
-                ? [
-                    {
-                        account_id: paymentAccountId,
-                        debit: payload.amount,
-                        credit: 0,
-                        description: paymentMethod === 'CASH' ? 'Pending order cash collected' : 'Pending order non-cash collected'
-                    },
-                    {
-                        account_id: this.resolveDeliveryReceivableAccountId(freshOrder.customer_id, accounts),
-                        debit: 0,
-                        credit: payload.amount,
-                        description: 'Pending order receivable collected'
-                    }
-                ]
-                : this.buildPosSaleJournalLines(accounts, {
-                    paymentAccountId,
-                    paymentDescription: paymentMethod === 'CASH' ? 'Pending order cash collected' : 'Pending order non-cash collected',
-                    finalAmount: Number(freshOrder.total_amount || payload.amount),
-                    discountAmount,
-                    subtotal,
-                    taxAmount: Number(freshOrder.tax_amount || 0),
-                    serviceCharge,
-                    tipsAmount,
-                    totalCogs
-                });
-            const entry = this.accountingService.createJournalEntry({
-                date: new Date().toISOString(),
-                description: `Pending Order Collection ${freshOrder.order_number}`,
-                source_type: 'POS_DELIVERY_COLLECTION',
-                source_id: orderId,
-                branch_id: effectiveBranchId,
-                currency_code: paymentCurrency.currencyCode,
-                base_currency_code: paymentCurrency.baseCurrencyCode,
-                exchange_rate: paymentCurrency.exchangeRate,
-                lines
-            });
-            if (accounts.postingPolicy === 'IMMEDIATE') {
-                this.accountingService.postEntry(entry.id!);
-            }
-            if (!freshOrder.journal_entry_id && !hasRecognizedRevenue) {
-                this.db.prepare('UPDATE orders SET journal_entry_id = ? WHERE id = ?').run(entry.id, orderId);
-            }
-            this.syncPosOrderDocument({
+            this.applyDeliveryCollection(freshOrder, {
                 orderId,
-                orderNumber: freshOrder.order_number,
-                branchId: effectiveBranchId,
-                status: accounts.postingPolicy === 'IMMEDIATE' ? 'POSTED' : 'DRAFT',
-                currencyCode: paymentCurrency.currencyCode,
-                exchangeRate: paymentCurrency.exchangeRate,
-                totalBeforeDiscount: subtotal,
-                discountAmount,
-                totalAmount: Number(freshOrder.total_amount || payload.amount),
-                journalEntryId: freshOrder.journal_entry_id || entry.id || null,
-                postedBy: accounts.postingPolicy === 'IMMEDIATE' ? userId : null,
-                createdBy: userId
+                amount: payload.amount,
+                paymentMethod,
+                notes: payload.notes,
+                userId,
+                sessionId: targetSessionId
             });
 
             const response = {
@@ -6547,6 +6465,360 @@ export class POSService {
         });
 
         return { ...result };
+    }
+
+    /**
+     * The accounting and stock effects of collecting ONE pending order, shared by the single and the
+     * bulk path so neither can drift. Synchronous on purpose: it runs inside a SQLite transaction owned
+     * by the caller, which also owns idempotency, session/branch checks and the audit trail.
+     */
+    private applyDeliveryCollection(
+        freshOrder: any,
+        input: { orderId: string; amount: number; paymentMethod: string; notes?: string; userId: number; sessionId: string }
+    ): void {
+        const { orderId, paymentMethod, userId } = input;
+        const targetSessionId = input.sessionId;
+        const payload = { amount: input.amount, notes: input.notes };
+        const paymentCurrency = this.currencyService.resolveStoredTransactionCurrency(freshOrder);
+        const paid = this.db.prepare(`
+            SELECT COALESCE(SUM(amount), 0) as total
+            FROM payments
+            WHERE order_id = ?
+              AND status = 'COMPLETED'
+              AND type IN ('PAYMENT', 'DELIVERY_COLLECTION')
+        `).get(orderId) as { total: number };
+        const remainingAmount = Number(freshOrder.total_amount || 0) - Number(paid?.total || 0);
+        if (remainingAmount <= 0.001) {
+            throw new Error('هذا الطلب تم تحصيله مسبقاً.');
+        }
+        if (Math.abs(Number(payload.amount) - remainingAmount) > 0.001) {
+            throw new Error('المبلغ المحصل لا يطابق المبلغ المطلوب للطلب.');
+        }
+
+        const completedFulfillmentStatus = freshOrder.order_type === 'PHONE_PICKUP' ? 'PICKED_UP' : 'DELIVERED';
+        // 4. Update order status
+        const updateInfo = this.db.prepare(`
+            UPDATE orders
+            SET status = 'COMPLETED', payment_status = 'PAID', delivery_status = ?, payment_method = ?,
+                collected_at = datetime('now'), collected_by = ?
+            WHERE id = ?
+              AND status = 'PENDING_DELIVERY'
+              AND payment_status = 'UNPAID'
+        `).run(completedFulfillmentStatus, paymentMethod, userId, orderId);
+
+        if (updateInfo.changes === 0) {
+            throw new Error('هذا الطلب تم تحصيله مسبقاً.');
+        }
+
+        // 5. Resolve accounting accounts and create payment record with ledger_account_id
+        const accounts = this.resolveOrderAccountSnapshot(freshOrder, 'FIRST_RECOGNITION');
+        this.persistOrderAccountSnapshot(orderId, accounts);
+        const paymentAccountId = paymentMethod === 'CASH' ? accounts.cashId! : accounts.bankId!;
+        const hasPaymentLedgerAccount = this.hasColumn('payments', 'ledger_account_id');
+        if (hasPaymentLedgerAccount) {
+            this.db.prepare(`
+                INSERT INTO payments (
+                    id, order_id, session_id, type, method, amount, status, notes, created_by,
+                    currency_code, exchange_rate, base_currency_code, total_before_discount, base_total_amount, ledger_account_id
+                ) VALUES (?, ?, ?, 'DELIVERY_COLLECTION', ?, ?, 'COMPLETED', ?, ?, ?, ?, ?, ?, ?, ?)
+            `).run(
+                randomUUID(), orderId, targetSessionId, paymentMethod, payload.amount,
+                payload.notes || null, userId, paymentCurrency.currencyCode,
+                paymentCurrency.exchangeRate, paymentCurrency.baseCurrencyCode, payload.amount, payload.amount * paymentCurrency.exchangeRate, paymentAccountId
+            );
+        } else {
+            this.db.prepare(`
+                INSERT INTO payments (
+                    id, order_id, session_id, type, method, amount, status, notes, created_by,
+                    currency_code, exchange_rate, base_currency_code, total_before_discount, base_total_amount
+                ) VALUES (?, ?, ?, 'DELIVERY_COLLECTION', ?, ?, 'COMPLETED', ?, ?, ?, ?, ?, ?, ?)
+            `).run(
+                randomUUID(), orderId, targetSessionId, paymentMethod, payload.amount,
+                payload.notes || null, userId, paymentCurrency.currencyCode,
+                paymentCurrency.exchangeRate, paymentCurrency.baseCurrencyCode, payload.amount, payload.amount * paymentCurrency.exchangeRate
+            );
+        }
+
+        // 6. Create accounting entry
+        const hasRecognizedRevenue = this.hasSalesRevenueRecognition(orderId, accounts.salesId!);
+        const totalCogs = hasRecognizedRevenue ? 0 : this.recognizeDeliveryInventory(freshOrder, userId);
+        const subtotal = this.getOrderSubtotal(orderId);
+        const discountAmount = Number(freshOrder.discount_amount || 0);
+        const serviceCharge = Number(freshOrder.service_charge || 0);
+        const tipsAmount = Number(freshOrder.tips_amount || 0);
+        const effectiveBranchId = Number(freshOrder.effective_branch_id ?? freshOrder.branch_id ?? 1);
+        const lines = hasRecognizedRevenue
+            ? [
+                {
+                    account_id: paymentAccountId,
+                    debit: payload.amount,
+                    credit: 0,
+                    description: paymentMethod === 'CASH' ? 'Pending order cash collected' : 'Pending order non-cash collected'
+                },
+                {
+                    account_id: this.resolveDeliveryReceivableAccountId(freshOrder.customer_id, accounts),
+                    debit: 0,
+                    credit: payload.amount,
+                    description: 'Pending order receivable collected'
+                }
+            ]
+            : this.buildPosSaleJournalLines(accounts, {
+                paymentAccountId,
+                paymentDescription: paymentMethod === 'CASH' ? 'Pending order cash collected' : 'Pending order non-cash collected',
+                finalAmount: Number(freshOrder.total_amount || payload.amount),
+                discountAmount,
+                subtotal,
+                taxAmount: Number(freshOrder.tax_amount || 0),
+                serviceCharge,
+                tipsAmount,
+                totalCogs
+            });
+        const entry = this.accountingService.createJournalEntry({
+            date: new Date().toISOString(),
+            description: `Pending Order Collection ${freshOrder.order_number}`,
+            source_type: 'POS_DELIVERY_COLLECTION',
+            source_id: orderId,
+            branch_id: effectiveBranchId,
+            currency_code: paymentCurrency.currencyCode,
+            base_currency_code: paymentCurrency.baseCurrencyCode,
+            exchange_rate: paymentCurrency.exchangeRate,
+            lines
+        });
+        if (accounts.postingPolicy === 'IMMEDIATE') {
+            this.accountingService.postEntry(entry.id!);
+        }
+        if (!freshOrder.journal_entry_id && !hasRecognizedRevenue) {
+            this.db.prepare('UPDATE orders SET journal_entry_id = ? WHERE id = ?').run(entry.id, orderId);
+        }
+        this.syncPosOrderDocument({
+            orderId,
+            orderNumber: freshOrder.order_number,
+            branchId: effectiveBranchId,
+            status: accounts.postingPolicy === 'IMMEDIATE' ? 'POSTED' : 'DRAFT',
+            currencyCode: paymentCurrency.currencyCode,
+            exchangeRate: paymentCurrency.exchangeRate,
+            totalBeforeDiscount: subtotal,
+            discountAmount,
+            totalAmount: Number(freshOrder.total_amount || payload.amount),
+            journalEntryId: freshOrder.journal_entry_id || entry.id || null,
+            postedBy: accounts.postingPolicy === 'IMMEDIATE' ? userId : null,
+            createdBy: userId
+        });
+    }
+
+    private outstandingDeliveryAmount(orderId: string, totalAmount: number): number {
+        const paid = this.db.prepare(`
+            SELECT COALESCE(SUM(amount), 0) as total
+            FROM payments
+            WHERE order_id = ?
+              AND status = 'COMPLETED'
+              AND type IN ('PAYMENT', 'DELIVERY_COLLECTION')
+        `).get(orderId) as { total: number };
+        return Number(totalAmount || 0) - Number(paid?.total || 0);
+    }
+
+    /**
+     * Collects several pending delivery/phone-pickup orders in one atomic SQLite transaction. Every
+     * order keeps its own payment row and journal entry (the single-order rules, reused). The batch is
+     * all-or-nothing: if any order changed since the client listed it, nothing is collected.
+     */
+    collectDeliveryOrdersBulk(payload: {
+        orderIds: string[];
+        expectedTotals: Array<{ orderId: string; amount: number; currencyCode: string }>;
+        sessionId: string;
+        paymentMethod?: string;
+        clientOperationUuid: string;
+    }, userId: number) {
+        const MAX_BULK_ORDERS = 100;
+        const orderIds = Array.isArray(payload.orderIds) ? payload.orderIds.map(id => String(id)) : [];
+        if (orderIds.length === 0) {
+            throw new AppError('VALIDATION_ERROR', 422, { reason: 'bulk_collection_empty' });
+        }
+        if (orderIds.length > MAX_BULK_ORDERS) {
+            throw new AppError('VALIDATION_ERROR', 422, { reason: 'bulk_collection_too_large', max: MAX_BULK_ORDERS });
+        }
+        if (new Set(orderIds).size !== orderIds.length) {
+            throw new AppError('VALIDATION_ERROR', 422, { reason: 'bulk_collection_duplicate_orders' });
+        }
+        const expectedByOrder = new Map<string, { amount: number; currencyCode: string }>();
+        for (const entry of payload.expectedTotals || []) {
+            const key = String(entry.orderId);
+            if (expectedByOrder.has(key)) {
+                throw new AppError('VALIDATION_ERROR', 422, { reason: 'bulk_collection_duplicate_expected_total' });
+            }
+            expectedByOrder.set(key, { amount: Number(entry.amount), currencyCode: String(entry.currencyCode).trim().toUpperCase() });
+        }
+        if (expectedByOrder.size !== orderIds.length || orderIds.some(id => !expectedByOrder.has(id))) {
+            throw new AppError('VALIDATION_ERROR', 422, { reason: 'bulk_collection_expected_totals_mismatch' });
+        }
+        const paymentMethod = payload.paymentMethod || 'CASH';
+        if (!['CASH', 'CARD', 'TRANSFER'].includes(paymentMethod)) {
+            throw new AppError('VALIDATION_ERROR', 422, { reason: 'unsupported_payment_method' });
+        }
+        if (!payload.clientOperationUuid) {
+            throw new AppError('VALIDATION_ERROR', 422, { reason: 'client_operation_uuid_required' });
+        }
+
+        const { session: accessSession } = this.accessScope.assertSessionAccess(userId, payload.sessionId, { requireOpen: true });
+        const branchId = Number(accessSession.branch_id);
+        for (const orderId of orderIds) {
+            this.accessScope.assertOrderAccess(userId, orderId);
+        }
+
+        const opScope = {
+            operationType: 'POS_DELIVERY_BULK_COLLECTION' as const,
+            userId,
+            branchId,
+            sessionId: payload.sessionId,
+            stationId: accessSession.station_id ?? undefined
+        };
+        const payloadHash = hashOperationPayload({
+            orderIds: [...orderIds].sort(),
+            expectedTotals: [...orderIds].sort().map(id => ({ orderId: id, ...expectedByOrder.get(id)! })),
+            paymentMethod,
+            sessionId: payload.sessionId
+        });
+        const cached = this.operationIdempotency.lookup<any>(opScope, payload.clientOperationUuid, payloadHash);
+        if (cached.hit) {
+            return { ...cached.response, idempotent: true };
+        }
+
+        const preCommitEpoch = this.assertTxnDatabaseEpoch();
+
+        const txn = this.db.transaction(() => {
+            assertOperationDatabaseEpoch(preCommitEpoch, getOrCreateDatabaseEpoch());
+            const replayedOp = this.operationIdempotency.lookup<any>(opScope, payload.clientOperationUuid, payloadHash);
+            if (replayedOp.hit) {
+                return { ...replayedOp.response, _idempotentReplay: true };
+            }
+            const { session: freshSession } = this.accessScope.assertSessionAccess(userId, payload.sessionId, { requireOpen: true });
+
+            // Phase 1 - re-read and verify every order against the database before changing anything.
+            const verified: Array<{ order: any; amount: number; currencyCode: string; currencyPolicy: ReturnType<typeof resolveCurrencyPolicy> }> = [];
+            const stale: string[] = [];
+            for (const orderId of orderIds) {
+                const order = this.db.prepare(`
+                    SELECT o.*, COALESCE(o.branch_id, s.branch_id) as effective_branch_id
+                    FROM orders o
+                    LEFT JOIN pos_sessions s ON s.id = o.session_id
+                    WHERE o.id = ?
+                `).get(orderId) as any;
+                if (!order) {
+                    stale.push(orderId);
+                    continue;
+                }
+                if (Number(order.effective_branch_id) !== Number(freshSession.branch_id)) {
+                    throw new AppError('BRANCH_ACCESS_DENIED', 403, {
+                        reason: 'cross_branch_collection_forbidden',
+                        orderBranchId: order.effective_branch_id,
+                        sessionBranchId: freshSession.branch_id
+                    });
+                }
+                if (order.status !== 'PENDING_DELIVERY' || order.payment_status !== 'UNPAID') {
+                    stale.push(orderId);
+                    continue;
+                }
+                const currency = this.currencyService.resolveStoredTransactionCurrency(order);
+                const policy = resolveCurrencyPolicy(currency.currencyCode);
+                const outstanding = Number(quantize(this.outstandingDeliveryAmount(orderId, order.total_amount), policy));
+                const expected = expectedByOrder.get(orderId)!;
+                if (
+                    outstanding <= 0
+                    || expected.currencyCode !== currency.currencyCode
+                    || quantize(expected.amount, policy) !== quantize(outstanding, policy)
+                ) {
+                    stale.push(orderId);
+                    continue;
+                }
+                this.policyService.validateDeliveryCollection({
+                    orderId,
+                    sessionId: payload.sessionId,
+                    amount: outstanding,
+                    userId
+                });
+                verified.push({ order, amount: outstanding, currencyCode: currency.currencyCode, currencyPolicy: policy });
+            }
+            if (stale.length > 0) {
+                // Aborts the whole batch; the client reloads the current list and asks again.
+                throw new AppError('BULK_COLLECTION_STALE', 409, {
+                    reason: 'orders_changed_since_listing',
+                    staleCount: stale.length,
+                    firstStaleOrderId: stale[0]
+                });
+            }
+
+            // Phase 2 - collect each order with the single-order rules, in one transaction.
+            for (const entry of verified) {
+                this.applyDeliveryCollection(entry.order, {
+                    orderId: entry.order.id,
+                    amount: entry.amount,
+                    paymentMethod,
+                    notes: undefined,
+                    userId,
+                    sessionId: payload.sessionId
+                });
+            }
+
+            const totalsByCurrency = this.totalsByCurrency(verified.map(entry => ({
+                currencyCode: entry.currencyCode,
+                amount: entry.amount
+            })));
+            const batchId = randomUUID();
+            const response = {
+                success: true,
+                batchId,
+                collectedCount: verified.length,
+                totalCollected: totalsByCurrency.length === 1 ? totalsByCurrency[0].totalOutstanding : null,
+                totalsByCurrency,
+                paymentMethod,
+                sessionId: payload.sessionId,
+                collectedAt: new Date().toISOString(),
+                orders: verified.map(entry => ({
+                    orderId: entry.order.id,
+                    orderNumber: entry.order.order_number,
+                    amount: entry.amount,
+                    currencyCode: entry.currencyCode
+                }))
+            };
+            this.operationIdempotency.save(opScope, payload.clientOperationUuid, payloadHash, 'ORDER_BATCH', batchId, response, 2);
+            return response;
+        });
+
+        const result = txn();
+        if ((result as any)._idempotentReplay) {
+            const { _idempotentReplay, ...clean } = result as any;
+            return { ...clean, idempotent: true };
+        }
+
+        this.policyService.writeAuditLog({
+            userId,
+            action: 'POS.DELIVERY_BULK_COLLECT',
+            entityType: 'ORDER_BATCH',
+            entityId: (result as any).batchId,
+            newValue: {
+                orderCount: (result as any).collectedCount,
+                totalsByCurrency: (result as any).totalsByCurrency,
+                paymentMethod,
+                sessionId: payload.sessionId
+            }
+        });
+        return { ...result };
+    }
+
+    private totalsByCurrency(rows: Array<{ currencyCode: string; amount: number }>) {
+        const grouped = new Map<string, { policy: ReturnType<typeof resolveCurrencyPolicy>; orderCount: number; amounts: string[] }>();
+        for (const row of rows) {
+            const code = String(row.currencyCode).toUpperCase();
+            const entry = grouped.get(code) ?? { policy: resolveCurrencyPolicy(code), orderCount: 0, amounts: [] };
+            entry.orderCount += 1;
+            entry.amounts.push(quantize(row.amount, entry.policy));
+            grouped.set(code, entry);
+        }
+        return Array.from(grouped.entries()).map(([currencyCode, entry]) => ({
+            currencyCode,
+            orderCount: entry.orderCount,
+            totalOutstanding: Number(sumMoney(entry.amounts, entry.policy))
+        }));
     }
 
     splitOrder(data: SplitOrderDTO, userId: number) {

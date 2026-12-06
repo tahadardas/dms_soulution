@@ -36,6 +36,7 @@ const OPERATION_TYPE_LABELS: Record<string, string> = {
     POS_RETURN: 'مرتجع مبيعات',
     POS_TABLE_SETTLEMENT: 'تحصيل فاتورة طاولة',
     POS_DELIVERY_COLLECTION: 'تحصيل طلب توصيل',
+    POS_DELIVERY_BULK_COLLECTION: 'تحصيل جماعي للطلبات المعلقة',
     POS_VOID: 'إلغاء طلب',
     INVENTORY_ADJUST: 'تسوية مخزون',
     INVENTORY_TRANSFER: 'تحويل مخزون'

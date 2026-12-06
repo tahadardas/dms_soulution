@@ -3,7 +3,7 @@
   "appId": "com.dms.soulution.pos",
   "productName": "DMS SOULUTION POS",
   "artifactName": "DMS-SOULUTION-POS-Update-${version}.${ext}",
-  "electronVersion": "41.10.3",
+  "electronVersion": "41.10.7",
   "npmRebuild": true,
   "asar": true,
   "asarUnpack": [

@@ -7,6 +7,7 @@ import https from 'https';
 import os from 'os';
 import { spawn, ChildProcess } from 'child_process';
 import fs from 'fs';
+import { printThermalDocument, resolveJobContentType } from './thermalPrint';
 import { PrintEngine, profileRegistry, FilePrintJobStore, ElectronReceiptRenderer } from '@dms/pos-print-engine';
 import type { RuntimeConfig, StationType } from '@dms/shared';
 import { normalizeLanServerUrl } from '@dms/shared';
@@ -54,6 +55,13 @@ type PendingPrintJob = {
     printer_name?: string | null;
     windows_printer_name?: string | null;
     paper_width?: number | null;
+    printable_width_mm?: number | null;
+    margin_top_mm?: number | null;
+    margin_bottom_mm?: number | null;
+    cut_margin_mm?: number | null;
+    max_page_height_mm?: number | null;
+    /** Not stored by the API today; honoured when present so a declared type is never second-guessed. */
+    content_type?: string | null;
 };
 
 const resolveRendererPath = () => {
@@ -682,7 +690,28 @@ const printJobOnWindowsPrinter = async (job: PendingPrintJob) => {
         throw new Error('Windows printer name is missing');
     }
 
-    await printText(job.content || '', printerName, job.paper_width || 80);
+    // Receipts, refunds, KOTs and reports are stored as HTML. printText escapes its input, which put
+    // the tags themselves on the paper; the thermal engine renders markup and keeps plain text as text.
+    const content = String(job.content || '');
+    if (!content.trim()) {
+        throw new Error('Print job has no content');
+    }
+
+    await printThermalDocument(
+        {
+            deviceName: printerName,
+            content,
+            contentType: resolveJobContentType(content, job.content_type),
+            paperWidth: job.paper_width || 80,
+            printableWidthMm: job.printable_width_mm,
+            marginTopMm: job.margin_top_mm,
+            marginBottomMm: job.margin_bottom_mm,
+            cutMarginMm: job.cut_margin_mm,
+            maxPageHeightMm: job.max_page_height_mm,
+            source: 'queued-print-job'
+        },
+        { createWindow: options => new BrowserWindow(options) }
+    );
 };
 
 const registerAndHeartbeat = async (options: Required<Pick<PrintPollingOptions, 'apiUrl'>> & PrintPollingOptions) => {

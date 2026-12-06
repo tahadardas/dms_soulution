@@ -37,6 +37,7 @@ const OPERATION_ALLOWLIST: Record<FinancialOperationType, readonly string[]> = {
     POS_RETURN: ['orderId', 'sessionId', 'reason', 'items'],
     POS_TABLE_SETTLEMENT: ['orderId', 'sessionId', 'paymentMethod', 'amount', 'customerId', 'notes'],
     POS_DELIVERY_COLLECTION: ['orderId', 'sessionId', 'paymentMethod', 'amount', 'notes'],
+    POS_DELIVERY_BULK_COLLECTION: ['orderIds', 'expectedTotals', 'sessionId', 'paymentMethod'],
     POS_VOID: ['orderId', 'sessionId', 'reason'],
     INVENTORY_ADJUST: ['type', 'branch_id', 'branchId', 'product_id', 'productId', 'quantity', 'quantityDelta', 'unit_cost', 'unitCost', 'reason', 'reference_id', 'referenceId', 'description'],
     INVENTORY_TRANSFER: ['from_branch_id', 'fromBranchId', 'to_branch_id', 'toBranchId', 'product_id', 'productId', 'quantity', 'items', 'reason', 'reference_id', 'referenceId', 'description'],
