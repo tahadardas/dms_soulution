@@ -78,7 +78,6 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-5);
-    direction: rtl;
 }
 
 .journal-source-document__meta {

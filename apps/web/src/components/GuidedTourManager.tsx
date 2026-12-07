@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { useToast } from '@dms/ui';
 import { useAuth } from '../context/AuthContext';
 import { PERMISSIONS } from '../lib/permissions';
+import { hasSeenTour, markTourSeen } from './tourState';
 import './GuidedTourManager.css';
 
 type TourId = 'pos' | 'inventory' | 'kds' | 'dashboard' | 'printing';
@@ -18,15 +19,12 @@ interface TourDefinition {
     steps: () => DriveStep[];
 }
 
-const stateKey = (userId: number, tour: Pick<TourDefinition, 'id' | 'version'>) => `dms:tour:${userId}:${tour.id}:v${tour.version}`;
-
 export const GuidedTourManager: React.FC = () => {
     const { t } = useTranslation();
     const { user, hasPermission } = useAuth();
     const location = useLocation();
     const toast = useToast();
     const activeDriverRef = useRef<Driver | null>(null);
-    const completionRef = useRef<'completed' | 'skipped' | null>(null);
 
     const definitions = useMemo<TourDefinition[]>(() => [
         {
@@ -87,7 +85,6 @@ export const GuidedTourManager: React.FC = () => {
             if (manual) toast.info(t('ux.tours.notAvailable', 'لا توجد خطوات تعليمية متاحة في هذه الشاشة.'));
             return;
         }
-        completionRef.current = null;
         activeDriverRef.current?.destroy();
         const instance = driver({
             steps,
@@ -109,20 +106,11 @@ export const GuidedTourManager: React.FC = () => {
                 popover.closeButton.textContent = t('ux.tours.skip', 'تخطي الجولة');
                 popover.closeButton.setAttribute('aria-label', t('ux.tours.skip', 'تخطي الجولة'));
             },
-            onCloseClick: (_element, _step, options) => {
-                completionRef.current = 'skipped';
-                localStorage.setItem(stateKey(user.id, tour), JSON.stringify({ status: 'skipped', version: tour.version, at: new Date().toISOString() }));
-                options.driver.destroy();
-            },
-            onDoneClick: (_element, _step, options) => {
-                completionRef.current = 'completed';
-                localStorage.setItem(stateKey(user.id, tour), JSON.stringify({ status: 'completed', version: tour.version, at: new Date().toISOString() }));
-                options.driver.destroy();
-            },
             onDestroyed: () => { activeDriverRef.current = null; }
         });
         activeDriverRef.current = instance;
         instance.drive();
+        markTourSeen(localStorage, tour);
     }, [t, toast, user]);
 
     useEffect(() => {
@@ -135,7 +123,7 @@ export const GuidedTourManager: React.FC = () => {
     }, [currentTour, startTour, t, toast]);
 
     useEffect(() => {
-        if (!user || !currentTour || localStorage.getItem(stateKey(user.id, currentTour))) return;
+        if (!user || !currentTour || hasSeenTour(localStorage, currentTour)) return;
         const timer = window.setTimeout(() => {
             if (!document.documentElement.dataset.dmsModalOpen) startTour(currentTour);
         }, 1600);

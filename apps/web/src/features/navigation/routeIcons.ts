@@ -54,9 +54,14 @@ import {
 } from "lucide-react";
 
 export const SECTION_ICONS: Record<string, LucideIcon> = {
+  "nav.sections.main": LayoutDashboard,
+  "nav.sections.restaurant": UtensilsCrossed,
+  "nav.sections.pos": ShoppingCart,
   "nav.sections.operations": UtensilsCrossed,
   "nav.sections.catalog": Package,
   "nav.sections.inventory": Warehouse,
+  "nav.sections.purchasing": ReceiptText,
+  "nav.sections.sales": UsersRound,
   "nav.sections.accounting": BookOpenText,
   "nav.sections.reports": BarChart3,
   "nav.sections.printing": Printer,

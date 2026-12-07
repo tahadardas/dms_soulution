@@ -354,7 +354,7 @@ export class DiscountService {
         if (start && end && start >= end) throw new Error('تاريخ انتهاء الخصم يجب أن يكون بعد تاريخ البدء.');
     }
 
-    private calculateDiscount(type: string, value: number, subtotal: number, maximum?: number | null) {
+    calculateDiscount(type: string, value: number, subtotal: number, maximum?: number | null) {
         let amount = type === 'PERCENTAGE'
             ? subtotal * (Number(value || 0) / 100)
             : Number(value || 0);

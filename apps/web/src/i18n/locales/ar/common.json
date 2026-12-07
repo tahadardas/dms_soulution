@@ -282,16 +282,21 @@
       }
     },
     "sections": {
-      "accounting": "المالية",
+      "main": "الرئيسية",
+      "restaurant": "تشغيل المطعم",
+      "pos": "نقطة البيع",
+      "accounting": "المحاسبة",
       "administration": "الإدارة",
-      "catalog": "الكتالوج",
+      "catalog": "الأصناف",
       "general": "عام",
-      "inventory": "المخزون",
+      "inventory": "المخزون والأصناف",
+      "purchasing": "المشتريات والموردون",
+      "sales": "المبيعات والزبائن",
       "operations": "العمليات",
       "printing": "الطباعة",
       "reports": "التقارير",
       "delivery": "التوصيل",
-      "settings": "الإعدادات"
+      "settings": "الإدارة والإعدادات"
     },
     "sidebar": {
       "ariaLabel": "التنقل الرئيسي",
@@ -482,7 +487,8 @@
       "number": "الرقم",
       "payment": "الدفع",
       "supplier": "المورد"
-    }
+    },
+    "pasteApplied": "تم لصق السطور من الحافظة"
   },
   "suppliers": {
     "title": "الموردين",
@@ -848,7 +854,8 @@
     "thisMonth": "الشهر الحالي",
     "thisQuarter": "الربع الحالي",
     "thisYear": "العام الحالي",
-    "customRange": "فترة مخصصة"
+    "customRange": "فترة مخصصة",
+    "loadError": "تعذر تحميل النتائج"
   },
   "errors": {
     "backups": {
@@ -856,6 +863,7 @@
       "createFailed": "تعذر إنشاء النسخة الاحتياطية.",
       "restoreFailed": "تعذر استعادة النسخة الاحتياطية.",
       "deleteFailed": "تعذر حذف النسخة الاحتياطية.",
+      "importFailed": "تعذر استيراد النسخة الاحتياطية وفحصها.",
       "configSaveFailed": "تعذر حفظ إعدادات النسخ الاحتياطي."
     },
     "invoices": {
@@ -1005,7 +1013,40 @@
         "currencyConfigurationInvalid": "إعدادات العملة غير متوافقة مع عمليات نقطة البيع الحالية.",
         "journalValidationFailed": "فشل التحقق من توازن أو صلاحية سطور القيد المحاسبي.",
         "backupIntegrityFailed": "فشل فحص سلامة ملف النسخة الاحتياطية.",
-        "restoreRestartRequired": "تمت استعادة قاعدة البيانات ويلزم إعادة تشغيل الخدمة لإكمال التحديث."
+        "restoreRestartRequired": "تمت استعادة قاعدة البيانات ويلزم إعادة تشغيل الخدمة لإكمال التحديث.",
+        "sessionStateChanged": "تغيرت حالة الجلسة أو الرصيد أثناء انتظار الموافقة. يرجى مراجعة البيانات والمحاولة مجدداً.",
+        "recoveryNotConfigured": "رمز استرجاع الحساب غير مهيأ على هذا الخادم.",
+        "restoreRollbackFailed": "فشلت استعادة النسخة الاحتياطية وتراجعها التلقائي، وتم الاحتفاظ بنسخة الإنقاذ على الخادم.",
+        "currencyHistoricalMismatch": "عملة الطلب التاريخي أو سعر صرفه لا يتوافق مع عملة الصندوق الحالية.",
+        "productInactive": "لا يمكن بيع منتج غير نشط.",
+        "idempotencyOwnershipReviewRequired": "يتطلب التحقق من ملكية هذا السجل التاريخي مراجعة إدارية.",
+        "operationUncertain": "لم يتم تأكيد نتيجة العملية. سيتم التحقق منها قبل إعادة التنفيذ.",
+        "idempotencyScopeMismatch": "نطاق العملية المعادة لا يطابق الجلسة أو المحطة الأصلية.",
+        "orderHasExistingReturns": "لا يمكن إلغاء طلب يحتوي على مرتجعات سابقة؛ استخدم مسار المرتجع للكمية المتبقية.",
+        "returnPaymentReconciliationRequired": "لا توجد دفعات موثقة كافية لهذا الطلب؛ يلزم تدقيق مالي قبل المرتجع.",
+        "historicalSnapshotUnavailable": "بيانات الإغلاق التاريخية لهذه الجلسة غير مكتملة.",
+        "databaseEpochMismatch": "تغيرت حقبة قاعدة البيانات بعد الاستعادة؛ يرجى مراجعة العمليات المعلقة.",
+        "restoreRecoveryRequired": "تعذر إكمال استعادة قاعدة البيانات تلقائياً ويلزم تدخل إداري.",
+        "journalCancelled": "القيد المحاسبي ملغى ولا يمكن تعديله أو ترحيله.",
+        "databaseEpochUnverified": "تعذر التحقق من حقبة قاعدة البيانات الحالية؛ يلزم تحديث الاتصال أو إعادة المزامنة.",
+        "durableOperationStorageUnavailable": "تعذر حفظ العملية المالية محلياً بشكل دائم؛ أُوقف الإرسال لحماية سلامة المعاملة.",
+        "operationAlreadySubmitting": "هذه العملية المالية قيد الإرسال حالياً؛ يُرجى الانتظار حتى تكتمل.",
+        "operationInProgress": "العملية قيد التنفيذ حالياً على الخادم.",
+        "operationPreviouslyRejected": "تم رفض هذه العملية مسبقاً ولا يمكن إعادة اعتمادها تلقائياً.",
+        "inventoryLineageReviewRequired": "تعذر تتبع أصل حركة المخزون لهذه السطور التاريخية؛ يلزم مراجعة مخزنية ومحاسبية يدوية.",
+        "adminAccountProtected": "حساب مدير النظام محمي ولا يمكن تعديله أو حذفه من حساب أقل صلاحية.",
+        "targetPrivilegeExceedsActor": "صلاحيات الحساب المستهدف تتجاوز صلاحياتك الحالية.",
+        "backupPathNotAllowed": "مسار النسخة الاحتياطية غير مصرح به أو خارج المجلد المعتمد.",
+        "backupArtifactUnverified": "الملف المحدد غير مسجل أو لم يتم التحقق منه كنسخة احتياطية معتمدة من النظام.",
+        "journalAccountBranchMismatch": "لا يمكن استخدام حساب خاص بفرع آخر في قيد هذا الفرع.",
+        "journalSourceForbidden": "لا يسمح بإنشاء قيود بمصادر نظامية داخلية من المسار اليدوي.",
+        "authSessionEpochMismatch": "انتهت صلاحية الجلسة بسبب استعادة قاعدة البيانات؛ يرجى إعادة تسجيل الدخول.",
+        "pairingRateLimitExceeded": "تم تجاوز الحد المسموح لمحاولات ربط المحطات؛ يرجى المحاولة لاحقاً.",
+        "secureRandomUnavailable": "المولد الآمن للمعرفات غير متاح في هذه البيئة.",
+        "databaseUpgradeRequired": "يلزم إكمال ترقية قاعدة البيانات قبل تنفيذ هذه العملية.",
+        "historicalAccountReconciliationRequired": "يتعذر إثبات الحسابات التاريخية لهذه العملية تلقائياً؛ يلزم مراجعة ومصالحة محاسبية.",
+        "outboxScopeUnverified": "نطاق الجلسة أو المحطة غير مكتمل لهذه العملية؛ يلزم مراجعة المشغل قبل الإرسال.",
+        "workstationRepairingRequired": "انتهت صلاحية اعتماد هذه المحطة بعد استعادة قاعدة البيانات؛ يلزم إعادة اعتماد المحطة من قبل المسؤول."
       },
       "fields": {
         "customer": "الزبون",
@@ -1058,6 +1099,7 @@
       "createDenied": "لا تملك صلاحية إنشاء قيود اليومية.",
       "descriptionRequired": "الوصف مطلوب.",
       "draftSaveFailed": "تعذر حفظ مسودة.",
+      "invalidNumericValue": "يوجد حقول رقمية غير صالحة في سطور القيد. يرجى مراجعتها قبل الحفظ.",
       "loadFailed": "تعذر تحميل قيود اليومية.",
       "minimumLines": "يجب أن يحتوي القيد على سطرين على الأقل.",
       "postDenied": "لا تملك صلاحية ترحيل قيود اليومية.",
@@ -1138,7 +1180,8 @@
       "returnSelectItems": "اختر عنصرًا واحدًا على الأقل للإرجاع.",
       "settingsSaveFailed": "تعذر حفظ الإعدادات.",
       "submitFailed": "تعذر إرسال نقاط البيع.",
-      "courierRequired": "يجب اختيار مندوب التوصيل."
+      "courierRequired": "يجب اختيار مندوب التوصيل.",
+      "saveCourierFailed": "تعذر حفظ المندوب"
     },
     "printJobs": {
       "loadFailed": "تعذر تحميل طباعة مهام.",
@@ -1263,7 +1306,8 @@
     },
     "adjust": {
       "actions": {
-        "save": "حفظ"
+        "save": "حفظ",
+        "checkPreviousOperation": "التحقق من حالة العملية السابقة"
       },
       "currentOnHand": "المتاح: {{quantity}} {{unit}}",
       "defaultBranch": "افتراضي الفرع",
@@ -1395,7 +1439,8 @@
     "title": "المخزون",
     "transfers": {
       "actions": {
-        "create": "إنشاء"
+        "create": "إنشاء",
+        "checkPreviousOperation": "التحقق من حالة العملية السابقة"
       },
       "currentOnHand": "المتاح: {{quantity}} {{unit}}",
       "detailsTitle": "تفاصيل",
@@ -1495,6 +1540,15 @@
     "defaultUnbalancedReason": "مسودة غير متوازنة قيد التدقيق"
   },
   "pos": {
+    "outboxQueueTitle": "قائمة انتظار المزامنة",
+    "retrySyncNow": "إعادة المزامنة الآن",
+    "outboxEmpty": "لا توجد عمليات معلقة للمزامنة",
+    "outboxNeedsAttention": "تحتاج لمراجعة",
+    "outboxSyncing": "جارٍ المزامنة",
+    "outboxPending": "بانتظار المزامنة",
+    "unsyncedOrdersWarningLabel": "طلبات غير متزامنة",
+    "unsyncedOrdersWarningCount": "{{count}} طلبات بانتظار المزامنة",
+    "closeSessionOfflineWarning": "تحذير: توجد طلبات محفوظة محلياً لم تتم مزامنتها بعد. يُنصح بمزامنتها قبل إغلاق الوردية.",
     "stationOccupiedTitle": "هذه المحطة مرتبطة بورديّة موظف آخر",
     "stationOccupiedBy": "الموظف: {{name}}",
     "stationOccupiedHidden": "توجد وردية مفتوحة على هذه المحطة.",
@@ -1638,6 +1692,7 @@
     "startSession": "بدء جلسة",
     "stationSettings": "إعدادات المحطة",
     "submitOrder": "إرسال الطلب",
+    "paymentDeferredHint": "لا يُسجَّل أي قبض الآن. تُحدَّد وسيلة الدفع عند التحصيل.",
     "lineNote": "ملاحظة المنتج",
     "lineNotePlaceholder": "أضف ملاحظة...",
     "managerApproval": "موافقة المدير",
@@ -1651,7 +1706,8 @@
       "yes": "نعم، اطبع",
       "no": "لا، بدون إيصال",
       "kitchenAutoNote": "طلب المطبخ سيُرسل تلقائياً وفق مسارات الأقسام.",
-      "kitchenOffNote": "الطباعة التلقائية للمطبخ متوقفة؛ يمكنك إرسالها يدويًا."
+      "kitchenOffNote": "الطباعة التلقائية للمطبخ متوقفة؛ يمكنك إرسالها يدويًا.",
+      "cancelAndReturn": "إلغاء والعودة إلى الطلب"
     },
     "subtitle": "نقطة البيع",
     "tableTicket": "تذكرة الطاولة",
@@ -1696,6 +1752,10 @@
       "save": "حفظ الطلب",
       "saveDelivery": "حفظ كديلفري معلق",
       "savePhonePickup": "حفظ الطلب الهاتفي كمعلق",
+      "saveDeliveryPaid": "حفظ الديلفري وتسجيل الدفع",
+      "saveOnAccount": "بيع على الحساب",
+      "saveTakeaway": "حفظ الطلب",
+      "saveDineInCheck": "حفظ حساب الطاولة",
       "print": "طباعة الإيصال",
       "sendKitchen": "طباعة للمطبخ",
       "reprintReceipt": "إعادة طباعة الإيصال",
@@ -1741,7 +1801,33 @@
       "deliveryPerson": "المندوب",
       "paymentHint": "اختر الوسيلة التي استُلم بها المبلغ لتبقى التقارير دقيقة.",
       "itemsCount": "{{count}} صنف",
-      "viewOrder": "عرض الطلب"
+      "viewOrder": "عرض الطلب",
+      "awaitingHandover": "مدفوعة بانتظار التسليم",
+      "awaitingHandoverHint": "هذه الطلبات مدفوعة؛ لا يوجد مبلغ للتحصيل، فقط تأكيد وصولها للزبون.",
+      "confirmHandover": "تأكيد التسليم",
+      "handoverConfirmed": "تم تأكيد تسليم الطلب.",
+      "handoverFailed": "تعذر تأكيد التسليم.",
+      "summaryCount": "عدد الطلبات",
+      "summaryTotal": "المبلغ المستحق",
+      "mixedCurrencies": "عملات متعددة",
+      "refresh": "تحديث",
+      "include": "ضمّن في التحصيل الجماعي",
+      "excluded": "مستبعد",
+      "collectAll": "تحصيل جميع الطلبات",
+      "collectSelected": "تحصيل {{count}} طلب · {{total}}",
+      "nothingSelected": "لا توجد طلبات محددة للتحصيل",
+      "bulkTitle": "تأكيد التحصيل الجماعي",
+      "bulkSubtitle": "سيُحصَّل كل طلب بقيده وسجل دفعه المستقل داخل عملية واحدة.",
+      "bulkOrders": "عدد الطلبات",
+      "bulkTotal": "المبلغ الإجمالي",
+      "bulkSession": "جلسة الصندوق",
+      "bulkWarning": "يعتبر هذا الإجراء أن الطلبات المحددة سُلّمت أو استُلمت وحُصّل مبلغها. لا تحصّل طلبات ما زالت قيد التوصيل فعليًا دون تأكيد المسؤول.",
+      "bulkAck": "أؤكد أن الطلبات المحددة سُلّمت أو استُلمت ومبالغها وصلت.",
+      "bulkConfirm": "تأكيد تحصيل {{count}} طلب",
+      "bulkSuccess": "تم تحصيل {{count}} طلبًا بمجموع {{total}} ✓",
+      "bulkStale": "تغيّرت بعض الطلبات منذ آخر تحديث، فلم يُحصَّل أي طلب. حُدّثت القائمة؛ راجعها ثم أعد المحاولة.",
+      "bulkFailed": "فشل التحصيل الجماعي ولم يُحصَّل أي طلب.",
+      "bulkResumed": "كانت هناك عملية تحصيل جماعي سابقة لم يتأكد مصيرها، وأُعيد إرسالها كما هي."
     },
     "salesDrawer": {
       "title": "مبيعات الجلسة",
@@ -1838,7 +1924,22 @@
       "combo": "كومبو",
       "recipe": "وصفة"
     },
-    "pendingSync": "لديك {{count}} طلب بانتظار المزامعة"
+    "pendingSync": "لديك {{count}} طلب بانتظار المزامعة",
+    "decreaseItemQuantity": "إنقاص الكمية: {{name}}",
+    "increaseItemQuantity": "زيادة الكمية: {{name}}",
+    "editItemNoteNamed": "ملاحظة الصنف: {{name}}",
+    "removeItemNamed": "حذف الصنف: {{name}}",
+    "pendingCenter": {
+      "savedLocally": "محفوظة محليًا",
+      "syncing": "قيد المزامنة",
+      "needsApproval": "تحتاج موافقة",
+      "uncertain": "غير محسومة",
+      "needsReview": "تحتاج مراجعة",
+      "offlineOrder": "طلب محلي",
+      "epochMismatchHint": "تغيرت نسخة قاعدة البيانات — راجع العملية قبل أي إعادة تنفيذ",
+      "restoreBlocked": "محجوبة بسبب استعادة البيانات"
+    },
+    "openCart": "السلة والدفع"
   },
   "products": {
     "actions": {
@@ -2692,12 +2793,16 @@
         "loading": "جارٍ تحميل مهام الطباعة...",
         "status": {
           "cancelled": "ملغاة",
+          "confirmed": "تم تأكيد التنفيذ",
+          "dispatched": "أُرسلت بياناتها للطابعة",
+          "dispatchedSpooler": "قُبلت في مخزن طباعة Windows",
           "failed": "فاشلة",
           "locked": "محجوزة",
           "pending": "قيد الانتظار",
           "printing": "قيد الطباعة",
           "success": "ناجحة",
-          "successSent": "أُرسلت إلى Windows"
+          "successSent": "أُرسلت إلى Windows",
+          "unknownOutcome": "النتيجة غير محسومة"
         },
         "confirmReprint": "سيتم إنشاء محاولة طباعة جديدة لهذه المهمة. هل تريد المتابعة؟",
         "printingHint": "أُرسلت المهمة إلى Windows بانتظار التأكيد؛ تحقق من الورق قبل إعادة الطباعة.",
@@ -3107,7 +3212,13 @@
       "history": "سجل النسخ الاحتياطية",
       "filename": "اسم الملف",
       "date": "التاريخ",
-      "size": "الحجم"
+      "size": "الحجم",
+      "confirmRestoreDetailed": "تحذير حرج: ستستبدل الاستعادة قاعدة البيانات الحالية بالكامل، وستُنهي الجلسات المفتوحة وتستلزم إعادة تشغيل النظام وإعادة تسجيل الدخول.",
+      "verification": "التحقق",
+      "verified": "متحقق منه",
+      "unverified": "غير متحقق",
+      "importVerify": "اعتماد وفحص",
+      "empty": "لا توجد نسخ احتياطية محفوظة بعد."
     },
     "unsavedChanges": "توجد تعديلات غير محفوظة"
   },
@@ -3116,6 +3227,7 @@
       "configSaved": "تم حفظ إعدادات النسخ الاحتياطي.",
       "created": "تم إنشاء النسخة الاحتياطية.",
       "deleted": "تم حذف النسخة الاحتياطية.",
+      "imported": "تم فحص وتسجيل النسخة الاحتياطية وحفظ بصمتها بنجاح.",
       "restored": "تمت استعادة النسخة الاحتياطية بنجاح.",
       "restoredRestarting": "تمت استعادة النسخة الاحتياطية، ويجري إعادة تشغيل البرنامج."
     },
@@ -3149,6 +3261,7 @@
     "pos": {
       "orderSubmitted": "تم إرسال الطلب {{orderNumber}}.",
       "orderSubmittedGeneric": "تم إرسال الطلب.",
+      "serverTotalAdjusted": "تم اعتماد إجمالي الخادم {{total}} لتأكيد الطلب.",
       "orderSavedAndPrintQueued": "تم حفظ الطلب {{orderNumber}} وإرساله إلى الطابعة.",
       "orderSavedPrintNotQueued": "تم حفظ الطلب {{orderNumber}}، لكن لم تُنشأ مهمة طباعة. تحقق من ربط الطابعة.",
       "orderSavedOfflinePrintPending": "تم حفظ الطلب دون اتصال؛ ستتم مزامنته عند عودة الاتصال.",
@@ -3167,7 +3280,10 @@
       "sessionClosed": "تم إغلاق الجلسة.",
       "sessionOpened": "تم فتح الجلسة.",
       "settingsSaved": "تم حفظ الإعدادات.",
-      "whatsappOpenedNotSent": "تم فتح واتساب. لم تُسجل الرسالة كمرسلة حتى ترسلها يدوياً."
+      "whatsappOpenedNotSent": "تم فتح واتساب. لم تُسجل الرسالة كمرسلة حتى ترسلها يدوياً.",
+      "orderSavedOfflinePending": "تم حفظ الطلب محليًا، بانتظار المزامنة.",
+      "operationUncertain": "نتيجة العملية غير مؤكدة. يمكن متابعة حالتها من مركز العمليات المعلقة.",
+      "serverTotalUnverified": "تعذر التحقق من مطابقة الإجمالي مع الخادم؛ راجع الإيصال."
     },
     "printJobs": {
       "processingStarted": "تم بدء المعالجة.",
@@ -3264,8 +3380,19 @@
     "errors": {
       "update": "تعذر تحديث حالة التذكرة.",
       "serve": "تعذر تسليم التذكرة.",
-      "fullscreen": "تعذر تشغيل وضع ملء الشاشة."
-    }
+      "fullscreen": "تعذر تشغيل وضع ملء الشاشة.",
+      "load": "تعذر تحديث طلبات المطبخ"
+    },
+    "connection": {
+      "loading": "جاري التحميل...",
+      "reconnecting": "جاري استعادة الاتصال والتحديث...",
+      "live": "متصل لحظياً",
+      "stale": "بيانات قديمة — تعذر التحديث",
+      "disconnected": "انقطع الاتصال اللحظي",
+      "error": "خطأ في الاتصال بالخادم"
+    },
+    "urgentLate": "متأخر جداً",
+    "warningLate": "متأخر"
   },
   "stocktake": {
     "title": "جرد المخزون",
@@ -3601,5 +3728,8 @@
       "PERCENT_OF_ORDER": "نسبة من إجمالي الطلب",
       "MANUAL": "إدخال يدوي"
     }
+  },
+  "network": {
+    "maintenanceMode": "صيانة"
   }
 }

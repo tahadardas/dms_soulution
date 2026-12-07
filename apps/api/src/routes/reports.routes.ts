@@ -55,8 +55,8 @@ export async function reportsRoutes(fastify: FastifyInstance) {
     }, async (request, reply) => {
         try {
             const query = request.query as { branchId?: string };
-            accessScope.resolveBranch(request.user!.userId, query.branchId);
-            return reportingService.getDailyExceptions();
+            const branchId = accessScope.resolveBranch(request.user!.userId, query.branchId);
+            return reportingService.getDailyExceptions(branchId);
         } catch (err) {
             return handleError(reply, err);
         }

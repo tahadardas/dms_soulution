@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Input, Modal, Button } from '@dms/ui';
+import { Input, Modal, Button, useToast } from '@dms/ui';
 import { useTranslation } from 'react-i18next';
 import { usePOS } from '../../context/POSContext';
 import { useApi } from '../../hooks/useApi';
@@ -9,27 +9,45 @@ export const CourierSelector: React.FC = () => {
     const { t } = useTranslation();
     const { deliveryInfo, setDeliveryInfo } = usePOS();
     const api = useApi();
+    const toast = useToast();
     
     const [searchQuery, setSearchQuery] = useState(deliveryInfo.personName || '');
     const [suggestions, setSuggestions] = useState<any[]>([]);
     const [showSuggestions, setShowSuggestions] = useState(false);
     const [showNewCourierModal, setShowNewCourierModal] = useState(false);
+    const [isSavingCourier, setIsSavingCourier] = useState(false);
     const [newCourierData, setNewCourierData] = useState({ name: '', phone: '' });
     
     const suggestionsRef = useRef<HTMLDivElement>(null);
+    const blurTimerRef = useRef<number | null>(null);
+
+    useEffect(() => () => {
+        if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+    }, []);
 
     useEffect(() => {
-        if (searchQuery.length >= 2 && !deliveryInfo.courierId) {
+        const trimmed = searchQuery.trim();
+        if (trimmed.length >= 2 && !deliveryInfo.courierId) {
+            const controller = new AbortController();
             const timeoutId = setTimeout(async () => {
                 try {
-                    const results = await api<any[]>(`/delivery-couriers/search?q=${searchQuery}`);
-                    setSuggestions(results);
-                    setShowSuggestions(results.length > 0);
-                } catch (err) {
-                    console.error('Failed to search couriers', err);
+                    const results = await api<any[]>(
+                        `/delivery-couriers/search?q=${encodeURIComponent(trimmed)}`,
+                        { signal: controller.signal }
+                    );
+                    if (controller.signal.aborted) return;
+                    setSuggestions(results || []);
+                    setShowSuggestions((results || []).length > 0);
+                } catch (err: any) {
+                    if (!controller.signal.aborted && err?.name !== 'AbortError') {
+                        console.error('Failed to search couriers', err);
+                    }
                 }
-            }, 300);
-            return () => clearTimeout(timeoutId);
+            }, 250);
+            return () => {
+                controller.abort();
+                clearTimeout(timeoutId);
+            };
         } else {
             setSuggestions([]);
             setShowSuggestions(false);
@@ -60,8 +78,8 @@ export const CourierSelector: React.FC = () => {
     };
 
     const handleInputBlur = () => {
-        // Small delay to allow clicking a suggestion
-        setTimeout(() => setShowSuggestions(false), 200);
+        if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+        blurTimerRef.current = window.setTimeout(() => setShowSuggestions(false), 200);
     };
 
     const handleAddNewCourier = () => {
@@ -70,7 +88,9 @@ export const CourierSelector: React.FC = () => {
     };
 
     const confirmNewCourier = async (savePermanently: boolean) => {
+        if (isSavingCourier) return;
         if (savePermanently) {
+            setIsSavingCourier(true);
             try {
                 const saved = await api<any>('/delivery-couriers', {
                     method: 'POST',
@@ -84,8 +104,10 @@ export const CourierSelector: React.FC = () => {
                 });
                 handleSelectCourier(saved);
             } catch (err: any) {
-                alert(err.message || 'Failed to save courier');
+                toast.error(err?.message || t('errors.pos.saveCourierFailed', 'تعذر حفظ المندوب'));
                 return;
+            } finally {
+                setIsSavingCourier(false);
             }
         } else {
             setDeliveryInfo({
@@ -118,9 +140,11 @@ export const CourierSelector: React.FC = () => {
                 />
                 {deliveryInfo.courierId && (
                     <button 
+                        type="button"
                         className="courier-selector__clear" 
                         onClick={handleClearCourier}
-                        style={{ position: 'absolute', right: '10px', top: '35px', zIndex: 10 }}
+                        aria-label={t('common.clear', 'Clear')}
+                        style={{ position: 'absolute', insetInlineEnd: '10px', top: '35px', zIndex: 10 }}
                     >
                         ×
                     </button>
@@ -160,8 +184,11 @@ export const CourierSelector: React.FC = () => {
 
             <Modal
                 isOpen={showNewCourierModal}
-                onClose={() => setShowNewCourierModal(false)}
+                onClose={() => { if (!isSavingCourier) setShowNewCourierModal(false); }}
                 title={t('pos.delivery.newCourierTitle')}
+                critical
+                preventClose={isSavingCourier}
+                closeOnEscape={!isSavingCourier}
             >
                 <div className="courier-modal">
                     <p>{t('pos.delivery.newCourierConfirm', { name: newCourierData.name })}</p>
@@ -169,23 +196,30 @@ export const CourierSelector: React.FC = () => {
                         <Input 
                             label={t('pos.delivery.personName')}
                             value={newCourierData.name}
+                            disabled={isSavingCourier}
                             onChange={e => setNewCourierData(prev => ({ ...prev, name: e.target.value }))}
                         />
                         <Input 
                             label={t('pos.delivery.phone')}
+                            dir="ltr"
                             value={newCourierData.phone}
+                            disabled={isSavingCourier}
                             onChange={e => setNewCourierData(prev => ({ ...prev, phone: e.target.value }))}
                         />
                     </div>
                     <div className="courier-modal__actions">
                         <Button 
+                            type="button"
                             variant="secondary" 
+                            disabled={isSavingCourier}
                             onClick={() => confirmNewCourier(false)}
                         >
                             {t('pos.delivery.useOnce')}
                         </Button>
                         <Button 
+                            type="button"
                             variant="primary" 
+                            isLoading={isSavingCourier}
                             onClick={() => confirmNewCourier(true)}
                         >
                             {t('pos.delivery.savePermanently')}

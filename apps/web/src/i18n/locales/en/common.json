@@ -173,7 +173,8 @@
       "number": "Number",
       "payment": "Payment",
       "supplier": "Supplier"
-    }
+    },
+    "pasteApplied": "Rows pasted from clipboard"
   },
   "suppliers": {
     "title": "Suppliers",
@@ -539,7 +540,8 @@
     "thisMonth": "This Month",
     "thisQuarter": "This Quarter",
     "thisYear": "This Year",
-    "customRange": "Custom Range"
+    "customRange": "Custom Range",
+    "loadError": "Failed to load results"
   },
   "errors": {
     "backups": {
@@ -547,6 +549,7 @@
       "createFailed": "Failed to create the backup.",
       "restoreFailed": "Failed to restore the backup.",
       "deleteFailed": "Failed to delete the backup.",
+      "importFailed": "Failed to import and verify the backup.",
       "configSaveFailed": "Failed to save backup settings."
     },
     "invoices": {
@@ -696,7 +699,40 @@
         "currencyConfigurationInvalid": "POS currency configuration is incompatible with active ledger rules.",
         "journalValidationFailed": "Journal entry lines failed balance or account validation.",
         "backupIntegrityFailed": "Backup file failed SQLite integrity verification.",
-        "restoreRestartRequired": "Database restore completed; service restart is required."
+        "restoreRestartRequired": "Database restore completed; service restart is required.",
+        "sessionStateChanged": "Session balance or state changed while waiting for approval. Please review and try again.",
+        "recoveryNotConfigured": "Account recovery code is not configured on this server.",
+        "restoreRollbackFailed": "Database restore and automatic rollback failed; rescue backup was preserved on the server.",
+        "currencyHistoricalMismatch": "Historical order currency or exchange rate is incompatible with the active register.",
+        "productInactive": "Inactive products cannot be sold.",
+        "idempotencyOwnershipReviewRequired": "Administrative review is required to verify ownership of this legacy record.",
+        "operationUncertain": "The operation outcome could not be confirmed. It will be verified before retrying.",
+        "idempotencyScopeMismatch": "Operation replay scope does not match the original session or station.",
+        "orderHasExistingReturns": "Cannot void an order that already has returns; use the return flow for remaining items.",
+        "returnPaymentReconciliationRequired": "Verified original payment records are missing for this order; financial reconciliation is required.",
+        "historicalSnapshotUnavailable": "Historical closing snapshot data is unavailable for this session.",
+        "databaseEpochMismatch": "Database epoch changed after restore; review pending offline operations.",
+        "restoreRecoveryRequired": "Database restore recovery could not complete automatically and requires administrator action.",
+        "journalCancelled": "The journal entry is cancelled and cannot be edited or posted.",
+        "databaseEpochUnverified": "Unable to verify the current database epoch; please refresh server connection before retrying.",
+        "durableOperationStorageUnavailable": "Durable local operation storage is unavailable; submission blocked to protect transaction integrity.",
+        "operationAlreadySubmitting": "This financial operation is already being submitted; please wait for completion.",
+        "operationInProgress": "This operation is currently in progress on the server.",
+        "operationPreviouslyRejected": "This operation was previously rejected and cannot be retried automatically.",
+        "inventoryLineageReviewRequired": "Inventory lineage for these historical order lines requires manual review before return.",
+        "adminAccountProtected": "Administrator accounts cannot be modified or deleted by non-admin users.",
+        "targetPrivilegeExceedsActor": "Target user privileges exceed your current permissions.",
+        "backupPathNotAllowed": "Backup file path is outside the approved backup directory.",
+        "backupArtifactUnverified": "The specified file is not a verified system-managed backup artifact.",
+        "journalAccountBranchMismatch": "An account assigned to another branch cannot be used in this branch journal entry.",
+        "journalSourceForbidden": "System journal source types cannot be submitted through the manual journal endpoint.",
+        "authSessionEpochMismatch": "Your authentication session was invalidated after database restore; please sign in again.",
+        "pairingRateLimitExceeded": "Too many station pairing attempts; please wait before trying again.",
+        "secureRandomUnavailable": "Cryptographically secure random generator is unavailable in this environment.",
+        "databaseUpgradeRequired": "A database upgrade is required before performing this operation.",
+        "historicalAccountReconciliationRequired": "Historical accounting accounts could not be verified automatically; accounting reconciliation is required.",
+        "outboxScopeUnverified": "Station or session scope is incomplete for this operation; operator review is required before submission.",
+        "workstationRepairingRequired": "This workstation credential is no longer valid after database restore; administrator re-pairing is required."
       },
       "fields": {
         "customer": "Customer",
@@ -749,6 +785,7 @@
       "createDenied": "You do not have permission to create journals.",
       "descriptionRequired": "Description required.",
       "draftSaveFailed": "Failed to save draft.",
+      "invalidNumericValue": "One or more journal numeric fields are invalid. Please review before saving.",
       "loadFailed": "Failed to load journals.",
       "minimumLines": "Minimum lines required.",
       "postDenied": "You do not have permission to post journals.",
@@ -829,7 +866,8 @@
       "returnSelectItems": "Select at least one item to return.",
       "settingsSaveFailed": "Failed to save settings.",
       "submitFailed": "Failed to submit POS.",
-      "courierRequired": "Courier selection is required."
+      "courierRequired": "Courier selection is required.",
+      "saveCourierFailed": "Failed to save courier"
     },
     "printJobs": {
       "loadFailed": "Failed to load print jobs.",
@@ -954,7 +992,8 @@
     },
     "adjust": {
       "actions": {
-        "save": "Save"
+        "save": "Save",
+        "checkPreviousOperation": "Check previous operation status"
       },
       "currentOnHand": "Available: {{quantity}} {{unit}}",
       "defaultBranch": "Default Branch",
@@ -1086,7 +1125,8 @@
     "title": "Inventory",
     "transfers": {
       "actions": {
-        "create": "Create"
+        "create": "Create",
+        "checkPreviousOperation": "Check previous operation status"
       },
       "currentOnHand": "Available: {{quantity}} {{unit}}",
       "detailsTitle": "Details",
@@ -1468,16 +1508,21 @@
       }
     },
     "sections": {
-      "accounting": "Finance",
+      "main": "Home",
+      "restaurant": "Restaurant Ops",
+      "pos": "Point of Sale",
+      "accounting": "Accounting",
       "administration": "Administration",
       "catalog": "Catalog",
       "general": "General",
-      "inventory": "Inventory",
+      "inventory": "Inventory & Items",
+      "purchasing": "Purchasing & Suppliers",
+      "sales": "Sales & Customers",
       "operations": "Operations",
       "printing": "Printing",
       "reports": "Reports",
       "delivery": "Delivery",
-      "settings": "Settings"
+      "settings": "Management & Settings"
     },
     "sidebar": {
       "ariaLabel": "Main navigation",
@@ -1495,6 +1540,15 @@
     }
   },
   "pos": {
+    "outboxQueueTitle": "Sync Queue",
+    "retrySyncNow": "Sync Now",
+    "outboxEmpty": "No pending operations to sync",
+    "outboxNeedsAttention": "Needs Attention",
+    "outboxSyncing": "Syncing",
+    "outboxPending": "Pending Sync",
+    "unsyncedOrdersWarningLabel": "Unsynced Orders",
+    "unsyncedOrdersWarningCount": "{{count}} orders pending sync",
+    "closeSessionOfflineWarning": "Warning: There are locally saved orders not synced yet. Syncing before closing the shift is recommended.",
     "stationOccupiedTitle": "This station is assigned to another employee's shift",
     "stationOccupiedBy": "Employee: {{name}}",
     "stationOccupiedHidden": "There is an open shift on this station.",
@@ -1638,6 +1692,7 @@
     "startSession": "Start Session",
     "stationSettings": "Station Settings",
     "submitOrder": "Submit Order",
+    "paymentDeferredHint": "No payment is recorded now. The payment method is chosen at collection.",
     "lineNote": "Line Note",
     "lineNotePlaceholder": "Add note...",
     "managerApproval": "Manager Approval",
@@ -1651,7 +1706,8 @@
       "yes": "Yes, print",
       "no": "No receipt",
       "kitchenAutoNote": "The kitchen order will be sent automatically using station routes.",
-      "kitchenOffNote": "Automatic kitchen printing is off; you can send it manually."
+      "kitchenOffNote": "Automatic kitchen printing is off; you can send it manually.",
+      "cancelAndReturn": "Cancel & Return to Order"
     },
     "subtitle": "Point of Sale",
     "tableTicket": "Table Ticket",
@@ -1696,6 +1752,10 @@
       "save": "Save Order",
       "saveDelivery": "Save as Pending Delivery",
       "savePhonePickup": "Save Phone Order as Pending",
+      "saveDeliveryPaid": "Save Delivery and Record Payment",
+      "saveOnAccount": "Sale on Account",
+      "saveTakeaway": "Save Order",
+      "saveDineInCheck": "Save Table Check",
       "print": "Print Receipt",
       "sendKitchen": "Print to Kitchen",
       "reprintReceipt": "Reprint Receipt",
@@ -1741,7 +1801,33 @@
       "deliveryPerson": "Delivery Person",
       "paymentHint": "Choose the method used to receive payment so reports remain accurate.",
       "itemsCount": "{{count}} items",
-      "viewOrder": "View Order"
+      "viewOrder": "View Order",
+      "awaitingHandover": "Paid, awaiting handover",
+      "awaitingHandoverHint": "These orders are already paid; nothing is owed, only the handover to the customer is pending.",
+      "confirmHandover": "Confirm handover",
+      "handoverConfirmed": "Delivery handover confirmed.",
+      "handoverFailed": "Could not confirm the handover.",
+      "summaryCount": "Orders",
+      "summaryTotal": "Amount due",
+      "mixedCurrencies": "Several currencies",
+      "refresh": "Refresh",
+      "include": "Include in bulk collection",
+      "excluded": "Excluded",
+      "collectAll": "Collect all orders",
+      "collectSelected": "Collect {{count}} orders · {{total}}",
+      "nothingSelected": "No orders selected for collection",
+      "bulkTitle": "Confirm bulk collection",
+      "bulkSubtitle": "Each order keeps its own payment record and journal entry, all in one operation.",
+      "bulkOrders": "Orders",
+      "bulkTotal": "Total amount",
+      "bulkSession": "Cash session",
+      "bulkWarning": "This treats the selected orders as delivered or picked up and paid. Do not collect orders that are still out for delivery without the manager's confirmation.",
+      "bulkAck": "I confirm the selected orders were delivered or picked up and the money was received.",
+      "bulkConfirm": "Confirm collecting {{count}} orders",
+      "bulkSuccess": "Collected {{count}} orders totalling {{total}} ✓",
+      "bulkStale": "Some orders changed since the last refresh, so nothing was collected. The list was refreshed; review it and try again.",
+      "bulkFailed": "Bulk collection failed and no order was collected.",
+      "bulkResumed": "An earlier bulk collection with an unknown outcome was resent unchanged."
     },
     "salesDrawer": {
       "title": "Session Sales",
@@ -1838,7 +1924,22 @@
       "combo": "Combo",
       "recipe": "Recipe"
     },
-    "pendingSync": "{{count}} order(s) pending sync"
+    "pendingSync": "{{count}} order(s) pending sync",
+    "decreaseItemQuantity": "Decrease quantity: {{name}}",
+    "increaseItemQuantity": "Increase quantity: {{name}}",
+    "editItemNoteNamed": "Edit item note: {{name}}",
+    "removeItemNamed": "Remove item: {{name}}",
+    "pendingCenter": {
+      "savedLocally": "Saved Locally",
+      "syncing": "Syncing",
+      "needsApproval": "Needs Approval",
+      "uncertain": "Uncertain",
+      "needsReview": "Needs Review",
+      "offlineOrder": "Offline Order",
+      "epochMismatchHint": "Database epoch changed — review before retrying",
+      "restoreBlocked": "Blocked by a data restore"
+    },
+    "openCart": "Cart & Pay"
   },
   "products": {
     "actions": {
@@ -2692,12 +2793,16 @@
         "loading": "Loading jobs...",
         "status": {
           "cancelled": "Cancelled",
+          "confirmed": "Confirmed",
+          "dispatched": "Dispatched to Printer",
+          "dispatchedSpooler": "Queued in Windows Spooler",
           "failed": "Failed",
           "locked": "Locked",
           "pending": "Pending",
           "printing": "Printing",
           "success": "Success",
-          "successSent": "Sent to Windows"
+          "successSent": "Sent to Windows",
+          "unknownOutcome": "Outcome Unknown"
         },
         "confirmReprint": "A new print attempt will be created for this job. Continue?",
         "printingHint": "The job was sent to Windows and awaits confirmation; check the paper before reprinting.",
@@ -3107,7 +3212,13 @@
       "history": "Backup History",
       "filename": "Filename",
       "date": "Date",
-      "size": "Size"
+      "size": "Size",
+      "confirmRestoreDetailed": "Critical warning: restoring replaces the current database completely, ends open sessions, and requires restarting and signing in again.",
+      "verification": "Verification",
+      "verified": "Verified",
+      "unverified": "Unverified",
+      "importVerify": "Import & Verify",
+      "empty": "No backups saved yet."
     },
     "unsavedChanges": "Unsaved changes"
   },
@@ -3116,6 +3227,7 @@
       "configSaved": "Backup settings saved.",
       "created": "Backup created.",
       "deleted": "Backup deleted.",
+      "imported": "Backup imported and integrity verified.",
       "restored": "Backup restored successfully.",
       "restoredRestarting": "Backup restored; the application is restarting."
     },
@@ -3149,6 +3261,7 @@
     "pos": {
       "orderSubmitted": "Order {{orderNumber}} submitted.",
       "orderSubmittedGeneric": "Order submitted.",
+      "serverTotalAdjusted": "Server-calculated total ({{total}}) was applied to confirm the order.",
       "orderSavedAndPrintQueued": "Order {{orderNumber}} was saved and sent to the printer.",
       "orderSavedPrintNotQueued": "Order {{orderNumber}} was saved, but no print job was created. Check the printer assignment.",
       "orderSavedOfflinePrintPending": "The order was saved offline and will sync when the connection returns.",
@@ -3167,7 +3280,10 @@
       "sessionClosed": "Session closed.",
       "sessionOpened": "Session opened.",
       "settingsSaved": "Settings saved.",
-      "whatsappOpenedNotSent": "WhatsApp was opened. The message is not recorded as sent until you send it manually."
+      "whatsappOpenedNotSent": "WhatsApp was opened. The message is not recorded as sent until you send it manually.",
+      "orderSavedOfflinePending": "Order saved locally, pending sync.",
+      "operationUncertain": "Operation outcome is uncertain. Track it from the Pending Operations Center.",
+      "serverTotalUnverified": "The total could not be verified against the server; check the receipt."
     },
     "printJobs": {
       "processingStarted": "Processing started.",
@@ -3264,8 +3380,19 @@
     "errors": {
       "update": "Could not update the ticket.",
       "serve": "Could not serve the ticket.",
-      "fullscreen": "Could not enter fullscreen mode."
-    }
+      "fullscreen": "Could not enter fullscreen mode.",
+      "load": "Failed to refresh kitchen tickets"
+    },
+    "connection": {
+      "loading": "Loading...",
+      "reconnecting": "Reconnecting and refreshing...",
+      "live": "Live",
+      "stale": "Stale data — refresh failed",
+      "disconnected": "Realtime disconnected",
+      "error": "Server connection error"
+    },
+    "urgentLate": "Critically late",
+    "warningLate": "Delayed"
   },
   "stocktake": {
     "title": "Inventory stocktake",
@@ -3601,5 +3728,8 @@
       "PERCENT_OF_ORDER": "Percent of Order",
       "MANUAL": "Manual Entry"
     }
+  },
+  "network": {
+    "maintenanceMode": "Maintenance"
   }
 }

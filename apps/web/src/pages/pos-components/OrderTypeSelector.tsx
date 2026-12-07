@@ -81,17 +81,8 @@ export const OrderTypeSelector: React.FC = () => {
         [boardAreas, unassignedTables]
     );
 
-    const handleTypeChange = (type: OrderType) => {
-        setOrderType(type);
-        if (type === 'PHONE_PICKUP') {
-            setPaymentMode('PAY_LATER');
-        } else if (type !== 'DELIVERY') {
-            setPaymentMode('PAY_NOW');
-        }
-        if (type !== 'DINE_IN') {
-            setTable(null);
-        }
-    };
+    // Payment mode, payment method and table follow the type inside the POS context.
+    const handleTypeChange = (type: OrderType) => setOrderType(type);
 
     const canSelectManagedTable = (table: BoardTable) => table.status === 'FREE' || table.status === 'RESERVED';
     const isTableActive = (table: BoardTable) => activeTableId === table.id || (!activeTableId && activeTable === table.table_number);

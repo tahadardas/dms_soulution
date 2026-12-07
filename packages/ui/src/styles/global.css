@@ -28,7 +28,7 @@
   background: var(--bg-secondary);
   color: var(--text-muted);
   cursor: pointer;
-  transition: all var(--transition-base);
+  transition: border-color var(--transition-base), color var(--transition-base), background-color var(--transition-base);
   min-height: 120px;
 }
 
@@ -93,7 +93,7 @@
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: all var(--transition-base);
+  transition: background-color var(--transition-base), color var(--transition-base), opacity var(--transition-base);
 }
 
 .dms-image-uploader__btn:hover {
@@ -141,10 +141,51 @@ html[lang='ar'] {
 
 body {
     font-family: var(--font-sans);
+    font-size: var(--dms-text-body, 14px);
     background-color: var(--bg-canvas);
     color: var(--text-main);
     line-height: 1.5;
     -webkit-font-smoothing: antialiased;
+}
+
+select {
+    background-color: var(--bg-surface);
+    color: var(--text-main);
+}
+
+button,
+[role="button"] {
+    touch-action: manipulation;
+}
+
+.dms-skip-link {
+    position: absolute;
+    inset-inline-start: 16px;
+    top: -9999px;
+    z-index: var(--z-toast, 9999);
+    padding: 10px 16px;
+    border-radius: var(--radius-md);
+    background: var(--dms-primary, #1D4ED8);
+    color: #FFFFFF;
+    font-weight: var(--font-semibold);
+    text-decoration: none;
+}
+
+.dms-skip-link:focus {
+    top: 12px;
+    outline: 2px solid #FFFFFF;
+    outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
 }
 
 button,

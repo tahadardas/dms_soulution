@@ -12,6 +12,7 @@ const { PermissionService } = require('../src/services/permissionService');
 const { registerErrorHandling } = require('../src/errors/errorContract');
 const { getJwtSecret } = require('../src/config/security');
 const { PERMISSIONS } = require('../src/config/permissions');
+const { AuthService } = require('../src/services/auth');
 
 test('printer manager can update printing only and cannot mutate accounting, inventory, or POS settings', async () => {
     resetDB();
@@ -22,14 +23,7 @@ test('printer manager can update printing only and cannot mutate accounting, inv
     `).run().lastInsertRowid);
     new PermissionService(db).replaceWithExactPermissions(userId, 'cashier', [PERMISSIONS.SET_MANAGE_PRINTERS]);
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
-    const token = jwt.sign({
-        userId,
-        username: user.username,
-        role: user.role_id,
-        branchId: user.branch_id,
-        mustChangePassword: false,
-        tokenVersion: Number(user.token_version || 0)
-    }, getJwtSecret(), { expiresIn: '5m' });
+    const token = AuthService.generateTokens(user).accessToken;
     const headers = { authorization: `Bearer ${token}` };
     const app = Fastify({ logger: false });
     registerErrorHandling(app);

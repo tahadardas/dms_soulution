@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { parseServerDate } from '../../lib/serverDate';
 import { Button } from '@dms/ui';
 import { ArrowRight, Eye, RotateCcw } from 'lucide-react';
@@ -7,20 +7,22 @@ import { useApi } from '../../hooks/useApi';
 import { useCurrencyFormatter } from '../../hooks/useCurrencyFormatter';
 import { Order } from '../../types/orders';
 import { POSActivityModal } from './POSActivityModal';
-import { POSOrderDetailsPanel } from './POSOrderDetailsPanel';
+import { POSOrderDetailsPanel, type OrderReplacement } from './POSOrderDetailsPanel';
 
 interface SalesDrawerProps {
     isOpen: boolean;
     onClose: () => void;
     onInitiateReturn: (orderNumber: string) => void;
     sessionId?: string;
+    onOrderChanged?: () => void;
 }
 
 export const SalesDrawer: React.FC<SalesDrawerProps> = ({
     isOpen,
     onClose,
     onInitiateReturn,
-    sessionId
+    sessionId,
+    onOrderChanged
 }) => {
     const { t } = useTranslation();
     const api = useApi();
@@ -30,24 +32,36 @@ export const SalesDrawer: React.FC<SalesDrawerProps> = ({
     const [error, setError] = useState('');
     const [viewOrderId, setViewOrderId] = useState<string | null>(null);
 
+    // Only the newest request may write state; closing the drawer invalidates whatever is in flight.
+    const loadSeqRef = useRef(0);
     const loadOrders = useCallback(async () => {
+        const seq = ++loadSeqRef.current;
         setLoading(true);
         setError('');
         try {
             const sessionParam = sessionId ? `&sessionId=${sessionId}` : '';
             const data = await api<{ items: Order[] }>(`/pos/orders?pageSize=50${sessionParam}`);
-            setOrders(data.items || []);
+            if (seq === loadSeqRef.current) setOrders(data.items || []);
         } catch (err: any) {
-            setError(err?.message || t('errors.pos.loadOrderFailed'));
+            if (seq === loadSeqRef.current) setError(err?.message || t('errors.pos.loadOrderFailed'));
         } finally {
-            setLoading(false);
+            if (seq === loadSeqRef.current) setLoading(false);
         }
     }, [api, sessionId, t]);
 
     useEffect(() => {
         if (isOpen) void loadOrders();
-        else setViewOrderId(null);
+        else {
+            loadSeqRef.current += 1;
+            setViewOrderId(null);
+        }
     }, [isOpen, loadOrders]);
+
+    const handleOrderReplaced = (replacement: OrderReplacement) => {
+        setViewOrderId(replacement.replacementOrderId);
+        void loadOrders();
+        onOrderChanged?.();
+    };
 
     const closePanel = () => {
         setViewOrderId(null);
@@ -81,7 +95,7 @@ export const SalesDrawer: React.FC<SalesDrawerProps> = ({
             onRetry={loadOrders}
         >
             {viewOrderId ? (
-                <POSOrderDetailsPanel orderId={viewOrderId} />
+                <POSOrderDetailsPanel orderId={viewOrderId} onReplaced={handleOrderReplaced} />
             ) : (
             <div className="pos-activity__content">
                 <div className="pos-activity-table-wrap">

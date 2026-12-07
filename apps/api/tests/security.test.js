@@ -161,3 +161,64 @@ test('basic permissions are successfully seeded and assigned to admin', () => {
     assert.ok(adminPermissions.includes('REPORT.ViewSales'));
     resetDB();
 });
+
+test('1.4.23 SEC-08 & Epoch JWT: transportSecurity is truthful, invalid TLS config fails closed, and stale databaseEpoch token gets 401', async () => {
+    const Fastify = require('fastify');
+    const { LanIdentityService } = require('../src/services/lanIdentityService');
+    const { getOrCreateDatabaseEpoch, rotateDatabaseEpoch } = require('../src/db/databaseEpoch');
+    const { resolveTlsServerOptions } = require('../src/index');
+    const { registerErrorHandling } = require('../src/errors/errorContract');
+    const userRoutes = require('../src/routes/user.routes').default;
+
+    const db = freshSingletonDb();
+    const admin = db.prepare("SELECT * FROM users WHERE username = 'admin'").get();
+    db.prepare('UPDATE users SET must_change_password = 0 WHERE id = ?').run(admin.id);
+    const { accessToken } = AuthService.generateTokens(admin);
+
+    // Without active TLS, transportSecurity must never overclaim TLS
+    delete process.env.DMS_TLS_ENABLED;
+    const lan = new LanIdentityService(db);
+    assert.equal(lan.getServerInfo().transportSecurity, 'LAN_HTTP');
+
+    process.env.DMS_TLS_ENABLED = 'true';
+    process.env.DMS_TLS_KEY_PATH = __filename;
+    process.env.DMS_TLS_CERT_PATH = __filename;
+    try {
+        assert.equal(lan.getServerInfo().transportSecurity, 'TLS');
+    } finally {
+        delete process.env.DMS_TLS_ENABLED;
+        delete process.env.DMS_TLS_KEY_PATH;
+        delete process.env.DMS_TLS_CERT_PATH;
+    }
+
+    // Enabling TLS without key/cert paths must fail closed
+    process.env.DMS_TLS_ENABLED = 'true';
+    delete process.env.DMS_TLS_KEY_PATH;
+    delete process.env.DMS_TLS_CERT_PATH;
+    try {
+        assert.throws(() => resolveTlsServerOptions(), /DMS_TLS_KEY_PATH|DMS_TLS_CERT_PATH/i);
+    } finally {
+        delete process.env.DMS_TLS_ENABLED;
+    }
+
+    // Rotating databaseEpoch invalidates previously issued JWTs with AUTH_SESSION_EPOCH_MISMATCH
+    const beforeEpoch = getOrCreateDatabaseEpoch();
+    assert.ok(beforeEpoch);
+    rotateDatabaseEpoch(undefined, 'test-epoch-rotation');
+
+    const app = Fastify({ logger: false });
+    registerErrorHandling(app);
+    await app.register(userRoutes);
+    try {
+        const res = await app.inject({
+            method: 'GET',
+            url: '/users',
+            headers: { authorization: `Bearer ${accessToken}` }
+        });
+        assert.equal(res.statusCode, 401);
+        assert.equal(res.json().code, 'AUTH_SESSION_EPOCH_MISMATCH');
+    } finally {
+        await app.close();
+        resetDB();
+    }
+});

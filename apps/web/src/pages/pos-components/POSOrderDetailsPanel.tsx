@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { parseServerDate } from '../../lib/serverDate';
 import { Button } from '@dms/ui';
 import { AlertTriangle, LoaderCircle, PackageOpen, StickyNote } from 'lucide-react';
@@ -11,11 +11,20 @@ import { EditOrderModal } from './EditOrderModal';
 import { useCan } from '../../hooks/useCan';
 import { PERMISSIONS } from '../../lib/permissions';
 
-interface POSOrderDetailsPanelProps {
-    orderId: string;
+export interface OrderReplacement {
+    originalOrderId: string;
+    replacementOrderId: string;
+    replacementOrderNumber?: string;
+    totalAmount?: number;
 }
 
-export const POSOrderDetailsPanel: React.FC<POSOrderDetailsPanelProps> = ({ orderId }) => {
+interface POSOrderDetailsPanelProps {
+    orderId: string;
+    /** Called after a successful edit, with the order that replaced the viewed one. */
+    onReplaced?: (replacement: OrderReplacement) => void;
+}
+
+export const POSOrderDetailsPanel: React.FC<POSOrderDetailsPanelProps> = ({ orderId, onReplaced }) => {
     const { t, i18n } = useTranslation();
     const api = useApi();
     const { formatCurrency } = useCurrencyFormatter();
@@ -25,17 +34,22 @@ export const POSOrderDetailsPanel: React.FC<POSOrderDetailsPanelProps> = ({ orde
     const [isEditing, setIsEditing] = useState(false);
     const canSell = useCan(PERMISSIONS.POS_SALE);
 
+    // Only the newest request may write state, so a slow response for a previous order
+    // (e.g. the one just replaced) can never overwrite the one on screen.
+    const loadSeqRef = useRef(0);
     const loadOrder = useCallback(async () => {
+        const seq = ++loadSeqRef.current;
         setLoading(true);
         setError('');
         try {
             const detail = await api<OrderDetail>(`/pos/orders/${orderId}`);
-            setOrder(detail);
+            if (seq === loadSeqRef.current) setOrder(detail);
         } catch (err: any) {
+            if (seq !== loadSeqRef.current) return;
             setOrder(null);
             setError(err?.message || t('pos.orderDetails.loadFailed'));
         } finally {
-            setLoading(false);
+            if (seq === loadSeqRef.current) setLoading(false);
         }
     }, [api, orderId, t]);
 
@@ -92,7 +106,21 @@ export const POSOrderDetailsPanel: React.FC<POSOrderDetailsPanelProps> = ({ orde
                 <EditOrderModal
                     order={order as any}
                     onClose={() => setIsEditing(false)}
-                    onSaved={() => { setIsEditing(false); void loadOrder(); }}
+                    onSaved={(result) => {
+                        setIsEditing(false);
+                        const replacementOrderId = String(result?.replacementOrderId || result?.orderId || '');
+                        if (onReplaced && replacementOrderId && replacementOrderId !== orderId) {
+                            // The parent switches to the replacement; the original is now cancelled.
+                            onReplaced({
+                                originalOrderId: orderId,
+                                replacementOrderId,
+                                replacementOrderNumber: result?.replacementOrderNumber ?? result?.orderNumber,
+                                totalAmount: result?.totalAmount
+                            });
+                        } else {
+                            void loadOrder();
+                        }
+                    }}
                 />
             )}
             <section className="pos-order-details__summary" aria-label={t('pos.orderDetails.summary')}>

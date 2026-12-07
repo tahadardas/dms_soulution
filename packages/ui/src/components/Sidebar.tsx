@@ -152,6 +152,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 id={contentId}
                 className={`dms-sidebar__section-content ${sectionOpen ? "" : "dms-sidebar__section-content--collapsed"}`}
                 aria-hidden={!sectionOpen}
+                hidden={!sectionOpen}
               >
                 <ul className="dms-sidebar__list">
                   {section.items.map((item) => (

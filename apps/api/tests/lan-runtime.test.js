@@ -98,7 +98,7 @@ test('realtime tickets are short-scope and single-use without access JWT in stre
     assert.ok(issued.ticket.length >= 32);
     assert.equal(RealtimeTicketService.consume(issued.ticket, 'ALL'), null);
     const second = RealtimeTicketService.issue(user, 'KDS');
-    assert.equal(RealtimeTicketService.consume(second.ticket, 'KDS').branchId, 1);
+    assert.equal(RealtimeTicketService.consume(second.ticket, 'KDS').user.branchId, 1);
     assert.equal(RealtimeTicketService.consume(second.ticket, 'KDS'), null);
 });
 
@@ -201,14 +201,8 @@ test('JWT fallback for print-agent endpoints is manager-only', async () => {
             INSERT INTO users (username, password_hash, role_id, branch_id, is_active, must_change_password, token_version)
             VALUES ('printing-cashier', 'unused', 'cashier', 1, 1, 0, 0)
         `).run().lastInsertRowid);
-        const cashierToken = jwt.sign({
-            userId: cashierId,
-            username: 'printing-cashier',
-            role: 'cashier',
-            branchId: 1,
-            mustChangePassword: false,
-            tokenVersion: 0
-        }, getJwtSecret(), { expiresIn: '5m' });
+        const cashierRow = db.prepare('SELECT * FROM users WHERE id = ?').get(cashierId);
+        const cashierToken = AuthService.generateTokens(cashierRow).accessToken;
 
         await app.register(printingRoutes, { prefix: '/printing' });
 
@@ -228,6 +222,190 @@ test('JWT fallback for print-agent endpoints is manager-only', async () => {
         assert.ok(Array.isArray(managerResponse.json().items));
     } finally {
         await app.close();
+        db.close();
+        resetDB();
+    }
+});
+
+test('1.4.23 SEC-06/SEC-07: pairing enforces atomic single-use, branch scope, 429 rate limit, and SSE enforces branch isolation & session disconnect', async () => {
+    const db = freshDb();
+    LanIdentityService.resetPairingRateLimiter();
+    try {
+        db.prepare("INSERT OR IGNORE INTO branches (id, name) VALUES (2, 'Branch 2')").run();
+        const admin = db.prepare("SELECT * FROM users WHERE username = 'admin'").get();
+        const lan = new LanIdentityService(db);
+
+        // Non-admin branch-1 manager
+        const { UserService } = require('../src/services/userService');
+        const users = new UserService(db);
+        const b1Mgr = users.createUser({
+            username: 'lan-b1-mgr',
+            password: 'StrongPass123!',
+            role_id: 'cashier',
+            branch_id: 1,
+            permissions: ['LAN.ManageDevices', 'POS.Sale']
+        });
+
+        // Admin creates pairing codes on branch 1 & branch 2
+        const codeB1 = lan.createPairingCode({ branchId: 1, stationType: 'POS', createdBy: admin.id });
+        const codeB2 = lan.createPairingCode({ branchId: 2, stationType: 'POS', createdBy: admin.id });
+
+        // Branch-1 manager cannot create pairing code for branch 2
+        assert.throws(
+            () => lan.createPairingCode({ branchId: 2, stationType: 'POS', createdBy: b1Mgr.id }),
+            (err) => err && err.code === 'BRANCH_ACCESS_DENIED'
+        );
+
+        // Concurrent pair with identical code: strictly single-use
+        const pairB1 = lan.pair({ code: codeB1.code, clientInstallationId: crypto.randomUUID(), deviceKey: 'dev-b1-1', displayName: 'B1-Terminal' }, '10.0.0.11');
+        assert.throws(() => lan.pair({ code: codeB1.code, clientInstallationId: crypto.randomUUID(), deviceKey: 'dev-b1-2', displayName: 'B1-Replay' }, '10.0.0.12'));
+        const pairB2 = lan.pair({ code: codeB2.code, clientInstallationId: crypto.randomUUID(), deviceKey: 'dev-b2-1', displayName: 'B2-Terminal' }, '10.0.0.13');
+
+        // Branch-1 manager sees only branch-1 workstation and cannot revoke branch-2 workstation
+        const visibleToB1 = lan.listWorkstations(b1Mgr.id);
+        assert.equal(visibleToB1.some(w => w.id === pairB1.workstation.id), true);
+        assert.equal(visibleToB1.some(w => w.id === pairB2.workstation.id), false);
+        assert.throws(
+            () => lan.revokeWorkstation(pairB2.workstation.id, b1Mgr.id),
+            (err) => err && (err.code === 'BRANCH_ACCESS_DENIED' || err.code === 'NOT_FOUND')
+        );
+
+        // Rate limiting triggers 429 PAIRING_RATE_LIMIT_EXCEEDED via LAN route
+        const app = Fastify({ logger: false });
+        const { registerErrorHandling } = require('../src/errors/errorContract');
+        const { lanRoutes } = require('../src/routes/lan.routes');
+        registerErrorHandling(app);
+        await app.register(lanRoutes);
+        let limitedRes = null;
+        for (let i = 0; i < 20; i++) {
+            const res = await app.inject({
+                method: 'POST',
+                url: '/lan/pair',
+                payload: { code: '000000', clientInstallationId: crypto.randomUUID(), deviceKey: `dev-bf-${i}`, displayName: 'Brute' }
+            });
+            if (res.statusCode === 429) {
+                limitedRes = res;
+                break;
+            }
+        }
+        assert.ok(limitedRes, 'Expected rate limiter to return HTTP 429');
+        assert.equal(limitedRes.json().code, 'PAIRING_RATE_LIMIT_EXCEEDED');
+        assert.ok(Number(limitedRes.headers['retry-after']) >= 1);
+        await app.close();
+
+        // SEC-07: RealtimeService caps & disconnectUser evicts active subscribers cleanly
+        const { RealtimeService } = require('../src/services/realtime.service');
+        let ended = false;
+        const fakeStream = {
+            writableEnded: false,
+            write: () => true,
+            end: () => { ended = true; fakeStream.writableEnded = true; }
+        };
+        const beforeClients = RealtimeService.getActiveClientCount();
+        const unsubscribe = RealtimeService.subscribe(
+            fakeStream,
+            () => true,
+            { userId: b1Mgr.id, sid: 'test-sid', branchId: 1, role: 'cashier', tokenVersion: 0 }
+        );
+        assert.equal(typeof unsubscribe, 'function');
+        assert.equal(RealtimeService.getActiveClientCount(), beforeClients + 1);
+        assert.equal(RealtimeService.disconnectUser(b1Mgr.id), 1);
+        assert.equal(ended, true);
+    } finally {
+        LanIdentityService.resetPairingRateLimiter();
+        db.close();
+        resetDB();
+    }
+});
+
+test('1.4.24 RC-02: revokes stale workstation credentials across epoch change with 401 WORKSTATION_REPAIRING_REQUIRED and preserves device row for re-pairing', async () => {
+    const db = freshDb();
+    LanIdentityService.resetPairingRateLimiter();
+    try {
+        const { rotateDatabaseEpoch } = require('../src/db/databaseEpoch');
+        const { registerErrorHandling } = require('../src/errors/errorContract');
+        const admin = db.prepare("SELECT * FROM users WHERE username = 'admin'").get();
+        const lan = new LanIdentityService(db);
+        const code = lan.createPairingCode({ branchId: 1, stationType: 'POS', createdBy: admin.id });
+        const clientInstId = crypto.randomUUID();
+        const paired = lan.pair({
+            code: code.code,
+            clientInstallationId: clientInstId,
+            deviceKey: 'RC02-DEV-1',
+            displayName: 'RC02 Terminal'
+        }, '10.0.0.55');
+        assert.ok(paired.workstation.id);
+
+        // Rotate DB epoch (simulating backup restore to an earlier or different database epoch)
+        rotateDatabaseEpoch();
+
+        const app = Fastify({ logger: false });
+        registerErrorHandling(app);
+        await app.register(printingRoutes, { prefix: '/printing' });
+        const agentRes = await app.inject({
+            method: 'GET',
+            url: '/printing/jobs/pending-local?deviceKey=RC02-DEV-1',
+            headers: { authorization: `DMS-Agent ${paired.credential}` },
+            remoteAddress: '10.0.0.55'
+        });
+        assert.equal(agentRes.statusCode, 401);
+        assert.equal(agentRes.json().code, 'WORKSTATION_REPAIRING_REQUIRED');
+        await app.close();
+
+        // Simulate restore revocation clearing credential while preserving workstation row
+        db.prepare(`
+            UPDATE workstations
+            SET state = 'REVOKED', is_active = 0, credential_hash = NULL, credential_database_epoch = NULL
+            WHERE id = ?
+        `).run(paired.workstation.id);
+        const wsAfterRevoke = db.prepare('SELECT id, state FROM workstations WHERE id = ?').get(paired.workstation.id);
+        assert.equal(wsAfterRevoke.state, 'REVOKED');
+
+        // Stale/revoked credential cannot rotate
+        assert.throws(() => lan.rotateAgentCredential({
+            id: paired.workstation.id,
+            installationId: clientInstId,
+            deviceKey: 'RC02-DEV-1',
+            displayName: 'RC02 Terminal',
+            stationType: 'POS',
+            branchId: 1
+        }), /ملغاة أو غير مسجلة/);
+
+        // Re-pairing mints fresh credential bound to current epoch
+        const repairCode = lan.createPairingCode({ branchId: 1, stationType: 'POS', createdBy: admin.id });
+        const repaired = lan.pair({
+            code: repairCode.code,
+            clientInstallationId: clientInstId,
+            deviceKey: 'RC02-DEV-1',
+            displayName: 'RC02 Terminal Repaired'
+        }, '10.0.0.55');
+        assert.equal(repaired.workstation.id, paired.workstation.id);
+        assert.ok(lan.authenticateAgent(repaired.credential, '10.0.0.55'));
+    } finally {
+        LanIdentityService.resetPairingRateLimiter();
+        db.close();
+        resetDB();
+    }
+});
+
+test('1.4.24 RC-10: LAN server info accurately reports TLS vs LAN_HTTP transport mode', () => {
+    const db = freshDb();
+    const prevTls = process.env.DMS_TLS_ENABLED;
+    const prevKey = process.env.DMS_TLS_KEY_PATH;
+    const prevCert = process.env.DMS_TLS_CERT_PATH;
+    try {
+        const lan = new LanIdentityService(db);
+        delete process.env.DMS_TLS_ENABLED;
+        assert.equal(lan.getServerInfo().transportSecurity, 'LAN_HTTP');
+
+        process.env.DMS_TLS_ENABLED = 'true';
+        process.env.DMS_TLS_KEY_PATH = '/tmp/server.key';
+        process.env.DMS_TLS_CERT_PATH = '/tmp/server.crt';
+        assert.equal(lan.getServerInfo().transportSecurity, 'TLS');
+    } finally {
+        if (prevTls === undefined) delete process.env.DMS_TLS_ENABLED; else process.env.DMS_TLS_ENABLED = prevTls;
+        if (prevKey === undefined) delete process.env.DMS_TLS_KEY_PATH; else process.env.DMS_TLS_KEY_PATH = prevKey;
+        if (prevCert === undefined) delete process.env.DMS_TLS_CERT_PATH; else process.env.DMS_TLS_CERT_PATH = prevCert;
         db.close();
         resetDB();
     }

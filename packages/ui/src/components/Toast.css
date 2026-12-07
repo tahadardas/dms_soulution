@@ -105,6 +105,12 @@
     color: var(--color-info-foreground);
 }
 
+.dms-toast--uncertain {
+    background-color: #78350F;
+    color: #FEF3C7;
+    border: 1px solid #F59E0B;
+}
+
 @keyframes dmsToastSpin {
     to { transform: rotate(360deg); }
 }

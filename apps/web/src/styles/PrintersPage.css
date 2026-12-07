@@ -110,7 +110,6 @@
     border-radius: var(--radius-sm);
     font-size: var(--text-sm);
     text-align: center;
-    direction: rtl;
 }
 
 .printers-page__device-card {

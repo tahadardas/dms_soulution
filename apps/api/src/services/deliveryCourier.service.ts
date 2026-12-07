@@ -112,6 +112,39 @@ export class DeliveryCourierService {
         };
     }
 
+    /**
+     * Decides which commission policy (type and value) an order is priced with.
+     * An explicit type keeps the courier's configured value only when the courier is configured
+     * with that same type; otherwise the value stays unknown (0) instead of being guessed.
+     * `commissionValue` may be `undefined` (not given) or `0` (a deliberate zero) - they differ.
+     */
+    resolveCommissionPolicy(input: {
+        courierId?: number;
+        commissionType?: string;
+        commissionValue?: number;
+    }): { type: string; value: number } {
+        const clean = (raw: unknown): number => {
+            const n = Number(raw);
+            return Number.isFinite(n) && n > 0 ? n : 0;
+        };
+        const courier = input.courierId ? this.getCourierById(input.courierId) : null;
+        if (!input.commissionType) {
+            if (courier && courier.commissionEnabled) {
+                return { type: String(courier.commissionType || 'NONE'), value: clean(courier.commissionValue) };
+            }
+            return { type: 'NONE', value: 0 };
+        }
+        if (input.commissionValue !== undefined && input.commissionValue !== null) {
+            return { type: input.commissionType, value: clean(input.commissionValue) };
+        }
+        if (courier && courier.commissionEnabled && courier.commissionType === input.commissionType) {
+            return { type: input.commissionType, value: clean(courier.commissionValue) };
+        }
+        // A registered courier with commission switched off earns nothing, whatever type the client echoes.
+        if (courier && !courier.commissionEnabled) return { type: 'NONE', value: 0 };
+        return { type: input.commissionType, value: 0 };
+    }
+
     calculateCommission(input: {
         courierId?: number;
         orderTotal: number;
@@ -119,27 +152,18 @@ export class DeliveryCourierService {
         commissionValue?: number;
         manualCommissionAmount?: number;
     }) {
-        let type = input.commissionType || 'NONE';
-        let value = input.commissionValue || 0;
-
-        if (input.courierId && !input.commissionType) {
-            const courier = this.getCourierById(input.courierId);
-            if (courier && courier.commissionEnabled) {
-                type = courier.commissionType;
-                value = courier.commissionValue;
-            } else {
-                type = 'NONE';
-                value = 0;
-            }
-        }
-
+        const { type, value } = this.resolveCommissionPolicy(input);
+        const orderTotal = Number.isFinite(Number(input.orderTotal)) ? Math.max(0, Number(input.orderTotal)) : 0;
+        const round = (amount: number) => Math.round((amount + Number.EPSILON) * 1_000_000) / 1_000_000;
         switch (type) {
             case 'FIXED_PER_ORDER':
-                return value;
+                return round(value);
             case 'PERCENT_OF_ORDER':
-                return (input.orderTotal * value) / 100;
-            case 'MANUAL':
-                return input.manualCommissionAmount || 0;
+                return round((orderTotal * value) / 100);
+            case 'MANUAL': {
+                const manual = Number(input.manualCommissionAmount);
+                return Number.isFinite(manual) && manual > 0 ? round(manual) : 0;
+            }
             case 'NONE':
             default:
                 return 0;
@@ -183,8 +207,8 @@ export class DeliveryCourierService {
                 SUM(o.total_amount) as totalOrdersAmount,
                 SUM(CASE WHEN o.payment_status = 'PAID' THEN o.total_amount ELSE 0 END) as collectedAmount,
                 SUM(CASE WHEN o.payment_status = 'UNPAID' THEN o.total_amount ELSE 0 END) as pendingAmount,
-                SUM(o.delivery_commission_amount) as earnedCommission,
-                SUM(CASE WHEN o.delivery_commission_status = 'PAID' THEN o.delivery_commission_amount ELSE 0 END) as paidCommission
+                SUM(CASE WHEN o.status <> 'VOID' AND o.delivery_commission_status IN ('EARNED', 'PAID') THEN o.delivery_commission_amount ELSE 0 END) as earnedCommission,
+                SUM(CASE WHEN o.status <> 'VOID' AND o.delivery_commission_status = 'PAID' THEN o.delivery_commission_amount ELSE 0 END) as paidCommission
             FROM delivery_couriers c
             LEFT JOIN orders o ON o.delivery_courier_id = c.id
             ${whereSql}
@@ -215,8 +239,7 @@ export class DeliveryCourierService {
     }, userId: number) {
         let sql = `
             UPDATE orders
-            SET delivery_commission_status = 'PAID',
-                updated_at = CURRENT_TIMESTAMP
+            SET delivery_commission_status = 'PAID'
             WHERE delivery_courier_id = ?
               AND delivery_commission_status = 'EARNED'
         `;

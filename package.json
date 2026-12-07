@@ -11,10 +11,11 @@
     "dev:api": "npm run dev --workspace=@dms/api",
     "dev:web": "npm run dev --workspace=@dms/web",
     "dev:desktop": "npm run dev --workspace=@dms/desktop",
-    "build": "npm run build --workspace=@dms/shared && npm run build --workspace=@dms/pos-print-engine && npm run build --workspace=@dms/api && npm run build --workspace=@dms/web && npm run build --workspace=@dms/desktop",
+    "build": "npm run build --workspace=@dms/shared && npm run build --workspace=@dms/ui && npm run build --workspace=@dms/pos-print-engine && npm run build --workspace=@dms/api && npm run build --workspace=@dms/web && npm run build --workspace=@dms/desktop",
     "package:windows": "npm run build && npm run dist --workspace=@dms/desktop && npm rebuild",
     "test:lan-host": "node scripts/lan-host-smoke.js",
     "test:e2e:sales": "playwright test -c playwright.sales.config.js",
+    "test:e2e:pos-lifecycle": "playwright test -c playwright.pos-lifecycle.config.js",
     "test:e2e:accessibility": "playwright test -c playwright.accessibility.config.js",
     "verify:package": "node scripts/verify-package.js",
     "check:sensitive": "node scripts/check-sensitive-files.js",
@@ -25,14 +26,12 @@
     "format": "prettier --write ."
   },
   "overrides": {
-    "brace-expansion": "1.1.18",
     "lodash": "4.18.1"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.13.0",
     "@playwright/test": "^1.63.0",
     "@types/qrcode": "^1.5.6",
-    "brace-expansion": "1.1.18",
     "concurrently": "^8.2.2",
     "prettier": "^3.2.5",
     "typescript": "^5.3.3",

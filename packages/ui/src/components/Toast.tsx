@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { createPortal } from 'react-dom';
 import './Toast.css';
 
-export type ToastType = 'success' | 'error' | 'warning' | 'info' | 'loading';
+export type ToastType = 'success' | 'error' | 'warning' | 'info' | 'uncertain' | 'loading';
 
 export interface ToastOptions {
     id?: string;
@@ -33,6 +33,7 @@ export interface ToastContextType {
     error: (message: string, options?: ToastOptions) => string;
     warning: (message: string, options?: ToastOptions) => string;
     info: (message: string, options?: ToastOptions) => string;
+    uncertain: (message: string, options?: ToastOptions) => string;
     loading: (message: string, options?: ToastOptions) => string;
     dismiss: (id: string) => void;
     promise: <T>(promise: Promise<T>, messages: ToastPromiseMessages<T>) => Promise<T>;
@@ -49,6 +50,7 @@ const ToastIcon: React.FC<{ type: ToastType }> = ({ type }) => {
         success: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7" />,
         error: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />,
         warning: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />,
+        uncertain: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8v4l3 2m6-2a9 9 0 11-18 0 9 9 0 0118 0z" />,
         info: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
     };
     return <svg className="dms-toast__icon" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">{paths[type]}</svg>;
@@ -101,6 +103,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         error: (message, options) => addToast(message, 'error', options),
         warning: (message, options) => addToast(message, 'warning', options),
         info: (message, options) => addToast(message, 'info', options),
+        uncertain: (message, options) => addToast(message, 'uncertain', options),
         loading: (message, options) => addToast(message, 'loading', options),
         dismiss,
         promise: async <T,>(pendingPromise: Promise<T>, messages: ToastPromiseMessages<T>) => {

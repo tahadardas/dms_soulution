@@ -168,6 +168,7 @@ export const CreatePOSOrderSchema = z.object({
     tipsAmount: optionalNonNegativeNumber,
     deliveryPersonName: optionalText(120),
     deliveryPhone: optionalText(40),
+    deliveryCourierPhone: optionalText(40),
     deliveryAddress: optionalText(500),
     deliveryNotes: optionalText(1000),
     deliveryCourierId: optionalPositiveInt,
@@ -177,6 +178,11 @@ export const CreatePOSOrderSchema = z.object({
         z.coerce.number().min(0, nonNegativeNumberMessage).optional()
     ),
     deliveryCommissionType: POSDeliveryCommissionTypeEnum.optional(),
+    // The policy's rate (percent) or fixed amount; deliveryCommissionAmount is the resulting money.
+    deliveryCommissionValue: z.preprocess(
+        emptyToUndefined,
+        z.coerce.number().min(0, nonNegativeNumberMessage).optional()
+    ),
     managerUsername: optionalText(120),
     managerPassword: optionalText(200),
     discountReason: optionalText(500),
